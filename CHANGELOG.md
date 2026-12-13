@@ -1,6 +1,12 @@
 # Changelog (NEEDLE CREW)
 
 ## 1.0.9 (9 December 2026)
+- New: crew achievements, off by default. With CREW ACHIEVEMENTS turned on in the mod's settings
+  (gear), an achievement the game unlocks for another player during a session unlocks on your
+  account too, with a card naming who earned it. That includes achievements the other player had
+  already, so a crew member with everything unlocked still brings them to the rest. Anybody in the
+  session can send one, so keep it off with strangers. Every player needs this version
+  (protocol 14).
 - Fixed: since 1.0.8 the game stuttered badly for a guest (about 7 frames a second with many
   scanners). The guest copied every scanner's needle drawer and compared it every frame, to see
   a needle taken out. It now compares the drawer as the game keeps it and only copies it when it

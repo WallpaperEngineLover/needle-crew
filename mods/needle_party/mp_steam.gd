@@ -377,3 +377,10 @@ func make_peer() -> MultiplayerPeer:
 	if "no_nagle" in peer:
 		peer.set("no_nagle", true)
 	return peer as MultiplayerPeer
+
+
+func achievement_title(api: String) -> String:
+	var title := ""
+	if available and steam.has_method("getAchievementDisplayAttribute"):
+		title = str(steam.call("getAchievementDisplayAttribute", api, "name"))
+	return title if title != "" else api

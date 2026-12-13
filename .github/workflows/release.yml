@@ -1,0 +1,47 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag matches VERSION in mp.gd
+        id: ver
+        run: |
+          v=$(sed -n 's/^const VERSION := "\([^"]*\)".*/\1/p' mods/needle_party/mp.gd)
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match VERSION $v in mods/needle_party/mp.gd"
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build zips
+        run: python3 scripts/build_release.py
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v v="${{ steps.ver.outputs.version }}" '
+            index($0, "## " v " ") == 1 || $0 == "## " v { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::error::no CHANGELOG.md entry for ${{ steps.ver.outputs.version }}"
+            exit 1
+          fi
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ steps.ver.outputs.version }}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "NEEDLE CREW $v" --notes-file notes.md \
+            "release/NeedleCrew-$v.zip" "release/NeedleParty-$v-manual.zip"

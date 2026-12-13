@@ -636,6 +636,11 @@ func _build_panel() -> void:
 	_settings_page.add_child(_smooth_btn)
 	_smooth_label = _label("", 13, COL_DIM, true)
 	_settings_page.add_child(_smooth_label)
+	_ach_btn = _button("", func() -> void:
+		mp.set_crew_achievements(not mp.crew_achievements)
+		refresh())
+	_settings_page.add_child(_ach_btn)
+	_settings_page.add_child(_label(mp.t_or("crew_ach_help", "Unlock the Steam achievements other players earn in a session on your account too. Anybody in the session can send one, so keep it off when playing with strangers."), 13, COL_DIM, true))
 	_logs_btn = _button("", func() -> void: mp.set_logs(not mp.logs_on))
 	_logs_btn.visible = false
 	_settings_page.add_child(_logs_btn)
@@ -687,6 +692,7 @@ func _draw_gear() -> void:
 # ---------------------------------------------------------------- the two pages
 var _smooth_btn: Button = null
 var _smooth_label: Label = null
+var _ach_btn: Button = null
 var _friends_page: VBoxContainer = null
 var _servers_page: VBoxContainer = null
 var _page_tabs: Array = []   # [friends lit, friends plain, servers lit, servers plain]
@@ -2465,6 +2471,9 @@ func refresh() -> void:
 			else mp.t_or("belt_smooth_off", "SMOOTH BELTS: OFF")
 	if _smooth_label != null:
 		_smooth_label.text = _smooth_state_text()
+	if _ach_btn != null:
+		_ach_btn.text = mp.t_or("crew_ach_on", "CREW ACHIEVEMENTS: ON") if mp.crew_achievements \
+			else mp.t_or("crew_ach_off", "CREW ACHIEVEMENTS: OFF")
 	_name_edit.editable = not on
 	var lines := PackedStringArray()
 	if on:

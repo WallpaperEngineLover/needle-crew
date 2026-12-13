@@ -8,8 +8,10 @@ const VERSION := "1.0.9"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.1  # full gam
 # Raised whenever what travels between PCs changes, also between test builds of one
 # version: two TEST zips of 1.2.19 both said "1.2.19", a guest on the newer one waited for
 # belt messages the older host never sent, and every belt jammed. Host and guest must match.
-const PROTOCOL := 13
-const WIRE_VERSION := "crew-" + VERSION + "p13"  # keep in step with PROTOCOL
+# Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
+# older guest's _rx_hello lands on another method and the version check never runs.
+const PROTOCOL := 14
+const WIRE_VERSION := "crew-" + VERSION + "p14"  # keep in step with PROTOCOL
 # Public servers (the PUBLIC SERVERS tab, mp_ui._build_servers): off for now. The code
 # stays; set this to true to bring the tab and public lobbies back.
 const PUBLIC_SERVERS := true
@@ -54,6 +56,8 @@ var _steam_joining := false  # we asked to join someone else (Steam also
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	if get_tree().node_added.is_connected(_on_node_added):
+		get_tree().node_added.disconnect(_on_node_added)
 	base_dir = get_script().resource_path.get_base_dir()
 	trace = _add("mp_trace.gd", "MPTrace")
 	trace.start(VERSION)
@@ -1362,6 +1366,95 @@ func _rx_emote(emote: String) -> void:
 		world_sync.on_emote(multiplayer.get_remote_sender_id(), emote)
 
 
+# The game's Achievements.unlock() runs on the PC that saw it happen, also for an achievement
+# unlocked long ago (then it asks Steam nothing), so a wrapper around it hears every one. It goes
+# on as the node joins the tree, before its _ready: a script swapped under a running node loses
+# whatever it was awaiting.
+const ACH_HOOK := """extends "%s"
+
+var mp_heard := Callable()
+
+func unlock(api_name: String) -> void:
+	super(api_name)
+	if mp_heard.is_valid():
+		mp_heard.call(api_name)
+"""
+const ACH_RESEND_MS := 60000
+var achievements: Node = null
+var _ach_names := {}
+var _ach_sent := {}
+var _ach_granting := false
+
+
+func _init() -> void:
+	(Engine.get_main_loop() as SceneTree).node_added.connect(_on_node_added)
+
+
+func _on_node_added(n: Node) -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	if n.name != "Achievements" or n.get_parent() != tree.root:
+		return
+	tree.node_added.disconnect(_on_node_added)
+	var base: Script = n.get_script()
+	if base == null or not n.has_method("unlock") or not n.has_method("has"):
+		return
+	var names: Variant = base.get_script_constant_map().get("NAMES")
+	var hook := GDScript.new()
+	hook.source_code = ACH_HOOK % base.resource_path
+	if not (names is Array) or hook.reload() != OK:
+		print("[MPMod] achievements: unknown game build, crew achievements off")
+		return
+	n.set_script(hook)
+	n.set("mp_heard", _on_achievement_heard)
+	achievements = n
+	for api in names:
+		_ach_names[str(api)] = true
+
+
+func _on_achievement_heard(api: String) -> void:
+	if _ach_granting or not _ach_names.has(api) or not (in_world() and linked()):
+		return
+	var now := Time.get_ticks_msec()
+	if _ach_sent.has(api) and now - int(_ach_sent[api]) < ACH_RESEND_MS:
+		return
+	_ach_sent[api] = now
+	trace.note("achievement %s unlocked here" % api)
+	if is_host:
+		_pass_achievement(api, 1)
+	else:
+		_rx_unlock.rpc_id(1, api, multiplayer.get_unique_id())
+
+
+func _pass_achievement(api: String, earner: int) -> void:
+	for pid in players.keys():
+		var id := int(pid)
+		if id != 1 and id != earner and str(players[pid].get("state", "")) == "world":
+			_rx_unlock.rpc_id(id, api, earner)
+
+
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _rx_unlock(api: String, earner: int) -> void:
+	_trace("achievement")
+	var from := multiplayer.get_remote_sender_id()
+	if not _ach_names.has(api):
+		return
+	if is_host:
+		if not players.has(from) or str(players[from].get("state", "")) != "world":
+			return
+		earner = from
+		_pass_achievement(api, earner)
+	elif from != 1:
+		return
+	if not crew_achievements or not in_world() or bool(achievements.call("has", api)):
+		return
+	_ach_granting = true
+	achievements.call("unlock", api)
+	_ach_granting = false
+	trace.note("achievement %s from peer %d" % [api, earner])
+	ui.notify(t_or("crew_achievement", "Crew achievement: %s (thanks to %s)") % [steam.achievement_title(api), player_name(earner)],
+		player_color(earner))
+
+
 @rpc("any_peer", "call_remote", "reliable", 3)
 func _rx_hay(idx: PackedInt32Array, vals: PackedFloat32Array) -> void:
 	var _t0_perf := Time.get_ticks_usec()
@@ -1904,6 +1997,7 @@ func _load_settings() -> void:
 		# (round 4) the old "belt_replay" key (a test switch, off by default) is not read any more
 		belt_replay_off = bool(c.get_value("mp", "belt_replay_off", false))
 		belt_smooth = bool(c.get_value("mp", "belt_smooth", true))
+		crew_achievements = bool(c.get_value("mp", "crew_achievements", false))
 		var b: Variant = c.get_value("bans", "list", {})
 		bans = b if b is Dictionary else {}
 	# the Steam persona replaces this once Steam is up (see _start_steam); the
@@ -1920,6 +2014,7 @@ func _save_settings() -> void:
 	c.set_value("mp", "public_told", public_told)
 	c.set_value("mp", "belt_replay_off", belt_replay_off)
 	c.set_value("mp", "belt_smooth", belt_smooth)
+	c.set_value("mp", "crew_achievements", crew_achievements)
 	c.set_value("bans", "list", bans)
 	c.save(SETTINGS_PATH)
 
@@ -1944,6 +2039,14 @@ var belt_show: Node = null   # mp_belt_show.gd: the host's belt rows drawn by us
 
 func set_belt_smooth(on: bool) -> void:
 	belt_smooth = on
+	_save_settings()
+
+
+var crew_achievements := false
+
+
+func set_crew_achievements(on: bool) -> void:
+	crew_achievements = on
 	_save_settings()
 
 
