@@ -1706,9 +1706,6 @@ const HM_LOST := 20              # rows our core lost not by our hand (a pick-up
 const HM_INSERT_FAIL := 5        # rows _insert_row did not add
 const HM_MISSING_PCT := 2.0      # rows the host sent and our core does not hold after a word (%, at least 30)
 const HM_NOSTAT := 60            # rows we could not put in (fixed fields never came)
-const ST_CORE_RUN := ["np_stream_all", "np_stream_set", "np_stream_keep", "np_stream_clear", "np_raw",
-	"np_core_version", "_insert_row", "_ev_board", "remove_at", "seqs", "positions", "first", "count",
-	"set_end_held", "draw_into", "lead_seconds", "speed_of", "row_room", "seq_of", "s_of", "length"]
 const ST_CORE_PROPS := ["end_held", "awake", "draw_queue", "draw_queued", "last_seq", "stepped_tick", "last_dt"]
 # (2026-11-15, script replay) a guest without our core: the game's own belt core keeps stepping (a
 # script cannot stop it), the host's rows go into the row table (mp_belt_replay.gd) that

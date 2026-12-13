@@ -74,8 +74,7 @@ func rx(what: String, from: int, size: int) -> void:
 
 
 func _process(delta: float) -> void:
-	if not _err_q.is_empty():
-		_drain_errs()
+	_drain_errs()
 	# a frame went by after something was written: whatever that was, it
 	# finished. After a crash, a message with no "frame" after it is the suspect.
 	if _dirty and _f != null:
@@ -376,9 +375,10 @@ func errors_in(file: String) -> int:
 
 
 func _drain_errs() -> void:
-	if _err_q.is_empty():
-		return
 	_err_m.lock()
+	if _err_q.is_empty():
+		_err_m.unlock()
+		return
 	var q := _err_q
 	_err_q = PackedStringArray()
 	_err_m.unlock()

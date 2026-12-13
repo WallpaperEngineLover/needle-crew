@@ -42,7 +42,6 @@ const VIS_MOVE := 0.25        # m of camera move (the rest of VIS_PAD is for tur
 const COST_N := 600
 const ERR_MAX := 3            # our frames that did not finish before it is a fault
 const INITIAL := 64
-const EPS := 0.000001
 const BATCH_API := ["watch", "unwatch", "pool_wanted"]
 const MIRROR_API := ["first", "count", "seq_of", "row_group", "rel_of", "s_of", "speed_of", "row_room",
 	"draw_into", "lead_seconds", "record"]

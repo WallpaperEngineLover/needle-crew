@@ -154,9 +154,7 @@ func _process_inner(delta: float) -> void:
 	_park_hands()
 	_ease(delta)
 	_watch_hand()
-	if mp == null or not mp.active() or multiplayer.multiplayer_peer == null:
-		return
-	if multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+	if mp == null or not mp.active() or not mp.linked():
 		return
 	_check_belt_takes()
 	_scan_t += delta
@@ -174,15 +172,8 @@ func _process_inner(delta: float) -> void:
 
 
 func _watchers() -> Array:
-	var out: Array = []
 	var ws: Node = mp.world_sync
-	if ws == null or not is_instance_valid(ws):
-		return out
-	for id in ws.avatars:
-		var a: Variant = ws.avatars[id]
-		if a != null and is_instance_valid(a) and (a as Node3D).is_inside_tree():
-			out.append((a as Node3D).global_position)
-	return out
+	return ws.watcher_spots() if ws != null and is_instance_valid(ws) else []
 
 
 func _near(at: Vector3, watchers: Array) -> bool:
@@ -368,7 +359,9 @@ func on_move(ids: PackedInt64Array, rows: PackedFloat32Array) -> void:
 		var to := Transform3D(
 			Basis(Quaternion(rows[k + 3], rows[k + 4], rows[k + 5], rows[k + 6])),
 			Vector3(rows[k], rows[k + 1], rows[k + 2]))
-		_goal[ids[i]] = [(b as Node3D).global_transform, to, 0.0]
+		var from := (b as Node3D).global_transform
+		_goal[ids[i]] = [from.origin, to.origin, 0.0,
+			from.basis.get_rotation_quaternion(), to.basis.get_rotation_quaternion()]
 
 
 func on_del(ids: PackedInt64Array) -> void:
@@ -768,14 +761,10 @@ func _ease(delta: float) -> void:
 			done.append(sid)
 			continue
 		var walk: Array = _goal[sid]
-		var from: Transform3D = walk[0]
-		var to: Transform3D = walk[1]
 		var t: float = minf(1.0, float(walk[2]) + step_t)
 		walk[2] = t
-		_place(b, Transform3D(
-			Basis(from.basis.get_rotation_quaternion().slerp(
-				to.basis.get_rotation_quaternion(), t)),
-			from.origin.lerp(to.origin, t)))
+		_place(b, Transform3D(Basis((walk[3] as Quaternion).slerp(walk[4], t)),
+			(walk[0] as Vector3).lerp(walk[1], t)))
 		if t >= 1.0:
 			done.append(sid)
 	for sid in done:

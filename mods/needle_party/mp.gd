@@ -45,7 +45,6 @@ var trace: Node = null  # mp_trace.gd: what came in last, for crash reports
 
 var _last_scene: Node = null
 var _world_rx := {}
-var _pending_world: Variant = null
 var _mp_world_load := false  # client is loading a world sent by the host
 var _world_watch: Node = null
 var _steam_hosting := false  # waiting for our own lobby to be created
@@ -56,27 +55,16 @@ var _steam_joining := false  # we asked to join someone else (Steam also
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	base_dir = get_script().resource_path.get_base_dir()
-	trace = load(base_dir + "/mp_trace.gd").new()
-	trace.name = "MPTrace"
-	trace.mp = self
-	add_child(trace)
+	trace = _add("mp_trace.gd", "MPTrace")
 	trace.start(VERSION)
 	i18n = load(base_dir + "/mp_i18n.gd").new()
 	_load_settings()
 	_mp_guard_online_services()
-	ui = load(base_dir + "/mp_ui.gd").new()
-	ui.mp = self
-	add_child(ui)
+	ui = _add("mp_ui.gd")
 	# (2026-11-15) smooth belt drawing on this PC (needs the NEEDLE PARTY belt core, setting belt_smooth)
-	belt_draw = load(base_dir + "/mp_belt_draw.gd").new()
-	belt_draw.name = "MPBeltDraw"
-	belt_draw.mp = self
-	add_child(belt_draw)
+	belt_draw = _add("mp_belt_draw.gd", "MPBeltDraw")
 	# (2026-11-15, test) the guest's drawer for the host's belt rows (script replay; off until mp_belts turns it on)
-	belt_show = load(base_dir + "/mp_belt_show.gd").new()
-	belt_show.name = "MPBeltShow"
-	belt_show.mp = self
-	add_child(belt_show)
+	belt_show = _add("mp_belt_show.gd", "MPBeltShow")
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected)
@@ -92,38 +80,21 @@ func _ready() -> void:
 	_start_steam.call_deferred()
 	if OS.get_environment("MP_TEST_HOST") != "" or OS.get_environment("MP_TEST_JOIN") != "" or OS.get_environment("MP_TEST_STEAM") != "" or OS.get_environment("MP_TEST_AVATAR") != "":
 		# the test harness is a dev-only file and is not shipped in releases
-		var test_script: Script = load(base_dir + "/mp_test.gd") if FileAccess.file_exists(base_dir + "/mp_test.gd") else null
-		if test_script != null:
-			var test: Node = test_script.new()
-			test.mp = self
-			add_child(test)
-	if OS.get_environment("MP_SELFTEST") != "" and FileAccess.file_exists(base_dir + "/mp_selftest.gd"):
+		_add_dev("mp_test.gd")
+	if OS.get_environment("MP_SELFTEST") != "":
 		# dev only, not shipped: two local copies host and join, then compare
-		var st: Node = load(base_dir + "/mp_selftest.gd").new()
-		st.mp = self
-		add_child(st)
+		_add_dev("mp_selftest.gd")
 	# test builds only, not shipped: a test tool can drive this game (dev/mp_control.gd)
-	if FileAccess.file_exists(base_dir + "/mp_control.gd") and FileAccess.file_exists(base_dir + "/ctl.cfg"):
-		var ctl: Node = load(base_dir + "/mp_control.gd").new()
-		ctl.mp = self
-		ctl.name = "MPControl"
-		add_child(ctl)
-	if FileAccess.file_exists(base_dir + "/mp_report.gd"):
-		# test builds only, not shipped: sends logs to the webhook in report.cfg
-		var report: Node = load(base_dir + "/mp_report.gd").new()
-		report.mp = self
-		reporter = report
-		add_child(report)
+	if FileAccess.file_exists(base_dir + "/ctl.cfg"):
+		_add_dev("mp_control.gd", "MPControl")
+	# test builds only, not shipped: sends logs to the webhook in report.cfg
+	reporter = _add_dev("mp_report.gd")
 	# NEEDLE CREW: no anonymous logs. Nothing about a session leaves the players' PCs; problems
 	# are reported by sending mp_trace.log and godot.log by hand (see docs/README.txt).
-	updater = load(base_dir + "/mp_update.gd").new()
-	updater.mp = self
-	add_child(updater)
-	if OS.get_environment("MP_PROBE") != "" and FileAccess.file_exists(base_dir + "/mp_probe.gd"):
+	updater = _add("mp_update.gd")
+	if OS.get_environment("MP_PROBE") != "":
 		# dev only, not shipped: dump the game's script API for a new game build
-		var probe: Node = load(base_dir + "/mp_probe.gd").new()
-		probe.mp = self
-		add_child(probe)
+		_add_dev("mp_probe.gd")
 	for f in ["mp_world.gd", "mp_avatar.gd", "mp_i18n.gd", "mp_props.gd",
 			"mp_machines.gd", "mp_strands.gd", "mp_contracts.gd", "mp_trace.gd", "mp_boards.gd", "mp_tables.gd"]:
 		var s: Script = load(base_dir + "/" + f)
@@ -132,6 +103,19 @@ func _ready() -> void:
 	print("[MPMod] v%s (%s) loaded from %s" % [VERSION, CREDIT, base_dir])
 	_warn_other_mods.call_deferred()
 	_check_for_update.call_deferred()
+
+
+func _add(file: String, node_name := "") -> Node:
+	var n: Node = load(base_dir + "/" + file).new()
+	n.mp = self
+	if node_name != "":
+		n.name = node_name
+	add_child(n)
+	return n
+
+
+func _add_dev(file: String, node_name := "") -> Node:
+	return _add(file, node_name) if FileAccess.file_exists(base_dir + "/" + file) else null
 
 
 # ---------------------------------------------------------------- update check
@@ -939,7 +923,9 @@ func _rx_hello(pname: String, ver: String) -> void:
 		else:
 			why += " " + t_or("version_you_old", "Update NEEDLE CREW: F9, then UPDATE NOW.")
 		_rx_kick.rpc_id(id, why)
+		_drop_later(id)
 		return
+	pname = pname.strip_edges().substr(0, 24)
 	if bans.has(_ban_key(id, pname)):
 		trace.note("banned player %d turned away" % id)
 		_rx_kick.rpc_id(id, t("you_banned"))
@@ -953,7 +939,6 @@ func _rx_hello(pname: String, ver: String) -> void:
 		if not used.has(c):
 			col = c
 			break
-	pname = pname.strip_edges().substr(0, 24)
 	if pname == "":
 		pname = t("player_fallback") % id
 	players[id] = {"name": pname, "color": col, "state": "lobby"}
@@ -1282,7 +1267,6 @@ func _rx_rules(rules: Dictionary) -> void:
 var pings := {}       # peer id -> ms to the host (host: 0)
 var _ping_t := 0.0
 var _pings_out_t := 0.0
-const PING_CHANNEL := 4
 
 func _ping_tick(delta: float) -> void:
 	if not is_host or not active() or multiplayer.multiplayer_peer == null:
@@ -2224,7 +2208,7 @@ func restore_latest_backup() -> String:
 	f.close()
 	if not (payload is Dictionary):
 		return t_or("backup_failed", "Could not restore the backup (%s).") % "damaged"
-	for m in ["use_player_saves", "next_free_slot", "slot_path", "write_file"]:
+	for m in ["use_player_saves", "next_free_slot", "has_save", "slot_path", "write_file"]:
 		if not SaveManager.has_method(m):
 			return t_or("backup_failed", "Could not restore the backup (%s).") % ("game has no " + m)
 	SaveManager.call("use_player_saves")

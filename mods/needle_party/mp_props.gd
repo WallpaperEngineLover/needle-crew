@@ -825,7 +825,6 @@ const DEL_TALLY := {"belt_eaten": "del_belt"}
 func _gone(id: int, it: Variant, why: String) -> void:
 	_iev(id, "delete", it, " why=%s" % why, true)
 	mp.trace.bump(str(DEL_TALLY.get(why, "del_" + why)))
-	_rows_of.erase(id)
 
 
 # Why the game took one of our items out: sold at our stand, taken into our own player's
@@ -883,7 +882,6 @@ func _near_machine(at: Vector3) -> bool:
 
 # A belt took an item: which belt, which row (both sides; on the host the row is ours to
 # name, on a guest it is our own copy's until the host's word renames it).
-var _rows_of := {}   # mp id -> seq of its row
 var _items_of := {}  # seq -> [mp id, kind, msec]: rows that were items, for the seam lines
 const ROW_WATCH_MS := 120000
 
@@ -899,7 +897,6 @@ func _board_event(id: int, rb: Node3D) -> void:
 		extra = " seq=%d belt=%s s=%.2f" % [seq, _belt_id(path), float(path.run.s_of(int(hit["row"])))]
 	_iev(id, "board", rb, extra)
 	if seq >= 0:
-		_rows_of[id] = seq
 		if _items_of.size() > 512:
 			var now := Time.get_ticks_msec()
 			for q in _items_of.keys():
@@ -1124,9 +1121,7 @@ func _process_inner(delta: float) -> void:
 		_held_t = 0.0
 		_hide_held_tools()
 		_hand_barrows()
-	if mp == null or not mp.active() or multiplayer.multiplayer_peer == null:
-		return
-	if multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+	if mp == null or not mp.active() or not mp.linked():
 		return
 	if not _ready_map:
 		return
