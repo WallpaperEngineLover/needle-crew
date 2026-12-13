@@ -2146,7 +2146,7 @@ func _backup_tick(delta: float) -> void:
 
 # Returns the file written, or "" when there was nothing to keep or it failed.
 func backup_world(why: String) -> String:
-	if is_host or not backups_on or world_sync == null or not is_instance_valid(world_sync.world):
+	if is_host or phase != Phase.IN_WORLD or not backups_on or world_sync == null or not is_instance_valid(world_sync.world):
 		return ""
 	# the id is not used by build_payload; after a disconnect there is none to ask for
 	var payload: Variant = world_sync.build_payload(0)
