@@ -634,6 +634,11 @@ func _on_removed(item: Node) -> void:
 	elif mine and belted and mp.is_host:
 		mp._rx_prop_boarded.rpc(PackedInt64Array([id]))
 		_gone(id, item, "belt_eaten")
+	elif mine and not mp.is_host and _sold_at_stand(item):
+		_gone(id, item, "stand")
+		mp._rx_prop_state.rpc(PackedInt64Array([id]), [_state_of(item)])
+		mp._rx_prop_drop.rpc_id(1, id, _xform(item), Vector3.ZERO, Vector3.ZERO)
+		_iev(id, "handover", item, " to=host via=stand")
 	elif mine:
 		var why := _why_gone(item)
 		_gone(id, item, why)
@@ -660,6 +665,31 @@ func _on_removed(item: Node) -> void:
 	else:
 		# a local machine ate a copy far from us: ask for it back
 		_want[id] = 0
+
+
+# Our stand's hay sales are taken back (mp_machines), so a hay item it ate must go to the host's
+# stand or nobody is paid. Items without hay and tools stay sold here.
+func _sold_at_stand(item: Node) -> bool:
+	if not (item is RigidBody3D) or not item.has_method("sale_strands"):
+		return false
+	var held := float(item.call("hay_strands"))
+	var ws: Node = mp.world_sync
+	if held <= 0.0 or ws == null or not is_instance_valid(ws) \
+			or not ws.at_sell_stand(_where(item as Node3D), _stand_reach(item)):
+		return false
+	# the stand counts it before it takes it out of the world
+	return float(ws.sell_stand().get("_pending_hay")) >= held - 0.5
+
+
+# The stand takes an item that only pokes into its mouth (a bale), so reach as far as the
+# item's own shapes do. It is out of the tree by now: read the shapes, not its global box.
+func _stand_reach(item: Node) -> float:
+	var reach := 0.3
+	for c in item.get_children():
+		var cs := c as CollisionShape3D
+		if cs != null and cs.shape != null and not cs.disabled:
+			reach = maxf(reach, cs.position.length() + cs.shape.get_debug_mesh().get_aabb().size.length() * 0.5)
+	return reach
 
 
 # A belt laid or taken down here goes out on the next build tick, but what it does to
@@ -846,12 +876,16 @@ func _why_gone(item: Node) -> String:
 # when its removal is reported. Its global_position then raised an engine error with a full
 # backtrace (36 in two minutes on a big yard, a hitch each). Items hang straight off the
 # prop manager, so its transform and the item's own position still say where it stood.
-func _where(item: Node3D) -> Vector3:
+func _xform(item: Node3D) -> Transform3D:
 	if item.is_inside_tree():
-		return item.global_position
+		return item.global_transform
 	if props != null and is_instance_valid(props) and props is Node3D and (props as Node3D).is_inside_tree():
-		return (props as Node3D).global_transform * item.position
-	return item.position
+		return (props as Node3D).global_transform * item.transform
+	return item.transform
+
+
+func _where(item: Node3D) -> Vector3:
+	return _xform(item).origin
 
 
 func _folded(item: Node) -> bool:

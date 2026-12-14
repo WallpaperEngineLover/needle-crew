@@ -4,7 +4,7 @@
 # hand-off and every RPC. Per-world syncing lives in mp_world.gd.
 extends Node
 
-const VERSION := "1.0.9"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.1  # full game (app 5160800); older versions are refused at the hello
+const VERSION := "1.0.10"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.1  # full game (app 5160800); older versions are refused at the hello
 # Raised whenever what travels between PCs changes, also between test builds of one
 # version: two TEST zips of 1.2.19 both said "1.2.19", a guest on the newer one waited for
 # belt messages the older host never sent, and every belt jammed. Host and guest must match.
@@ -44,6 +44,7 @@ var i18n: RefCounted = null  # mp_i18n.gd: UI strings in the game's language
 var steam: Node = null  # mp_steam.gd: Steam relay transport (no port forwarding)
 var over_steam := false  # is the current session running through Steam?
 var trace: Node = null  # mp_trace.gd: what came in last, for crash reports
+var career: Node = null
 
 var _last_scene: Node = null
 var _world_rx := {}
@@ -96,6 +97,7 @@ func _ready() -> void:
 	# NEEDLE CREW: no anonymous logs. Nothing about a session leaves the players' PCs; problems
 	# are reported by sending mp_trace.log and godot.log by hand (see docs/README.txt).
 	updater = _add("mp_update.gd")
+	career = _add("mp_career.gd", "MPCareer")
 	if OS.get_environment("MP_PROBE") != "":
 		# dev only, not shipped: dump the game's script API for a new game build
 		_add_dev("mp_probe.gd")
@@ -1370,14 +1372,58 @@ func _rx_emote(emote: String) -> void:
 # unlocked long ago (then it asks Steam nothing), so a wrapper around it hears every one. It goes
 # on as the node joins the tree, before its _ready: a script swapped under a running node loses
 # whatever it was awaiting.
+# The game marks every modded run debug_used and active() refuses marked runs. Only active()
+# passes over the mark here, for the length of the game's own check: the mark itself must stay,
+# it keeps the run off the leaderboards, run reports and the game's career totals (mp_career.gd
+# keeps those for the achievements).
 const ACH_HOOK := """extends "%s"
 
-var mp_heard := Callable()
+var mp_mod: Node
+
+func _career(key: String) -> float:
+	var c: Node = mp_mod.career
+	return float(Profile.get(key)) + (float(c.totals[key]) if c != null else 0.0)
+
+func _check_career() -> void:
+	super()
+	if not active():
+		return
+	var hay := _career("hay_dug")
+	if hay >= HAY_1M:
+		unlock("HAY_1M")
+	if hay >= HAY_100M:
+		unlock("HAY_100M")
+	if _career("money_earned") >= MONEY_1M:
+		unlock("MONEY_1M")
+	if _career("play_secs") >= PLAY_10H:
+		unlock("PLAY_10H")
+
+func progress(api_name: String) -> Vector2:
+	match api_name:
+		"HAY_1M":
+			return Vector2(_career("hay_dug"), HAY_1M)
+		"HAY_100M":
+			return Vector2(_career("hay_dug"), HAY_100M)
+		"MONEY_1M":
+			return Vector2(_career("money_earned"), MONEY_1M)
+		"PLAY_10H":
+			return Vector2(_career("play_secs"), PLAY_10H)
+	return super(api_name)
+
+func active() -> bool:
+	if not mp_mod.guest_earns():
+		return false
+	var cheats: bool = mp_mod.debug_menu_opened or (Cfg.has_method("debug_on") and bool(Cfg.call("debug_on")))
+	if not GameState.debug_used or cheats:
+		return super()
+	GameState.debug_used = false
+	var on := super()
+	GameState.debug_used = true
+	return on
 
 func unlock(api_name: String) -> void:
 	super(api_name)
-	if mp_heard.is_valid():
-		mp_heard.call(api_name)
+	mp_mod._on_achievement_heard(api_name)
 """
 const ACH_RESEND_MS := 60000
 var achievements: Node = null
@@ -1396,7 +1442,7 @@ func _on_node_added(n: Node) -> void:
 		return
 	tree.node_added.disconnect(_on_node_added)
 	var base: Script = n.get_script()
-	if base == null or not n.has_method("unlock") or not n.has_method("has"):
+	if base == null or not n.has_method("unlock") or not n.has_method("has") or not n.has_method("active"):
 		return
 	var names: Variant = base.get_script_constant_map().get("NAMES")
 	var hook := GDScript.new()
@@ -1405,14 +1451,25 @@ func _on_node_added(n: Node) -> void:
 		print("[MPMod] achievements: unknown game build, crew achievements off")
 		return
 	n.set_script(hook)
-	n.set("mp_heard", _on_achievement_heard)
+	n.set("mp_mod", self)
 	achievements = n
 	for api in names:
 		_ach_names[str(api)] = true
 
 
+var debug_menu_opened := false
+
+
+# The host's world would otherwise hand its achievements and numbers to anybody who joins.
+func guest_earns() -> bool:
+	return is_host or not active() or crew_achievements
+
+
 func _on_achievement_heard(api: String) -> void:
 	if _ach_granting or not _ach_names.has(api) or not (in_world() and linked()):
+		return
+	# what this game does not count (debug menu, sandbox) is not shared either
+	if not bool(achievements.call("active")):
 		return
 	var now := Time.get_ticks_msec()
 	if _ach_sent.has(api) and now - int(_ach_sent[api]) < ACH_RESEND_MS:

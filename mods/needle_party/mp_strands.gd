@@ -95,6 +95,10 @@ func _on_body_left(b: Node) -> void:
 		b.remove_meta("mp_caught")
 		if _caught_left(b, c):
 			return
+	if b.has_meta("mp_stand"):
+		b.remove_meta("mp_stand")
+		if _stand_left(b):
+			return
 	var sid := int(b.get_meta("mp_sid", 0))
 	if sid != 0 and _mine.get(sid) == b:
 		_mine.erase(sid)
@@ -157,6 +161,8 @@ func _process_inner(delta: float) -> void:
 	if mp == null or not mp.active() or not mp.linked():
 		return
 	_check_belt_takes()
+	_hook_stand()
+	_check_stand_takes()
 	_scan_t += delta
 	if _scan_t >= SCAN_TICK:
 		_scan_t = 0.0
@@ -656,17 +662,109 @@ func _on_belt_caught(body: Variant, belt: Object) -> void:
 		# Not `protected` either: a load a pitchfork has just let go of still is (the tool
 		# held it a moment ago), and the belt catches it all the same. Skipped, every straw
 		# of a guest's fork load the belt caught was lost (2026-12-07 fork test).
-		if n.has_meta("mp_ghost") or n.has_meta("mp_gid") or n.has_meta("mp_id") or n.has_meta("needle_index") \
-				or bool(n.get_meta(LiveStrandManager.META_LOCAL_VISUAL, false)) or not (n is Node3D):
-			return
-		var active: Variant = live.get("_active") if live != null and is_instance_valid(live) else null
-		if not (active is Array) or not (active as Array).has(n):
+		if not _plain_straw(n):
 			return
 		sid = _new_sid()
 		_watch(n)
 	var run: Variant = belt.get("run") if belt != null and is_instance_valid(belt) else null
 	var q: Variant = (run as Object).get("last_seq") if run is Object else null
 	n.set_meta("mp_caught", [belt, int(q) if q != null else -1, sid, Time.get_ticks_msec()])
+
+
+func _plain_straw(n: Node) -> bool:
+	if n.has_meta("mp_ghost") or n.has_meta("mp_gid") or n.has_meta("mp_id") or n.has_meta("needle_index") \
+			or bool(n.get_meta(LiveStrandManager.META_LOCAL_VISUAL, false)) or not (n is Node3D):
+		return false
+	return live != null and n.get_parent() == live
+
+
+# Our stand's hay sales are taken back (mp_machines), so a straw it ate must go to the host's
+# stand or nobody is paid. Only when its hay count rose: a straw scooped there must stay gone.
+# [sid, where, the stand's pending hay then, our stand's hay take-backs then, tracked]
+var _stand_check: Array = []
+var _stand_hooked: Object = null
+
+func _hook_stand() -> void:
+	if mp.is_host or Engine.get_process_frames() % 30 != 0:
+		return
+	var s: Node = mp.world_sync.sell_stand() if mp.world_sync != null else null
+	if s == _stand_hooked:
+		return
+	_stand_hooked = s
+	if s == null:
+		return
+	for area in ["_payout_area", "_skirt_area"]:
+		var a: Variant = s.get(area)
+		if a is Area3D and not (a as Area3D).body_entered.is_connected(_on_stand_entered):
+			(a as Area3D).body_entered.connect(_on_stand_entered)
+
+
+func _on_stand_entered(body: Node3D) -> void:
+	if body.has_meta("mp_stand") or mp == null or mp.is_host or not mp.active():
+		return
+	var tracked: bool = body.has_meta("mp_sid") and _mine.get(int(body.get_meta("mp_sid"))) == body
+	if not tracked and not _plain_straw(body):
+		return
+	body.set_meta("mp_stand", true)
+	_watch(body)
+
+
+func _stand_left(b: Node) -> bool:
+	if mp == null or not mp.active() or mp.is_host or not (b as Node3D).is_inside_tree():
+		return false
+	var ws: Node = mp.world_sync
+	var at := (b as Node3D).global_position
+	if ws == null or not is_instance_valid(ws) or not ws.at_sell_stand(at):
+		return false
+	var sid := int(b.get_meta("mp_sid", 0))
+	var tracked: bool = sid != 0 and _mine.get(sid) == b
+	if not tracked:
+		sid = _new_sid()
+	_let_go(b, sid)
+	_stand_check.append([sid, at, float(ws.sell_stand().get("_pending_hay")), _stand_undone(), tracked])
+	return true
+
+
+func _stand_undone() -> int:
+	var ms: Node = mp.world_sync.machines_sync if mp.world_sync != null else null
+	return int(ms.guest_sales_undone) if ms != null and is_instance_valid(ms) else 0
+
+
+func _let_go(b: Node, sid: int) -> void:
+	if int(b.get_meta("mp_sid", 0)) == sid:
+		_mine.erase(sid)
+		_sent.erase(sid)
+	for key in ["mp_sid", "mp_gid", "mp_ghost", "mp_stand"]:
+		if b.has_meta(key):
+			b.remove_meta(key)
+	for pid in _hands:
+		(_hands[pid] as Array).erase(b)
+
+
+# runs after the physics step the straw left in, so the stand has counted it by now.
+# Newest first: a straw only has the rise since it left, less what the straws after it took,
+# so one scooped there in the same step as one sold stays gone.
+func _check_stand_takes() -> void:
+	if _stand_check.is_empty():
+		return
+	var s: Node = mp.world_sync.sell_stand() if mp.world_sync != null else null
+	var pending := float(s.get("_pending_hay")) if s != null else 0.0
+	var undone := _stand_undone()
+	var taken := 0
+	var gone := PackedInt64Array()
+	for i in range(_stand_check.size() - 1, -1, -1):
+		var e: Array = _stand_check[i]
+		var took := s != null and (undone != int(e[3]) or pending - float(e[2]) - taken >= 0.5)
+		if took:
+			taken += 1
+			mp._rx_straw_board.rpc_id(1, int(e[0]), e[1])
+		elif bool(e[4]):
+			gone.append(int(e[0]))
+		if DIAG:
+			mp.trace.note("straw %d left at the stand: sold there=%s" % [int(e[0]), took])
+	_stand_check.clear()
+	if gone.size() > 0:
+		mp._rx_straw_del.rpc(gone)
 
 
 # Guest: a straw a belt caught leaves the tree. Hand it to the host (its belt carries it and
@@ -679,14 +777,7 @@ func _caught_left(b: Node, c: Variant) -> bool:
 	if Time.get_ticks_msec() - int(c[3]) > CAUGHT_LEAVES_MS or not (b as Node3D).is_inside_tree():
 		return false
 	var sid := int(c[2])
-	if b.has_meta("mp_sid") and int(b.get_meta("mp_sid")) == sid:
-		_mine.erase(sid)
-		_sent.erase(sid)
-	for key in ["mp_sid", "mp_gid", "mp_ghost"]:
-		if b.has_meta(key):
-			b.remove_meta(key)
-	for pid in _hands:
-		(_hands[pid] as Array).erase(b)
+	_let_go(b, sid)
 	mp._rx_straw_board.rpc_id(1, sid, (b as Node3D).global_position)
 	call_deferred("_drop_row", c[0], int(c[1]), sid)
 	return true

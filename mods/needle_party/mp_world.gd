@@ -818,6 +818,22 @@ func forget_peer(id: int) -> void:
 	_peer_ack.erase(id)
 
 
+func sell_stand() -> Node:
+	var s: Variant = builds.get("stand") if builds != null and is_instance_valid(builds) else null
+	if s is Node3D and is_instance_valid(s) and (s as Node3D).is_inside_tree():
+		return s
+	return null
+
+
+func at_sell_stand(at: Vector3, reach := 0.3) -> bool:
+	var s := sell_stand()
+	if s == null:
+		return false
+	if s.has_method("payout_touches") and bool(s.call("payout_touches", at, reach)):
+		return true
+	return s.has_method("over_skirt") and bool(s.call("over_skirt", at))
+
+
 # where the other players stand (avatars in the tree)
 func watcher_spots() -> Array:
 	var out: Array = []

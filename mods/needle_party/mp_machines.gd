@@ -3476,6 +3476,8 @@ func _grow_guest_sack(n: Node, v: Array, settled: bool) -> void:
 # host sells every guest's hay (mp_strands hands it over), so a hay sale here is taken back
 # at once, before the next state delta: money, money earned and hay sold, and the market's
 # count (else it went to the host as a sale too). Items sold here (no strands) stay.
+# Hay thrown straight into our stand is taken back too; mp_strands._stand_left and
+# mp_props._sold_at_stand hand it to the host's stand.
 var _guest_sales_watched := {}  # guest: stand instance id -> true
 var guest_sales_undone := 0      # counter (tests)
 
