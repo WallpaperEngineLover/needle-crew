@@ -1205,6 +1205,8 @@ var _rules_t := 0.0
 
 func host_rules() -> Dictionary:
 	var out := {}
+	if run_cheated():
+		out["cheated_seed"] = int(GameState.run_seed)
 	var cfg := get_node_or_null("/root/Cfg")
 	if cfg == null:
 		return out
@@ -1217,6 +1219,8 @@ func host_rules() -> Dictionary:
 func apply_rules(d: Variant) -> void:
 	if is_host or not (d is Dictionary):
 		return
+	if (d as Dictionary).has("cheated_seed"):
+		_mark_seed_cheated(int(d["cheated_seed"]))
 	var cfg := get_node_or_null("/root/Cfg")
 	if cfg == null:
 		return
@@ -1464,28 +1468,47 @@ func _on_node_added(n: Node) -> void:
 # apart by this list, which outlives a restart. A new pile changes run_seed in the same run.
 const CHEATS_PATH := "user://needle_crew_cheats.cfg"
 var _cheat_seeds := {}
+var _cheats_read := false
 var _seed_seen := 0
 
 
 func _load_cheats() -> void:
+	_read_cheats()
+	if not GameState.pile_replaced.is_connected(_on_new_pile):
+		GameState.pile_replaced.connect(_on_new_pile)
+
+
+# the achievements hook can ask before our _ready: a list saved then must keep the old seeds
+func _read_cheats() -> void:
+	if _cheats_read:
+		return
+	_cheats_read = true
 	var c := ConfigFile.new()
 	if c.load(CHEATS_PATH) == OK:
 		var seeds: Variant = c.get_value("runs", "seeds", [])
 		if seeds is Array:
 			for s in seeds:
 				_cheat_seeds[int(s)] = true
-	if not GameState.pile_replaced.is_connected(_on_new_pile):
-		GameState.pile_replaced.connect(_on_new_pile)
 
 
 func run_cheated() -> bool:
+	_read_cheats()
 	return _cheat_seeds.has(int(GameState.run_seed))
 
 
 func mark_run_cheated() -> void:
 	if run_cheated():
 		return
-	_cheat_seeds[int(GameState.run_seed)] = true
+	_mark_seed_cheated(int(GameState.run_seed))
+	if not is_host and in_world() and linked():
+		_rx_event.rpc_id(1, "cheated", {})
+
+
+func _mark_seed_cheated(run_seed: int) -> void:
+	_read_cheats()
+	if _cheat_seeds.has(run_seed):
+		return
+	_cheat_seeds[run_seed] = true
 	var c := ConfigFile.new()
 	c.set_value("runs", "seeds", _cheat_seeds.keys())
 	c.save(CHEATS_PATH)

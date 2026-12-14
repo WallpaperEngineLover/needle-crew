@@ -842,6 +842,12 @@ func stand_hay_taken() -> float:
 	return paid + (float(s.get("_pending_hay")) if s != null else 0.0)
 
 
+var stand_items_claimed := 0.0
+
+func stand_hay_for_straws() -> float:
+	return stand_hay_taken() - stand_items_claimed
+
+
 # where the other players stand (avatars in the tree)
 func watcher_spots() -> Array:
 	var out: Array = []
@@ -2528,6 +2534,9 @@ func on_event(id: int, kind: String, _data: Dictionary) -> void:
 	match kind:
 		"needle":
 			toast(mp.t("needle_found") % mp.player_name(id))
+		"cheated":
+			if mp.is_host:
+				mp.mark_run_cheated()
 
 
 func toast(text: String, seconds: float = 3.5) -> void:

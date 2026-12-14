@@ -33,7 +33,8 @@ func _exit_tree() -> void:
 
 # exactly where the game's Profile would count, were the run not marked
 func _counts() -> bool:
-	if not (Profile.in_yard() and GameState.debug_used and SaveManager.on_career() and mp.guest_earns()):
+	if not (Profile.in_yard() and GameState.debug_used and SaveManager.on_career() and mp.guest_earns()) \
+			or mp.run_cheated():
 		return false
 	# a guest plays on the host's save, which the game files under another account
 	return (mp.active() and not mp.is_host) or not GameState.board_foreign

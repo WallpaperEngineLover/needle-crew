@@ -680,7 +680,8 @@ func _plain_straw(n: Node) -> bool:
 
 # Our stand's hay sales are taken back (mp_machines), so a straw it ate must go to the host's
 # stand or nobody is paid. Only when its hay count rose: a straw scooped there must stay gone.
-# [sid, where, the hay our stand had taken then (mp_world.stand_hay_taken), tracked]
+# [sid, where, the hay our stand had taken then (mp_world.stand_hay_for_straws), tracked,
+#  the stand under it (_belt_under) or null, that stand's strand_load then]
 var _stand_check: Array = []
 var _stand_hooked: Object = null
 
@@ -700,7 +701,7 @@ func _hook_stand() -> void:
 
 
 func _on_stand_entered(body: Node3D) -> void:
-	if body.has_meta("mp_stand") or mp == null or mp.is_host or not mp.active():
+	if mp == null or mp.is_host or not mp.active():
 		return
 	var tracked: bool = body.has_meta("mp_sid") and _mine.get(int(body.get_meta("mp_sid"))) == body
 	if not tracked and not _plain_straw(body):
@@ -720,8 +721,10 @@ func _stand_left(b: Node) -> bool:
 	var tracked: bool = sid != 0 and _mine.get(sid) == b
 	if not tracked:
 		sid = _new_sid()
+	var belt: Object = _belt_under(b)
+	var load0 := float(belt.call("strand_load")) if belt != null and belt.has_method("strand_load") else -1.0
 	_let_go(b, sid)
-	_stand_check.append([sid, at, float(ws.stand_hay_taken()), tracked])
+	_stand_check.append([sid, at, float(ws.stand_hay_for_straws()), tracked, belt, load0])
 	return true
 
 
@@ -744,7 +747,7 @@ func _check_stand_takes() -> void:
 		return
 	var ws: Node = mp.world_sync
 	var s: Node = ws.sell_stand() if ws != null else null
-	var total := float(ws.stand_hay_taken()) if s != null else 0.0
+	var total := float(ws.stand_hay_for_straws()) if s != null else 0.0
 	var taken := 0
 	var gone := PackedInt64Array()
 	for i in range(_stand_check.size() - 1, -1, -1):
@@ -753,6 +756,11 @@ func _check_stand_takes() -> void:
 		if took:
 			taken += 1
 			mp._rx_straw_board.rpc_id(1, int(e[0]), e[1])
+		elif e[4] != null and is_instance_valid(e[4]) and float(e[5]) >= 0.0:
+			# the stand's belt counts a straw it took only later
+			var bid: int = (e[4] as Object).get_instance_id()
+			_belt_check.append([int(e[0]), e[1], e[4], float(e[5]), Time.get_ticks_msec(), false,
+				int(_belt_credit.get(bid, 0)), float(e[5]), 0])
 		elif bool(e[3]):
 			gone.append(int(e[0]))
 		if DIAG:
@@ -760,6 +768,10 @@ func _check_stand_takes() -> void:
 	_stand_check.clear()
 	if gone.size() > 0:
 		mp._rx_straw_del.rpc(gone)
+
+
+func stand_straws_waiting() -> int:
+	return _stand_check.size()
 
 
 # Guest: a straw a belt caught leaves the tree. Hand it to the host (its belt carries it and

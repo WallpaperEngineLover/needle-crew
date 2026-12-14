@@ -638,6 +638,7 @@ func _on_removed(item: Node) -> void:
 		_gone(id, item, "stand")
 		mp._rx_prop_state.rpc(PackedInt64Array([id]), [_state_of(item)])
 		mp._rx_prop_drop.rpc_id(1, id, _xform(item), Vector3.ZERO, Vector3.ZERO)
+		_handed[id] = Time.get_ticks_msec()
 		_iev(id, "handover", item, " to=host via=stand")
 	elif mine:
 		var why := _why_gone(item)
@@ -673,17 +674,20 @@ func _on_removed(item: Node) -> void:
 var _stand_seen := 0.0
 
 func _sold_at_stand(item: Node) -> bool:
-	if not (item is RigidBody3D) or not item.has_method("sale_strands"):
+	if not (item is RigidBody3D) or not item.has_method("sale_strands") or not item.has_method("hay_strands"):
 		return false
 	var held := float(item.call("hay_strands"))
 	var ws: Node = mp.world_sync
 	if held <= 0.0 or ws == null or not is_instance_valid(ws) \
 			or not ws.at_sell_stand(_where(item as Node3D), _stand_reach(item)):
 		return false
-	var taken := float(ws.stand_hay_taken())
-	if taken - _stand_seen < held - 0.5:
+	# straws that left at the stand in this step are mp_strands' to claim
+	var ss: Node = ws.strands_sync
+	var straws: int = int(ss.stand_straws_waiting()) if ss != null and is_instance_valid(ss) else 0
+	if float(ws.stand_hay_taken()) - _stand_seen - straws < held - 0.5:
 		return false
 	_stand_seen += held
+	ws.stand_items_claimed += held
 	return true
 
 
