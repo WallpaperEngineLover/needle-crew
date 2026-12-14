@@ -668,7 +668,10 @@ func _on_removed(item: Node) -> void:
 
 
 # Our stand's hay sales are taken back (mp_machines), so a hay item it ate must go to the host's
-# stand or nobody is paid. Items without hay and tools stay sold here.
+# stand or nobody is paid. Items without hay and tools stay sold here. The stand counts an item
+# before it takes it out; one picked up beside the stand does not raise the count.
+var _stand_seen := 0.0
+
 func _sold_at_stand(item: Node) -> bool:
 	if not (item is RigidBody3D) or not item.has_method("sale_strands"):
 		return false
@@ -677,8 +680,11 @@ func _sold_at_stand(item: Node) -> bool:
 	if held <= 0.0 or ws == null or not is_instance_valid(ws) \
 			or not ws.at_sell_stand(_where(item as Node3D), _stand_reach(item)):
 		return false
-	# the stand counts it before it takes it out of the world
-	return float(ws.sell_stand().get("_pending_hay")) >= held - 0.5
+	var taken := float(ws.stand_hay_taken())
+	if taken - _stand_seen < held - 0.5:
+		return false
+	_stand_seen += held
+	return true
 
 
 # The stand takes an item that only pokes into its mouth (a bale), so reach as far as the
@@ -1157,6 +1163,8 @@ func _process_inner(delta: float) -> void:
 		_hand_barrows()
 	if mp == null or not mp.active() or not mp.linked():
 		return
+	if not mp.is_host and mp.world_sync != null and is_instance_valid(mp.world_sync):
+		_stand_seen = float(mp.world_sync.stand_hay_taken())
 	if not _ready_map:
 		return
 	if mp.is_host:

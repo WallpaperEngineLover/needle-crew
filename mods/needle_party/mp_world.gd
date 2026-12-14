@@ -834,6 +834,14 @@ func at_sell_stand(at: Vector3, reach := 0.3) -> bool:
 	return s.has_method("over_skirt") and bool(s.call("over_skirt", at))
 
 
+# A payout empties the stand's pending count; this total only grows.
+func stand_hay_taken() -> float:
+	var s := sell_stand()
+	var paid: float = float(machines_sync.guest_hay_paid_out) \
+		if machines_sync != null and is_instance_valid(machines_sync) else 0.0
+	return paid + (float(s.get("_pending_hay")) if s != null else 0.0)
+
+
 # where the other players stand (avatars in the tree)
 func watcher_spots() -> Array:
 	var out: Array = []

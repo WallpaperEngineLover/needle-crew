@@ -1384,7 +1384,7 @@ func _toggle_debug_menu() -> void:
 		_add_take_money(dm)
 	dm.toggle()
 	if dm.is_open():
-		mp.debug_menu_opened = true
+		mp.mark_run_cheated()
 		_release_mouse()
 	else:
 		_restore_mouse()

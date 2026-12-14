@@ -680,7 +680,7 @@ func _plain_straw(n: Node) -> bool:
 
 # Our stand's hay sales are taken back (mp_machines), so a straw it ate must go to the host's
 # stand or nobody is paid. Only when its hay count rose: a straw scooped there must stay gone.
-# [sid, where, the stand's pending hay then, our stand's hay take-backs then, tracked]
+# [sid, where, the hay our stand had taken then (mp_world.stand_hay_taken), tracked]
 var _stand_check: Array = []
 var _stand_hooked: Object = null
 
@@ -721,13 +721,8 @@ func _stand_left(b: Node) -> bool:
 	if not tracked:
 		sid = _new_sid()
 	_let_go(b, sid)
-	_stand_check.append([sid, at, float(ws.sell_stand().get("_pending_hay")), _stand_undone(), tracked])
+	_stand_check.append([sid, at, float(ws.stand_hay_taken()), tracked])
 	return true
-
-
-func _stand_undone() -> int:
-	var ms: Node = mp.world_sync.machines_sync if mp.world_sync != null else null
-	return int(ms.guest_sales_undone) if ms != null and is_instance_valid(ms) else 0
 
 
 func _let_go(b: Node, sid: int) -> void:
@@ -747,18 +742,18 @@ func _let_go(b: Node, sid: int) -> void:
 func _check_stand_takes() -> void:
 	if _stand_check.is_empty():
 		return
-	var s: Node = mp.world_sync.sell_stand() if mp.world_sync != null else null
-	var pending := float(s.get("_pending_hay")) if s != null else 0.0
-	var undone := _stand_undone()
+	var ws: Node = mp.world_sync
+	var s: Node = ws.sell_stand() if ws != null else null
+	var total := float(ws.stand_hay_taken()) if s != null else 0.0
 	var taken := 0
 	var gone := PackedInt64Array()
 	for i in range(_stand_check.size() - 1, -1, -1):
 		var e: Array = _stand_check[i]
-		var took := s != null and (undone != int(e[3]) or pending - float(e[2]) - taken >= 0.5)
+		var took := s != null and total - float(e[2]) - taken >= 0.5
 		if took:
 			taken += 1
 			mp._rx_straw_board.rpc_id(1, int(e[0]), e[1])
-		elif bool(e[4]):
+		elif bool(e[3]):
 			gone.append(int(e[0]))
 		if DIAG:
 			mp.trace.note("straw %d left at the stand: sold there=%s" % [int(e[0]), took])

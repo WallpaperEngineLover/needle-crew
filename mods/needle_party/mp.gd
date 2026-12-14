@@ -64,6 +64,7 @@ func _ready() -> void:
 	trace.start(VERSION)
 	i18n = load(base_dir + "/mp_i18n.gd").new()
 	_load_settings()
+	_load_cheats()
 	_mp_guard_online_services()
 	ui = _add("mp_ui.gd")
 	# (2026-11-15) smooth belt drawing on this PC (needs the NEEDLE PARTY belt core, setting belt_smooth)
@@ -289,6 +290,7 @@ func t(key: String) -> String:
 
 
 func _process(_delta: float) -> void:
+	_seed_seen = int(GameState.run_seed)
 	var cs := get_tree().current_scene
 	if cs != _last_scene:
 		_last_scene = cs
@@ -1413,8 +1415,9 @@ func progress(api_name: String) -> Vector2:
 func active() -> bool:
 	if not mp_mod.guest_earns():
 		return false
-	var cheats: bool = mp_mod.debug_menu_opened or (Cfg.has_method("debug_on") and bool(Cfg.call("debug_on")))
-	if not GameState.debug_used or cheats:
+	if Cfg.has_method("debug_on") and bool(Cfg.call("debug_on")):
+		mp_mod.mark_run_cheated()
+	if not GameState.debug_used or mp_mod.run_cheated():
 		return super()
 	GameState.debug_used = false
 	var on := super()
@@ -1457,7 +1460,42 @@ func _on_node_added(n: Node) -> void:
 		_ach_names[str(api)] = true
 
 
-var debug_menu_opened := false
+# The game marks every modded run debug_used, so a run the debug menu was used in is only told
+# apart by this list, which outlives a restart. A new pile changes run_seed in the same run.
+const CHEATS_PATH := "user://needle_crew_cheats.cfg"
+var _cheat_seeds := {}
+var _seed_seen := 0
+
+
+func _load_cheats() -> void:
+	var c := ConfigFile.new()
+	if c.load(CHEATS_PATH) == OK:
+		var seeds: Variant = c.get_value("runs", "seeds", [])
+		if seeds is Array:
+			for s in seeds:
+				_cheat_seeds[int(s)] = true
+	if not GameState.pile_replaced.is_connected(_on_new_pile):
+		GameState.pile_replaced.connect(_on_new_pile)
+
+
+func run_cheated() -> bool:
+	return _cheat_seeds.has(int(GameState.run_seed))
+
+
+func mark_run_cheated() -> void:
+	if run_cheated():
+		return
+	_cheat_seeds[int(GameState.run_seed)] = true
+	var c := ConfigFile.new()
+	c.set_value("runs", "seeds", _cheat_seeds.keys())
+	c.save(CHEATS_PATH)
+
+
+# new_pile sets the new seed and then emits, so _seed_seen still holds the old one
+func _on_new_pile() -> void:
+	if _cheat_seeds.has(_seed_seen):
+		mark_run_cheated()
+	_seed_seen = int(GameState.run_seed)
 
 
 # The host's world would otherwise hand its achievements and numbers to anybody who joins.
@@ -1503,6 +1541,9 @@ func _rx_unlock(api: String, earner: int) -> void:
 	elif from != 1:
 		return
 	if not crew_achievements or not in_world() or bool(achievements.call("has", api)):
+		return
+	# the game's unlock only queues the name and drops it later when this game does not count
+	if not bool(achievements.call("active")):
 		return
 	_ach_granting = true
 	achievements.call("unlock", api)

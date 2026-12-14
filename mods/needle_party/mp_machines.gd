@@ -3480,6 +3480,7 @@ func _grow_guest_sack(n: Node, v: Array, settled: bool) -> void:
 # mp_props._sold_at_stand hand it to the host's stand.
 var _guest_sales_watched := {}  # guest: stand instance id -> true
 var guest_sales_undone := 0      # counter (tests)
+var guest_hay_paid_out := 0.0
 
 func _watch_guest_sales(s: Node) -> void:
 	var id := s.get_instance_id()
@@ -3516,6 +3517,7 @@ func _on_guest_stand_sold(strands: Variant, amount: Variant, s: Node) -> void:
 		ts.call_deferred("_note_market")
 	_hide_taken_back_popup(s)
 	guest_sales_undone += 1
+	guest_hay_paid_out += float(strands)
 	mp.trace.note_once("guest stand sale taken back (%s strands, $%s): the host sells the hay" % [strands, a])
 
 
