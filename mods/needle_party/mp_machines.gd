@@ -1999,9 +1999,10 @@ func _bank_note(key: String, n: Node) -> void:
 	var raw: Variant = n.get("banked")
 	var cur: Variant = _bank_list(raw)
 	if cur != null:
-		# packed arrays are copy-on-write: keeping the value is cheap and later writes by the
-		# game do not change it. A plain Array is shared, so that one gets its own copy.
-		_bank_seen[key] = [n, cur, (raw as Array).duplicate() if raw is Array else raw]
+		# Always a copy of our own: a packed array out of get() is shared with the game too, and
+		# the game takes a needle off it in place. Kept as it came, it changed along with the
+		# drawer and no take was ever seen (dev/mp_drawertest.gd). Only made when a list changed.
+		_bank_seen[key] = [n, cur, raw.duplicate()]
 
 
 # Same drawer list as the one we kept? Native compare, no copy (the per-frame path).

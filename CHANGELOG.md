@@ -1,6 +1,8 @@
 # Changelog (NEEDLE CREW)
 
 ## 1.0.10 (15 December 2026)
+- Fixed: a needle a guest took from a scanner's drawer came back in the drawer (a fault of the
+  1.0.9 test version, never released).
 - Fixed: a guest reporting the debug menu (F6) turned achievements off for the host's run for
   good. Guests can now only open it when the host turns on GUESTS MAY USE F6 in the mod's
   settings (gear, off by default), and the host ignores a guest's report of it otherwise.
