@@ -1,6 +1,9 @@
 # Changelog (NEEDLE CREW)
 
 ## 1.0.10 (15 December 2026)
+- Fixed: a guest reporting the debug menu (F6) turned achievements off for the host's run for
+  good. Guests can now only open it when the host turns on GUESTS MAY USE F6 in the mod's
+  settings (gear, off by default), and the host ignores a guest's report of it otherwise.
 - Fixed: hay a guest threw straight into the sell stand (loose straw, a pitchfork load, bales,
   wads) paid nobody. The guest's own stand sold it, the mod took that sale back (hay is sold on
   the host only, so belt hay is not paid twice), and the host only heard that the hay was gone.

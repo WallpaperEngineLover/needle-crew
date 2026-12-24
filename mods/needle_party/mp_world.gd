@@ -2535,8 +2535,7 @@ func on_event(id: int, kind: String, _data: Dictionary) -> void:
 		"needle":
 			toast(mp.t("needle_found") % mp.player_name(id))
 		"cheated":
-			if mp.is_host:
-				mp.mark_run_cheated()
+			mp.on_guest_cheated(id)
 
 
 func toast(text: String, seconds: float = 3.5) -> void:

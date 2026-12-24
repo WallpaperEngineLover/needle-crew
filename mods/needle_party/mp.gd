@@ -1207,6 +1207,7 @@ func host_rules() -> Dictionary:
 	var out := {}
 	if run_cheated():
 		out["cheated_seed"] = int(GameState.run_seed)
+	out["guest_f6"] = guests_debug
 	var cfg := get_node_or_null("/root/Cfg")
 	if cfg == null:
 		return out
@@ -1221,6 +1222,9 @@ func apply_rules(d: Variant) -> void:
 		return
 	if (d as Dictionary).has("cheated_seed"):
 		_mark_seed_cheated(int(d["cheated_seed"]))
+	_host_lets_debug = bool((d as Dictionary).get("guest_f6", false))
+	if not _host_lets_debug and ui != null:
+		ui.close_debug_menu()
 	var cfg := get_node_or_null("/root/Cfg")
 	if cfg == null:
 		return
@@ -1236,6 +1240,7 @@ func apply_rules(d: Variant) -> void:
 
 
 func restore_rules() -> void:
+	_host_lets_debug = false
 	var cfg := get_node_or_null("/root/Cfg")
 	if cfg != null:
 		for k in _rules_saved:
@@ -1494,6 +1499,26 @@ func _read_cheats() -> void:
 func run_cheated() -> bool:
 	_read_cheats()
 	return _cheat_seeds.has(int(GameState.run_seed))
+
+
+# The debug menu changes the host's world and ends achievements for the run on every PC, so a
+# guest only gets it when the host says so (GUESTS MAY USE F6, off by default).
+var _host_lets_debug := false
+
+func may_debug() -> bool:
+	return is_host or not active() or _host_lets_debug
+
+
+# Host: a guest says it used the debug menu. Without our leave that is not taken: any guest
+# could end the host's achievements for good with this one message.
+func on_guest_cheated(id: int) -> void:
+	if not is_host:
+		return
+	if guests_debug:
+		trace.note("debug menu used by peer %d: no achievements for this run" % id)
+		mark_run_cheated()
+	else:
+		trace.note_once("peer %d reports the debug menu, which guests may not use here: ignored" % id)
 
 
 func mark_run_cheated() -> void:
@@ -2119,6 +2144,7 @@ func _load_settings() -> void:
 		belt_replay_off = bool(c.get_value("mp", "belt_replay_off", false))
 		belt_smooth = bool(c.get_value("mp", "belt_smooth", true))
 		crew_achievements = bool(c.get_value("mp", "crew_achievements", false))
+		guests_debug = bool(c.get_value("mp", "guests_debug", false))
 		var b: Variant = c.get_value("bans", "list", {})
 		bans = b if b is Dictionary else {}
 	# the Steam persona replaces this once Steam is up (see _start_steam); the
@@ -2136,6 +2162,7 @@ func _save_settings() -> void:
 	c.set_value("mp", "belt_replay_off", belt_replay_off)
 	c.set_value("mp", "belt_smooth", belt_smooth)
 	c.set_value("mp", "crew_achievements", crew_achievements)
+	c.set_value("mp", "guests_debug", guests_debug)
 	c.set_value("bans", "list", bans)
 	c.save(SETTINGS_PATH)
 
@@ -2168,6 +2195,14 @@ var crew_achievements := false
 
 func set_crew_achievements(on: bool) -> void:
 	crew_achievements = on
+	_save_settings()
+
+
+var guests_debug := false  # host: may guests open the F6 debug menu here?
+
+
+func set_guests_debug(on: bool) -> void:
+	guests_debug = on
 	_save_settings()
 
 
