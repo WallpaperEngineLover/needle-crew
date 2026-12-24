@@ -32,7 +32,6 @@ const EDIT_GUARD_MS := 1500    # see on_fields
 const EDIT_RESEND_MS := 2000   # see _send_edits
 var _edit_at := {}             # machine key -> when we last sent a new edit for it
 var _edit_sent := {}           # machine key -> {field: [value, msec]} last sent
-var _fields_full_t := 0.0
 const FULL_TICK := 2.0    # how often every part goes out again, packets get lost
 const RANGE := 32.0        # metres from a player before a machine is worth sending
 const MOVE_EPS := 0.0015
@@ -277,7 +276,6 @@ var _sent := {}     # key -> {part id: last transform broadcast}
 var _full := false  # this machine (in _send_poses) / this packet gets a full refresh
 const FULL_SLICES := 20  # FULL_TICK / TICK
 var _full_phase := 0
-var _refresh_t := 0.0
 var _log := OS.get_environment("MP_DEBUG_PROPS") != ""
 var _fx := {}       # key -> per part: its light and its shader values
 var _fx_sent := {}  # key -> {part id << 16 | slot + 1: last value sent}
@@ -289,7 +287,6 @@ var _nodes := {}    # key -> machine node
 var _group := {}    # key -> which build array it came from
 var _scan_t := 0.0
 var _t := 0.0
-var _field_t := 0.0
 var _edit_t := 0.0
 var _mouth_t := 0.0
 var _theirs := {}   # guest: key -> the settings as the host last stated them
@@ -336,6 +333,15 @@ func shutdown() -> void:
 # the array it lives in and where it stands.
 var _nodes_sig := 0
 var _nodes_n := -1
+
+func _tick_rescan(delta: float) -> void:
+	_scan_t += delta
+	if _scan_t >= 2.0 and _scan_slot.take():
+		_scan_t = 0.0
+		var tp := Time.get_ticks_usec()
+		_rescan()
+		mp.perf("machines.rescan", Time.get_ticks_usec() - tp)
+
 
 func _rescan() -> void:
 	if builds == null or not is_instance_valid(builds):
@@ -860,9 +866,7 @@ func _process_inner(delta: float) -> void:
 		mp.perf("machines.ease", Time.get_ticks_usec() - _tp_ease)
 	if mp != null and (mp.is_host or not _lod_kept.is_empty()):
 		_lod_for_guests(delta)
-	if mp == null or not mp.active() or multiplayer.multiplayer_peer == null:
-		return
-	if multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+	if mp == null or not mp.active() or not mp.linked():
 		return
 	if not _scan_offset_done:
 		_scan_offset_done = true
@@ -888,12 +892,7 @@ func _process_inner(delta: float) -> void:
 		_feed_generators(delta)
 		# a guest works the panels on its own copy, which the machine itself
 		# ignores, so watch for what the player changed and hand it to the host
-		_scan_t += delta
-		if _scan_t >= 2.0 and _scan_slot.take():
-			_scan_t = 0.0
-			var _tp_rescan := Time.get_ticks_usec()
-			_rescan()
-			mp.perf("machines.rescan", Time.get_ticks_usec() - _tp_rescan)
+		_tick_rescan(delta)
 		_edit_t += delta
 		if _edit_t >= EDIT_TICK:
 			_edit_t = 0.0
@@ -904,12 +903,7 @@ func _process_inner(delta: float) -> void:
 		return
 	if mp.players.size() < 2:
 		return
-	_scan_t += delta
-	if _scan_t >= 2.0 and _scan_slot.take():
-		_scan_t = 0.0
-		var _tp_rescan := Time.get_ticks_usec()
-		_rescan()
-		mp.perf("machines.rescan", Time.get_ticks_usec() - _tp_rescan)
+	_tick_rescan(delta)
 	_t += delta
 	# (2026-11-13) a pose tick is done in two halves, TICK/2 apart, each with half the time
 	# budget: the same work, but a 3-4 ms piece every 50 ms instead of a 6-7.5 ms one every
@@ -964,22 +958,12 @@ func _process_inner(delta: float) -> void:
 
 
 func _watchers() -> Array:
-	var out: Array = []
 	var ws: Node = mp.world_sync
-	if ws == null or not is_instance_valid(ws):
-		return out
-	for id in ws.avatars:
-		var a: Variant = ws.avatars[id]
-		if a != null and is_instance_valid(a) and (a as Node3D).is_inside_tree():
-			out.append((a as Node3D).global_position)
-	return out
+	return ws.watcher_spots() if ws != null and is_instance_valid(ws) else []
 
 
 func _near(at: Vector3, watchers: Array) -> bool:
-	for w in watchers:
-		if at.distance_squared_to(w) < RANGE * RANGE:
-			return true
-	return false
+	return _near_within(at, watchers, RANGE)
 
 
 const FAR_RANGE := 90.0     # metres: out to here every MID_POSE_EVERY-th pose tick
@@ -1197,16 +1181,20 @@ func _send_small(batch: Dictionary) -> void:
 				pieces.append([key, {"i": ids.slice(a, a + PIECE_PARTS),
 					"t": rows.slice(a * 12, (a + PIECE_PARTS) * 12)}])
 	var out := {}
+	var size := 8  # var_to_bytes(out).size(): the dictionary header plus each key and value
 	for p in pieces:
 		var key: String = p[0]
 		if out.has(key):
 			_send_one(out)
 			out = {}
+			size = 8
 		out[key] = p[1]
-		if var_to_bytes(out).size() > SMALL_PACKET * 3:
+		size += var_to_bytes(key).size() + var_to_bytes(p[1]).size()
+		if size > SMALL_PACKET * 3:
 			# ~3:1 compression on these; keep what is sent near a kilobyte
 			_send_one(out)
 			out = {}
+			size = 8
 	if not out.is_empty():
 		_send_one(out)
 
@@ -1445,7 +1433,10 @@ func _apply_pose(host_key: Variant, entry: Dictionary, t: float = -1.0) -> void:
 			want.erase(moved[j])
 			continue
 		want[moved[j]] = [from, to, 0.0]
-	_goal[key] = want
+	if want.is_empty():
+		_goal.erase(key)
+	else:
+		_goal[key] = want
 
 
 func _set_flags(n: Node3D, f: int) -> void:
@@ -2579,10 +2570,11 @@ func _ease(delta: float) -> void:
 	if _goal.is_empty():
 		return
 	var step_t := delta / TICK
+	var settled: Array = []
 	for key in _goal:
+		var want: Dictionary = _goal[key]
 		var parts := _parts_of(key)
 		var slot := _slot_of(key)
-		var want: Dictionary = _goal[key]
 		var done: Array = []
 		for part_id in want:
 			var idx: int = int(slot.get(part_id, -1))
@@ -2614,6 +2606,10 @@ func _ease(delta: float) -> void:
 				done.append(part_id)
 		for gone in done:
 			want.erase(gone)
+		if want.is_empty():
+			settled.append(key)
+	for key in settled:
+		_goal.erase(key)
 
 
 # A client just arrived: forget what we think it knows, so the next ticks
@@ -3480,8 +3476,11 @@ func _grow_guest_sack(n: Node, v: Array, settled: bool) -> void:
 # host sells every guest's hay (mp_strands hands it over), so a hay sale here is taken back
 # at once, before the next state delta: money, money earned and hay sold, and the market's
 # count (else it went to the host as a sale too). Items sold here (no strands) stay.
+# Hay thrown straight into our stand is taken back too; mp_strands._stand_left and
+# mp_props._sold_at_stand hand it to the host's stand.
 var _guest_sales_watched := {}  # guest: stand instance id -> true
 var guest_sales_undone := 0      # counter (tests)
+var guest_hay_paid_out := 0.0
 
 func _watch_guest_sales(s: Node) -> void:
 	var id := s.get_instance_id()
@@ -3518,6 +3517,7 @@ func _on_guest_stand_sold(strands: Variant, amount: Variant, s: Node) -> void:
 		ts.call_deferred("_note_market")
 	_hide_taken_back_popup(s)
 	guest_sales_undone += 1
+	guest_hay_paid_out += float(strands)
 	mp.trace.note_once("guest stand sale taken back (%s strands, $%s): the host sells the hay" % [strands, a])
 
 

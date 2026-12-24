@@ -1,6 +1,33 @@
 # Changelog (NEEDLE CREW)
 
-## 1.0.9 (9 December 2026)
+## 1.0.10 (15 December 2026)
+- Fixed: hay a guest threw straight into the sell stand (loose straw, a pitchfork load, bales,
+  wads) paid nobody. The guest's own stand sold it, the mod took that sale back (hay is sold on
+  the host only, so belt hay is not paid twice), and the host only heard that the hay was gone.
+  The guest now hands that hay to the host at the stand's mouth, and the host's stand sells it
+  for the crew. Items without hay and tools were already paid and are unchanged.
+- Fixed: achievements never unlocked with the mod installed. The game turns them off for any game
+  with a mod loaded: it finds the mod, takes the game off the leaderboards and marks the save.
+  The mod now lets achievements through that mark; the leaderboards stay off for modded games as
+  before. Career achievements (1M and 100M hay, $1M earned, 10 hours) count the game's career
+  totals, which the game stops adding to in a modded game (they go to the leaderboards). The mod
+  now keeps those totals for modded games in a file of its own (`needle_crew_career.cfg` in the
+  game's user folder, never uploaded), and these achievements count the game's career plus the
+  mod's. In a session that is the crew's digging and selling, as shown on screen. Opening the
+  debug menu (or the game's debug mode) turns achievements off for that game, as before. The
+  game's achievements page still says the game "used the debug menu or mods"; that is only text.
+- Changed: a guest in a session earns achievements and career totals only with CREW
+  ACHIEVEMENTS turned on. The host's world would otherwise hand a stranger's progress (stages,
+  needle rows, the ending) to everybody who joins. The host is not affected. Crew achievements
+  work again with this, and an achievement is only shared when the player's own game counts it.
+
+## 1.0.9 (14 December 2026)
+- New: crew achievements, off by default. With CREW ACHIEVEMENTS turned on in the mod's settings
+  (gear), an achievement the game unlocks for another player during a session unlocks on your
+  account too, with a card naming who earned it. That includes achievements the other player had
+  already, so a crew member with everything unlocked still brings them to the rest. Anybody in the
+  session can send one, so keep it off with strangers. Every player needs this version
+  (protocol 14).
 - Fixed: since 1.0.8 the game stuttered badly for a guest (about 7 frames a second with many
   scanners). The guest copied every scanner's needle drawer and compared it every frame, to see
   a needle taken out. It now compares the drawer as the game keeps it and only copies it when it

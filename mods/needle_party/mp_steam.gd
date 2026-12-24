@@ -44,10 +44,10 @@ func setup(base_dir: String) -> Dictionary:
 			return {"ok": false, "status": load_status}
 		var st: int = GDExtensionManager.load_extension(path)
 		if st != GDExtensionManager.LOAD_STATUS_OK and st != GDExtensionManager.LOAD_STATUS_ALREADY_LOADED:
-			load_status = "la librerÃ­a de Steam no cargÃ³ (cÃ³digo %d)" % st
+			load_status = "la librería de Steam no cargó (código %d)" % st
 			return {"ok": false, "status": load_status}
 	if not Engine.has_singleton("Steam"):
-		load_status = "la librerÃ­a cargÃ³ pero no registrÃ³ Steam"
+		load_status = "la librería cargó pero no registró Steam"
 		return {"ok": false, "status": load_status}
 	steam = Engine.get_singleton("Steam")
 	if _game_started_steam():
@@ -64,7 +64,7 @@ func setup(base_dir: String) -> Dictionary:
 			code = int(res.get("status", -1))
 			verbal = str(res.get("verbal", ""))
 		if code != 0:
-			load_status = "Steam no arrancÃ³: %s" % verbal
+			load_status = "Steam no arrancó: %s" % verbal
 			return {"ok": false, "status": load_status}
 	steam_id = int(steam.call("getSteamID"))
 	persona = str(steam.call("getPersonaName"))
@@ -377,3 +377,10 @@ func make_peer() -> MultiplayerPeer:
 	if "no_nagle" in peer:
 		peer.set("no_nagle", true)
 	return peer as MultiplayerPeer
+
+
+func achievement_title(api: String) -> String:
+	var title := ""
+	if available and steam.has_method("getAchievementDisplayAttribute"):
+		title = str(steam.call("getAchievementDisplayAttribute", api, "name"))
+	return title if title != "" else api

@@ -104,7 +104,6 @@ var _pose_t := 0.0
 var _hay_base := PackedFloat32Array()
 var _hay_cand := {}
 var _hay_t := 0.0
-var _hay_scan_t := 0.0
 
 var _bkeys := {}  # key -> building dict
 var _builds_dirty := false
@@ -131,7 +130,6 @@ var _tech_paid := {}   # tech id -> true if that change was bought, not granted
 var tech_refunds := 0  # host: ranks bought twice and paid back (for the log and the test)
 var _needle_t := 0.0
 var _frozen := false  # stop sending (pile swap in progress, waiting for a reload)
-var _pile_seed := 0
 
 
 # (2026-11-14) One part of the world sync. A part that does not load (a game build it does not
@@ -175,7 +173,6 @@ func _ready() -> void:
 	Tech.tech_changed.connect(_on_tech_changed)
 	GameState.pile_replaced.connect(_on_pile_replaced)
 	GameState.needle_found.connect(_on_needle_found)
-	GameState.needle_discovered.connect(_on_needle_discovered)
 	GameState.purchased.connect(_on_purchased)
 	rebaseline()
 	if mp.active():
@@ -192,8 +189,6 @@ func shutdown() -> void:
 		GameState.pile_replaced.disconnect(_on_pile_replaced)
 	if GameState.needle_found.is_connected(_on_needle_found):
 		GameState.needle_found.disconnect(_on_needle_found)
-	if GameState.needle_discovered.is_connected(_on_needle_discovered):
-		GameState.needle_discovered.disconnect(_on_needle_discovered)
 	if GameState.purchased.is_connected(_on_purchased):
 		GameState.purchased.disconnect(_on_purchased)
 	if props_sync != null and is_instance_valid(props_sync):
@@ -224,7 +219,6 @@ func rebaseline() -> void:
 	_build_off = 0
 	_st_base = _capture_state()
 	_st_pending.clear()
-	_pile_seed = GameState.run_seed
 	_needles.clear()
 	_holder.clear()
 	for idx in _needle_bodies():
@@ -408,9 +402,7 @@ func _process(delta: float) -> void:
 
 func _process_inner(delta: float) -> void:
 	_ease_host_key(delta)
-	if not mp.active() or multiplayer.multiplayer_peer == null:
-		return
-	if multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+	if not mp.active() or not mp.linked():
 		return
 	_pose_t += delta
 	if _pose_t >= 1.0 / POSE_HZ:
@@ -422,7 +414,6 @@ func _process_inner(delta: float) -> void:
 	if not _tech_queue.is_empty():
 		_flush_tech()
 	_hay_t += delta
-	_hay_scan_t += delta
 	if _hay_t >= HAY_TICK:
 		_hay_t = 0.0
 		_hay_tick(true)  # a slice of the safety-net scan every tick (see _hay_tick)
@@ -481,8 +472,7 @@ func _send_pose() -> void:
 		return
 	_pose_last = pose
 	_pose_sent_at = now
-	mp._rx_pose.rpc(now, player.global_position, player.rotation.y, pitch,
-		int(player.get("current_tool")), crouch, moving, _hands())
+	mp._rx_pose.rpc(now, pose[0], pose[1], pitch, pose[3], crouch, moving, pose[6])
 	_poll_emote()
 
 
@@ -826,6 +816,46 @@ func forget_peer(id: int) -> void:
 	if strands_sync != null and is_instance_valid(strands_sync):
 		strands_sync.peer_gone(id)
 	_peer_ack.erase(id)
+
+
+func sell_stand() -> Node:
+	var s: Variant = builds.get("stand") if builds != null and is_instance_valid(builds) else null
+	if s is Node3D and is_instance_valid(s) and (s as Node3D).is_inside_tree():
+		return s
+	return null
+
+
+func at_sell_stand(at: Vector3, reach := 0.3) -> bool:
+	var s := sell_stand()
+	if s == null:
+		return false
+	if s.has_method("payout_touches") and bool(s.call("payout_touches", at, reach)):
+		return true
+	return s.has_method("over_skirt") and bool(s.call("over_skirt", at))
+
+
+# A payout empties the stand's pending count; this total only grows.
+func stand_hay_taken() -> float:
+	var s := sell_stand()
+	var paid: float = float(machines_sync.guest_hay_paid_out) \
+		if machines_sync != null and is_instance_valid(machines_sync) else 0.0
+	return paid + (float(s.get("_pending_hay")) if s != null else 0.0)
+
+
+var stand_items_claimed := 0.0
+
+func stand_hay_for_straws() -> float:
+	return stand_hay_taken() - stand_items_claimed
+
+
+# where the other players stand (avatars in the tree)
+func watcher_spots() -> Array:
+	var out: Array = []
+	for id in avatars:
+		var a: Variant = avatars[id]
+		if a != null and is_instance_valid(a) and (a as Node3D).is_inside_tree():
+			out.append((a as Node3D).global_position)
+	return out
 
 
 func avatar_positions() -> Dictionary:
@@ -2216,7 +2246,6 @@ func on_full_sync(heights: PackedFloat32Array, host_builds: Array, tech: Diction
 
 func _on_pile_replaced() -> void:
 	if not mp.active():
-		_pile_seed = GameState.run_seed
 		return
 	if mp.is_host:
 		_frozen = true
@@ -2501,14 +2530,13 @@ func _on_needle_found(_index: int, _pos: Vector3) -> void:
 		mp._rx_event.rpc("needle", {})
 
 
-func _on_needle_discovered(type: int, _pos: Vector3) -> void:
-	pass
-
-
 func on_event(id: int, kind: String, _data: Dictionary) -> void:
 	match kind:
 		"needle":
 			toast(mp.t("needle_found") % mp.player_name(id))
+		"cheated":
+			if mp.is_host:
+				mp.mark_run_cheated()
 
 
 func toast(text: String, seconds: float = 3.5) -> void:

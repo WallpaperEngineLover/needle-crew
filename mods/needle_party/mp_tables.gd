@@ -305,9 +305,7 @@ func _process(delta: float) -> void:
 
 
 func _process_inner(delta: float) -> void:
-	if mp == null or not mp.active() or multiplayer.multiplayer_peer == null:
-		return
-	if multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
+	if mp == null or not mp.active() or not mp.linked():
 		return
 	_market_t += delta
 	_t += delta
@@ -407,12 +405,20 @@ func release_market_hold() -> void:
 	_market_hold_until = 0
 
 
-func _send_market_sales() -> void:
+# the market's to_dict, or {} when there is no market or it has no "sold" table
+func _market_dict() -> Dictionary:
 	var m := _market_script()
 	if m == null:
-		return
+		return {}
 	var d: Variant = m.call("to_dict")
 	if not (d is Dictionary) or not ((d as Dictionary).get("sold") is Dictionary):
+		return {}
+	return d
+
+
+func _send_market_sales() -> void:
+	var d := _market_dict()
+	if d.is_empty():
 		return
 	var sold: Dictionary = d["sold"]
 	if Time.get_ticks_msec() < _market_hold_until:
@@ -430,36 +436,30 @@ func _send_market_sales() -> void:
 			more[id] = up
 	_market_seen = sold.duplicate()
 	if not more.is_empty():
-		mp._rx_market_sale.rpc_id(1, more, (d as Dictionary).get("ever", []), (d as Dictionary).get("flat_ever", []))
+		mp._rx_market_sale.rpc_id(1, more, d.get("ever", []), d.get("flat_ever", []))
 
 
 func _note_market() -> void:
-	var m := _market_script()
-	if m == null:
-		return
-	var d: Variant = m.call("to_dict")
-	if d is Dictionary and (d as Dictionary).get("sold") is Dictionary:
-		_market_seen = ((d as Dictionary)["sold"] as Dictionary).duplicate()
+	var d := _market_dict()
+	if not d.is_empty():
+		_market_seen = (d["sold"] as Dictionary).duplicate()
 
 
 # Host: a guest's sale counts on the real market; everyone hears on the next update.
 func on_market_sale(sold: Dictionary, ever: Array, flat_ever: Array) -> void:
-	var m := _market_script()
-	if m == null:
-		return
-	var d: Variant = m.call("to_dict")
-	if not (d is Dictionary) or not ((d as Dictionary).get("sold") is Dictionary):
+	var d := _market_dict()
+	if d.is_empty():
 		return
 	var ours: Dictionary = d["sold"]
 	for id in sold:
 		ours[id] = float(ours.get(id, 0.0)) + maxf(0.0, float(sold[id]))
 	for pair in [["ever", ever], ["flat_ever", flat_ever]]:
-		var list: Variant = (d as Dictionary).get(pair[0])
+		var list: Variant = d.get(pair[0])
 		if list is Array:
 			for id in pair[1]:
 				if not (list as Array).has(id):
 					(list as Array).append(id)
-	m.call("from_dict", d)
+	_market_script().call("from_dict", d)
 	if GameState.has_signal("buyers_changed"):
 		GameState.buyers_changed.emit()
 	_market_t = MARKET_TICK
