@@ -316,6 +316,9 @@ func _process_inner(delta: float) -> void:
 	# mp_world._add_buildings) and the machines are parked: not now
 	if _buildings_loading():
 		return
+	if _ask_tables:
+		_ask_tables = false
+		mp._rx_tables_want.rpc_id(1)
 	for name in _waiting.keys():
 		var w: Array = _waiting[name]
 		_waiting.erase(name)
@@ -372,8 +375,8 @@ func _release_held_back() -> void:
 
 
 # Host: everything, to a guest that just came in.
-func send_all(pid: int) -> void:
-	for name in TABLES:
+func send_all(pid: int, names: Array = TABLES) -> void:
+	for name in names:
 		var d: Variant = _dict_of(name)
 		if d != null:
 			mp._rx_table.rpc_id(pid, name, d)
@@ -383,22 +386,21 @@ func send_all(pid: int) -> void:
 # building is built anew, that is no edit: without this the shortened table went to the host and
 # from there to everybody. The guest keeps quiet about them until the host has sent its own.
 var _from_host := {}
+var _ask_tables := false
 
 func _of_buildings() -> Array:
 	return TABLES.filter(func(n: String) -> bool: return not n.begins_with("gs:") and not HOST_ONLY.has(n))
 
 
-func wait_for_host() -> void:
+func take_from_host() -> void:
 	for name in _of_buildings():
 		if _dict_of(name) != null:
 			_from_host[name] = true
+	_ask_tables = true
 
 
-func send_of_buildings(pid: int) -> void:
-	for name in _of_buildings():
-		var d: Variant = _dict_of(name)
-		if d != null:
-			mp._rx_table.rpc_id(pid, name, d)
+func on_tables_want(pid: int) -> void:
+	send_all(pid, _of_buildings())
 
 
 func _buildings_loading() -> bool:
@@ -506,9 +508,7 @@ func on_table(sender: int, name: String, data: Dictionary) -> void:
 		else:
 			_held_back[name] = [sender, data]
 			return
-	if _from_host.has(name):
-		_from_host.erase(name)
-	elif (data as Dictionary).hash() == int(_hash.get(name, 0)):
+	if not _from_host.erase(name) and (data as Dictionary).hash() == int(_hash.get(name, 0)):
 		return
 	_note_table("from %d" % sender, name, data)
 	if _apply_special(name, data):

@@ -359,10 +359,7 @@ func _has_outlet(id: int) -> bool:
 
 
 func hose_sync() -> Node:
-	for n in get_tree().root.find_children("*", "", true, false):
-		if n.has_method("on_hose") and "_shown" in n:
-			return n
-	return null
+	return mp.world_sync.hose_sync
 
 
 func wait_at_belt(at: Vector3) -> void:

@@ -303,16 +303,18 @@ func _lay_rope(id: int, e: Dictionary, delta: float) -> void:
 		return
 	var from: Vector3 = av.hand_xform().origin
 	var to: Vector3 = node.call("socket_position")
-	if rope == null or not is_instance_valid(rope):
+	var fresh: bool = rope == null or not is_instance_valid(rope)
+	if fresh:
 		if not ResourceLoader.exists(ROPE):
 			return
 		rope = (load(ROPE) as Script).new()
 		(rope as Node).name = "MPHoseRope"
 		world.add_child(rope)
 		e["rope"] = rope
-		_size_rope(rope)
+	if Tech.has_method("vac_hose_length"):
+		rope.set("length", float(Tech.call("vac_hose_length")))
+	if fresh:
 		rope.call("lay", from, to)
-	_size_rope(rope)
 	rope.set("a", from)
 	rope.set("b", to)
 	rope.set("pin_a", true)
@@ -320,11 +322,6 @@ func _lay_rope(id: int, e: Dictionary, delta: float) -> void:
 	if node.has_method("socket_direction"):
 		rope.set("b_dir", node.call("socket_direction"))
 	rope.call("step", delta)
-
-
-func _size_rope(rope: Object) -> void:
-	if Tech.has_method("vac_hose_length"):
-		rope.set("length", float(Tech.call("vac_hose_length")))
 
 
 func _drop(id: int) -> void:

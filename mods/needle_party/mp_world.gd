@@ -1210,10 +1210,6 @@ func on_builds_list(keys: PackedStringArray) -> void:
 		_build_off = BUILD_BACK_OFF
 		return
 	var pairs := _same_places(extra, missing)
-	var paired := {}
-	for p in pairs:
-		for k in p:
-			paired[k] = true
 	var still := _build_tried.filter(func(k: String) -> bool: return theirs.has(k) != _bkeys.has(k))
 	var stuck := _build_tried.size() > BUILD_STRAYS and still.size() * 2 > _build_tried.size()
 	_build_tried.clear()
@@ -1225,6 +1221,10 @@ func on_builds_list(keys: PackedStringArray) -> void:
 		mp.trace.note("builds: %d are written differently on the host, left alone" % same.size())
 		_build_off = BUILD_BACK_OFF
 		return
+	var paired := {}
+	for p in pairs:
+		for k in p:
+			paired[k] = true
 	var steps: Array = []
 	for k in extra + missing:
 		if not paired.has(k):
@@ -1243,12 +1243,18 @@ func on_builds_list(keys: PackedStringArray) -> void:
 		else:
 			wants.append(k)
 	if not removes.is_empty():
-		tables_sync.wait_for_host()
 		on_builds([], removes)
 	_build_more = extra.size() + missing.size() > _build_tried.size()
-	mp._rx_builds_want.rpc_id(1, wants)
+	if not wants.is_empty():
+		mp._rx_builds_want.rpc_id(1, wants)
+	_take_tables()
 	if wants.is_empty():
 		_ask_for_more()
+
+
+func _take_tables() -> void:
+	if tables_sync != null and is_instance_valid(tables_sync):
+		tables_sync.take_from_host()
 
 
 func _ask_for_more() -> void:
@@ -1260,13 +1266,13 @@ func _ask_for_more() -> void:
 # One building that the two lists write differently: extra here and missing here at the same place.
 # Both go in one step, or the yard is taken down before the first one comes back.
 func _same_places(extra: Array, missing: Array) -> Array:
+	var place := func(k: String) -> String: return "|".join(k.split("|").slice(0, 2))
 	var here := {}
 	for k in extra:
-		var place := "|".join((k as String).split("|").slice(0, 2))
-		here.get_or_add(place, []).append(k)
+		here.get_or_add(place.call(k), []).append(k)
 	var out: Array = []
 	for k in missing:
-		var at: Array = here.get("|".join((k as String).split("|").slice(0, 2)), [])
+		var at: Array = here.get(place.call(k), [])
 		if not at.is_empty():
 			out.append([at.pop_back(), k])
 	return out
@@ -1284,7 +1290,6 @@ func on_builds_want(pid: int, keys: PackedStringArray) -> void:
 			adds.append(_bkeys[k])
 	if not adds.is_empty():
 		mp._rx_builds.rpc_id(pid, adds, [])
-	tables_sync.send_of_buildings(pid)
 
 
 func on_builds(adds: Array, removes: Array) -> void:
@@ -1297,8 +1302,6 @@ func on_builds(adds: Array, removes: Array) -> void:
 		_flush_builds()
 	_applying_builds = true
 	var rebuilds := _is_client() and not removes.is_empty() and not adds.is_empty()
-	if rebuilds:
-		tables_sync.wait_for_host()
 	mp.trace.note("builds begin: %s added, %s removed" % [_types_of(adds), _types_of(removes)])
 	var tb := Time.get_ticks_usec()
 	for d in removes:
@@ -1318,7 +1321,7 @@ func on_builds(adds: Array, removes: Array) -> void:
 	if _is_client():
 		_freeze_client_machines()
 		if rebuilds:
-			mp._rx_builds_want.rpc_id(1, PackedStringArray())
+			_take_tables()
 		_ask_for_more()
 
 
@@ -1526,7 +1529,7 @@ func _add_rows(dicts: Array) -> void:
 	if builds.has_method("add_rows"):
 		var t0 := Time.get_ticks_usec()
 		builds.add_rows(dicts)
-		_tap_pulpers()
+		_tap_pulpers(dicts)
 		mp.perf("builds.load", Time.get_ticks_usec() - t0)
 		return
 	var parked := {}
@@ -1606,7 +1609,7 @@ func _add_rows(dicts: Array) -> void:
 		builds.rebuild_junctions()
 	mp.perf("builds.junctions", Time.get_ticks_usec() - tb)
 	tb = Time.get_ticks_usec()
-	_tap_pulpers()
+	_tap_pulpers(dicts)
 	builds.rebuild_water_joints()
 	builds.fit_posts_to_decks()
 	builds.share_joints()
@@ -1618,7 +1621,11 @@ func _add_rows(dicts: Array) -> void:
 
 # A pipe onto a standing pulper also puts a flange on its drum, and that never goes out as a row:
 # the other side's pulper stayed dry. The game's own load pass makes the flanges the pipes ask for.
-func _tap_pulpers() -> void:
+const TAP_ROWS := ["water_main", "underground_pipe", "hay_pulper"]
+
+func _tap_pulpers(dicts: Array) -> void:
+	if not dicts.any(func(d: Variant) -> bool: return d is Dictionary and TAP_ROWS.has(str(d.get("type", "")))):
+		return
 	var drums: Variant = builds.get("pulpers")
 	if not (drums is Array):
 		return

@@ -3335,7 +3335,6 @@ const SAMPLES_MIN := 2
 const SAMPLES_MAX := 16
 const KEEP_BACK_MS := SHOW_BEHIND_MAX_MS + 250.0  # history kept per part, host ms
 const HOLD_GAP_MS := 700.0
-const HOLD_STEP_M := 0.6      # further than this in one tick is no start from standing: words were late
 const HOLD_SPEED := 8.0
 var _pose_off := INF        # guest: local ms - host ms of the quickest message lately
 var _pbuf := {}             # guest: key -> {part id: [[host ms, Transform3D], ...]}
@@ -3367,10 +3366,8 @@ func _add_sample(key: String, id: int, t: float, to: Transform3D, now_xf: Transf
 			# many machines near, one machine's poses can come 0.3-0.5 s apart while it moves,
 			# and holding it then made it stop and go (robot arms, measured)
 			var far := (last[1] as Transform3D).origin.distance_to(to.origin)
-			var slide := TICK * 1000.0
-			if far > HOLD_STEP_M:
-				# no longer than it is shown behind, or part of the slide is over when it comes
-				slide = clampf(far / HOLD_SPEED * 1000.0, slide, float(_behind.get(key, SHOW_BEHIND_MS)))
+			# no longer than it is shown behind, or part of the slide is over when it comes
+			var slide := clampf(far / HOLD_SPEED * 1000.0, TICK * 1000.0, float(_behind.get(key, SHOW_BEHIND_MS)))
 			list.append([t - slide, last[1]])
 	list.append([t, to])
 	# (2026-11-14) keep what covers the time being shown (SHOW_BEHIND_MS back) and a bit more,

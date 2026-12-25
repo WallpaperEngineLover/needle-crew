@@ -3,7 +3,7 @@
 ## 1.0.11 (not released yet)
 - New: the yard vac's hose and the outlet at its end are now seen by everybody, with the hay it
   throws (issue #9). They were drawn only for the player who put them down. Every player needs
-  this version (protocol 17).
+  this version (protocol 18).
 - Fixed: hay a player blew into another player's bucket or wheelbarrow, by the vac's hose or
   straight from the vac, was lost: it was only counted on their own side. It now goes to the player
   who has the container.

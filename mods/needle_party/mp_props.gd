@@ -1232,24 +1232,16 @@ func _catch_into(id: int, it: Node, now: int, at_once := false) -> void:
 # (1.0.11, issue #9) What our yard vac is filling: straight from its mouth, or at the far end of
 # its hose. It counts the hay into the container itself, also into a copy that is not ours.
 func _vac_fills(pl: Node) -> Array:
-	var out: Array = []
 	var vac: Variant = pl.get("yard_vac")
 	if vac == null or not is_instance_valid(vac):
-		return out
-	var pouring: bool = vac.has_method("is_pouring") and bool(vac.call("is_pouring"))
-	# from the moment it is aimed at with a loaded vac: a small load is out within one tick of ours
-	var aimed: bool = int(pl.get("current_tool")) == _tool("YARD_VAC") \
-		and vac.has_method("is_loaded") and bool(vac.call("is_loaded"))
-	if pouring or aimed:
-		out.append(vac.get("_into"))
+		return []
+	var out: Array = [vac.get("_into")]
 	var hose: Variant = vac.get("hose")
 	var end: Variant = hose.get("outlet") if hose != null and is_instance_valid(hose) else null
-	if end != null and is_instance_valid(end) and end.has_method("receiver"):
-		var parcels: Variant = hose.get("_parcels")
-		var fed: bool = hose.has_method("is_on") and bool(hose.call("is_on")) and int(vac.call("fill")) > 0
-		if pouring or fed or int(end.get("held")) > 0 or (parcels is Array and not (parcels as Array).is_empty()):
-			out.append(end.call("receiver"))
-	return out.filter(func(n: Variant) -> bool: return n is Node and is_instance_valid(n))
+	if end != null and is_instance_valid(end) and end.has_method("receiver") \
+			and hose.has_method("carried") and int(hose.call("carried")) > 0:
+		out.append(end.call("receiver"))
+	return out.filter(func(n: Variant) -> bool: return is_instance_valid(n))
 
 
 func _take_container(id: int, it: Node) -> void:
