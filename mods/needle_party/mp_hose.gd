@@ -23,6 +23,8 @@ const BELT_ROOM := 0.15    # more than the belt asks for: a guest's clump boards
 const BELT_STEP := 0.15
 const BELT_TRIES := 21
 const BELT_END := 0.3
+const LOOK_CALLS := ["_swing", "_reground", "receiver_near"]
+const LOOK_EVERY := 0.5
 
 var mp: Node
 var world: Node
@@ -31,6 +33,7 @@ var _last := {}        # what we last said
 var _said_at := 0
 var _held_back: Variant = null
 var _next_throw := 0
+var _look_t := 0.0
 var _reach := 0.3
 var _shown := {}       # peer id -> {node, rope, data, at}
 
@@ -69,7 +72,7 @@ func _process(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
-	_lay_on_belt()
+	_lay_on_belt(delta)
 	for id in _shown:
 		_lay_rope(int(id), _shown[id], delta)
 
@@ -97,10 +100,12 @@ func _ours() -> Dictionary:
 	var land: Variant = out.get("land")
 	var vfx: Variant = out.get("vfx")
 	var left: Variant = vfx.get("_spout_left") if vfx != null and is_instance_valid(vfx) else null
+	var into: Variant = out.call("receiver")
+	var room: bool = into == null or not out.has_method("_room_in") or int(out.call("_room_in", into)) > 0
 	return {"at": (out as Node3D).global_position, "yaw": (out as Node3D).global_rotation.y,
 		"land": land if land is Vector3 else (out as Node3D).global_position,
 		"on": int(hose.get("state")) == CONNECTED,
-		"flow": (int(out.get("held")) > 0 and out != _held_back) or (left is float and float(left) > 0.0)}
+		"flow": (int(out.get("held")) > 0 and room and out != _held_back) or (left is float and float(left) > 0.0)}
 
 
 func _say() -> void:
@@ -118,7 +123,7 @@ func _say() -> void:
 # A belt only takes what has stopped falling, and the outlet's clumps come down at ~4 m/s: most
 # bounced off, in a game alone too. So ours are set down on the deck at rest, and the outlet waits
 # while there is no room, as it does over a full bucket.
-func _lay_on_belt() -> void:
+func _lay_on_belt(delta: float) -> void:
 	var out: Variant = _our_outlet() if mp != null and mp.active() else null
 	var landing: Variant = out.get("_landing") if out != null else null
 	var land: Variant = out.get("land") if out != null else null
@@ -132,6 +137,21 @@ func _lay_on_belt() -> void:
 		var at_s := float(belt._nearest(land)["s"])
 		wait = int(out.get("held")) > 0 and (Time.get_ticks_msec() < _next_throw or _free_deck(belt, at_s, _reach) < 0.0)
 	_hold(out if wait else null)
+	if wait:
+		_look_around(out, land, delta)
+
+
+# The outlet does this in the physics tick that is off while it waits.
+func _look_around(out: Node3D, land: Vector3, delta: float) -> void:
+	if not LOOK_CALLS.all(func(m: String) -> bool: return out.has_method(m)):
+		return
+	out.call("_swing", delta)
+	_look_t -= delta
+	if _look_t > 0.0:
+		return
+	_look_t = LOOK_EVERY
+	out.call("_reground")
+	out.set("_receiver", out.call("receiver_near", out.get_world_3d().direct_space_state, land))
 
 
 func _hold(out: Variant) -> void:

@@ -10,8 +10,8 @@ const VERSION := "1.0.11"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.1  # full ga
 # belt messages the older host never sent, and every belt jammed. Host and guest must match.
 # Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
 # older guest's _rx_hello lands on another method and the version check never runs.
-const PROTOCOL := 15
-const WIRE_VERSION := "crew-" + VERSION + "p15"  # keep in step with PROTOCOL
+const PROTOCOL := 16
+const WIRE_VERSION := "crew-" + VERSION + "p16"  # keep in step with PROTOCOL
 # Public servers (the PUBLIC SERVERS tab, mp_ui._build_servers): off for now. The code
 # stays; set this to true to bring the tab and public lobbies back.
 const PUBLIC_SERVERS := true
@@ -1852,6 +1852,15 @@ func _rx_prop_fill(id: int, stored: int) -> void:
 		p.on_fill(id, stored)
 
 
+# Hay a player's vac counted into their copy of a container that is not theirs.
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _rx_prop_hay(id: int, n: int) -> void:
+	_trace("prop_hay")
+	var p := _props()
+	if p != null:
+		p.on_hay(id, n)
+
+
 # Where an item came to rest, once more and reliably (moves can get lost).
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_rest(ids: PackedInt64Array, xfs: Array) -> void:
@@ -2442,7 +2451,7 @@ func _backup_tick(delta: float) -> void:
 func backup_world(why: String) -> String:
 	if is_host or phase != Phase.IN_WORLD or not backups_on or world_sync == null or not is_instance_valid(world_sync.world):
 		return ""
-	# the id is not used by build_payload; after a disconnect there is none to ask for
+	# 0: for ourselves, with our own vac's hay and hose outlet
 	var payload: Variant = world_sync.build_payload(0)
 	if not (payload is Dictionary):
 		trace.note("backup (%s): no world to keep" % why)

@@ -380,12 +380,13 @@ func _forget(id: int) -> void:
 # A copy owned by somebody else: no physics of its own, and off limits to the
 # yard cleaner and to the machines that go looking for loose hay.
 func _puppet(item: Node) -> void:
+	if not item.has_meta("mp_copy"):
+		_note_told(item)
 	item.set_meta("mp_copy", true)
 	item.set_meta(PropManager.META_CLAIM, get_instance_id())
 	item.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
 	item.freeze = true
 	item.set_physics_process(false)
-	_note_told(item)
 	# a new hay tuft starts with no collision layer and gets it back in its own
 	# physics tick once no straw is inside it; that tick is off on a copy, so the
 	# copy stayed out of everyone's aim and only its maker could pick it up
@@ -1078,6 +1079,46 @@ func on_fill(id: int, stored: int) -> void:
 		it.from_state({"stored": maxi(0, int(it.get("stored")) + missed)})
 
 
+# The vac counts hay into a container by itself, also into a copy that is not ours, and the
+# owner's next word wiped it. What is in it above that goes to the owner.
+const HAY_MAX := 5000
+
+func _hand_hay(id: int) -> void:
+	var it: Variant = _by_id.get(id)
+	if it == null or not is_instance_valid(it) or _mine(id) or not it.has_meta("mp_told") or not mp.linked():
+		return
+	var more := int(it.get("stored")) - int(it.get_meta("mp_told"))
+	var owner := int(_owner.get(id, 1))
+	if not mp.players.has(owner):
+		owner = 1
+	if more <= 0 or owner == _me():
+		return
+	_note_told(it)
+	mp._rx_prop_hay.rpc_id(owner, id, more)
+
+
+func on_hay(id: int, n: int) -> void:
+	var it: Variant = _by_id.get(id)
+	n = clampi(n, 0, HAY_MAX)
+	if n == 0 or it == null or not is_instance_valid(it) or not _is_a(it, "HayContainer"):
+		return
+	# it changed hands while this was on its way
+	if not _mine(id):
+		var owner := int(_owner.get(id, 1)) if mp.is_host else 1
+		if mp.players.has(owner):
+			mp._rx_prop_hay.rpc_id(owner, id, n)
+		return
+	spill_hay((it as Node3D).global_position, n - int(it.call("put_in", n)))
+
+
+func spill_hay(at: Vector3, n: int) -> void:
+	while n > 0:
+		var k := mini(n, int(Cfg.TUFT_MAX))
+		if props.call("spawn", "hay_tuft", Transform3D(Basis(), at + Vector3(randf_range(-0.6, 0.6), 1.5, randf_range(-0.6, 0.6))), {"strands": k}) == null:
+			break
+		n -= k
+
+
 # A bucket catches straw in its own physics tick, and that tick is off on a copy
 # somebody else owns. Straw is real only on the side that pours it, so a bucket on
 # the floor caught nothing unless the pourer happened to own it. Take over the
@@ -1086,6 +1127,7 @@ const CATCH_REACH := 3.0
 const CATCH_GIVE_BACK_MS := 3000
 const CATCH_RETAKE_MS := 1000
 const THROW_REACH := 5.0
+const THROW_CONE := 0.7
 var _straw_load := {}
 
 # A click throws the whole load at once: by our next look the button is up and the hand empty, so
@@ -1098,6 +1140,21 @@ func _just_threw(pl: Node) -> bool:
 		threw = threw or n < int(_straw_load.get(part[0], 0))
 		_straw_load[part[0]] = n
 	return threw
+
+
+func _thrown_at(eye: Vector3, look: Vector3, held: Variant) -> int:
+	var best := 0
+	var best_dot := THROW_CONE
+	for id in _by_id:
+		var it: Variant = _by_id[id]
+		if it == held or not _may_catch(id, it):
+			continue
+		var to: Vector3 = (it.call("pour_point") if it.has_method("pour_point") else (it as Node3D).global_position) - eye
+		var dot := to.normalized().dot(look)
+		if to.length() <= THROW_REACH and dot > best_dot:
+			best = id
+			best_dot = dot
+	return best
 
 
 func _catch_tick() -> void:
@@ -1116,22 +1173,24 @@ func _catch_tick() -> void:
 	var in_hand: bool = hand != null and is_instance_valid(hand) and hand.has_method("is_holding") \
 		and bool(hand.call("is_holding"))
 	var blade: bool = tool == _tool("SHOVEL") or tool == _tool("PITCHFORK")
-	var has_hay: bool = _is_a(held, "HayContainer") or in_hand or blade
-	# the right button tips a held bucket, and a spade empties its blade with it
-	var pouring: bool = has_hay and pl.has_method("pour_intent") and bool(pl.call("pour_intent"))
+	# the right button tips a held bucket; off a blade or out of the hand it is a throw
+	var pouring: bool = _is_a(held, "HayContainer") and pl.has_method("pour_intent") and bool(pl.call("pour_intent"))
 	var working: bool = (blade or in_hand) and Input.is_action_pressed("primary")
 	var threw := _just_threw(pl)
-	if pouring or working or threw:
-		var eye: Vector3 = pl.eye_position()
-		var look: Vector3 = pl.look_direction()
-		var cone := 0.0 if pouring or threw else 0.5
-		var reach := THROW_REACH if threw else CATCH_REACH
+	var eye: Vector3 = pl.eye_position()
+	var look: Vector3 = pl.look_direction()
+	if threw:
+		var id := _thrown_at(eye, look, held)
+		if id != 0:
+			_catch_into(id, _by_id[id], now, true)
+	if pouring or working:
+		var cone := 0.0 if pouring else 0.5
 		for id in _by_id.keys():
 			var it: Variant = _by_id[id]
 			if it == held or not _may_catch(id, it):
 				continue
 			var to: Vector3 = (it as Node3D).global_position - eye
-			if to.length() > reach or to.normalized().dot(look) < cone:
+			if to.length() > CATCH_REACH or to.normalized().dot(look) < cone:
 				continue
 			_catch_into(id, it, now)
 	for it in _vac_fills(pl):
@@ -1139,6 +1198,7 @@ func _catch_tick() -> void:
 		if id != 0 and _may_catch(id, it):
 			_catch_into(id, it, now)
 	for id in _poured.keys():
+		_hand_hay(id)
 		if now - int(_poured[id]) < CATCH_GIVE_BACK_MS:
 			continue
 		_poured.erase(id)
@@ -1154,9 +1214,10 @@ func _may_catch(id: int, it: Variant) -> bool:
 		and not _is_rider(it as RigidBody3D)
 
 
-func _catch_into(id: int, it: Node, now: int) -> void:
+# A throw is over in one tick, so it cannot wait for CATCH_RETAKE_MS as pouring can.
+func _catch_into(id: int, it: Node, now: int, at_once := false) -> void:
 	_poured[id] = now
-	if not _mine(id) and now - int(_taken_at.get(id, -100000)) >= CATCH_RETAKE_MS:
+	if not _mine(id) and (at_once or now - int(_taken_at.get(id, -100000)) >= CATCH_RETAKE_MS):
 		_take_container(id, it)
 
 
@@ -1929,6 +1990,7 @@ func on_state(sender: int, ids: PackedInt64Array, states: Array) -> void:
 				_want[id] = sender
 			continue
 		var st: Dictionary = states[i]
+		_hand_hay(id)
 		it.from_state(st)
 		_note_told(it)
 		it.needle_index = int(st.get("needle", -1))

@@ -2340,12 +2340,9 @@ func on_hatch_hay(data: Dictionary) -> void:
 			if h != null and is_instance_valid(h) and (h as Node3D).global_position.distance_to(at) < KEY_SLACK:
 				n -= int(h.call("take_loose", n))
 				break
-	var props: Variant = world.get("props")
-	while n > 0 and props != null and is_instance_valid(props):
-		var k := mini(n, int(Cfg.TUFT_MAX))
-		if props.call("spawn", "hay_tuft", Transform3D(Basis(), (at as Vector3) + Vector3(randf_range(-0.6, 0.6), 1.5, randf_range(-0.6, 0.6))), {"strands": k}) == null:
-			break
-		n -= k
+	var ps: Variant = mp.world_sync.props_sync
+	if ps != null and is_instance_valid(ps):
+		ps.spill_hay(at, n)
 
 
 # A guest's power grid runs on the guest. It divides what the generators make by

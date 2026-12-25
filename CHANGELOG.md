@@ -3,13 +3,15 @@
 ## 1.0.11 (not released yet)
 - New: the yard vac's hose and the outlet at its end are now seen by everybody, with the hay it
   throws (issue #9). They were drawn only for the player who put them down. Every player needs
-  this version (protocol 15).
+  this version (protocol 16).
 - Fixed: hay a player blew into another player's bucket or wheelbarrow, by the vac's hose or
   straight from the vac, was lost: it was only counted on their own side. The container is now
   handed over first, as it already was for pouring by hand.
 - Fixed: straw thrown by hand or off a fork or spade into another player's bucket or wheelbarrow
   with a quick click was lost, and the number over the bucket did not change. It only counted
-  while the button was held down.
+  while the button was held down. Only the container aimed at changes hands.
+- Fixed: hay was lost when two players filled the same bucket or wheelbarrow and one of them used
+  the vac or its hose. What the vac puts in now goes to the player who has the container.
 - Fixed: hay from the vac's hose aimed at a belt, such as the sell stand's, often bounced off it
   onto the ground (for the host too; the game itself does this). Our own hose's hay now stays on
   the belt, and the hose waits with the rest of a big load until the belt has room again.
@@ -18,7 +20,8 @@
   up to 2 m. Machines whose updates come late now slide instead of jumping as well.
 - Less desync: buildings that differ between host and guest are now always put right, 48 at a time.
   Before, the repair gave up for five minutes when more than 16 differed, and tried each building
-  only once. The check runs every 5 s instead of every 10 s.
+  only once. The check runs every 5 s instead of every 10 s. Buildings that only look different in
+  the two lists are left standing.
 - Less desync: with many loose items moving at once, guests hear of three times as many per second,
   and the contents of all buckets and barrows get their turn (a few that changed all the time kept
   the rest waiting).

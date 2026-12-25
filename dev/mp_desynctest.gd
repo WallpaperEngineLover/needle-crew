@@ -1,13 +1,15 @@
 extends Node
 # Do both sides still have the same yard after a busy session? Fresh Day-0 game, two copies over
-# 127.0.0.1, about 80 s.
+# 127.0.0.1, about 110 s.
 #  water:  five wells and drums per side; that side runs a line to each with one kind of part in it
 #          (none, valve, pump, splitter, underground). Then the guest turns the host's valve down.
 #  stress: both build and take down at random at once, in the same corner, for 12 s
 #  broken: the guest loses 60 poles and gets 60 others without the host hearing of it
+#  written: 100 poles whose rows the host's list writes differently, as another build might
 #  hay:    300 buckets thrown down, how full they are and, where they lie on both sides
 # Out: MP_SYNC/desync_<role>.txt. Pass: the same water, the same valve, 0 buildings differ after
-# stress and after broken (with the time the repair took), 0 buckets missing or more than 0.3 m off.
+# stress and after broken (with the time the repair took), 0 buckets missing or more than 0.3 m off,
+# and of the 100 poles never more than 24 gone at once.
 # Run as mods/needle_party/mp_selftest.gd with MP_SELFTEST=host|guest and a separate APPDATA each.
 var mp: Node
 var o: FileAccess
@@ -161,10 +163,52 @@ func buckets() -> Dictionary:
 	return out
 
 
+func far_poles() -> Dictionary:
+	var out := {}
+	for n in builds().get("power_poles"):
+		if is_instance_valid(n) and not n.is_queued_for_deletion() and (n as Node3D).global_position.z < -100.0:
+			out[n.get_instance_id()] = true
+	return out
+
+
+func written() -> void:
+	await meet("repaired")
+	var ws: Node = mp.world_sync
+	if role == "host":
+		for i in 100:
+			builds().call("add_power_pole", Vector3(-60 - (i % 20) * 3, 0, -110 - (i / 20) * 3), 0.0)
+	var t := 0.0
+	while far_poles().size() < 100 and t < 20.0:
+		await sleep(0.5)
+		t += 0.5
+	await sleep(2.0)
+	await meet("far poles")
+	if role == "host":
+		for k in ws._bkeys.keys():
+			var at: Variant = ws._bkeys[k].get("position")
+			if at is Vector3 and at.z < -100.0:
+				ws._bkeys[k + "|other=1"] = ws._bkeys[k]
+				ws._bkeys.erase(k)
+	else:
+		var first := far_poles()
+		var least := first.size()
+		var end := Time.get_ticks_msec() + 25000
+		while Time.get_ticks_msec() < end:
+			await sleep(0.1)
+			least = mini(least, far_poles().size())
+		var now := far_poles()
+		var kept := first.keys().filter(func(k): return now.has(k)).size()
+		w("written: %d poles, at the least %d stood, %d in the end, %d of them never touched" % [first.size(), least, now.size(), kept])
+	await meet("written done")
+
+
 func _ready() -> void:
 	role = OS.get_environment("MP_SELFTEST")
 	dir = OS.get_environment("MP_SYNC")
 	o = FileAccess.open(dir + "/desync_" + role + ".txt", FileAccess.WRITE)
+	for f in DirAccess.get_files_at(dir):
+		if f.ends_with("_" + role + ".bin"):
+			DirAccess.remove_absolute(dir + "/" + f)
 	await sleep(4.0)
 	SaveManager.block_save = true
 	if role == "host":
@@ -261,6 +305,7 @@ func _ready() -> void:
 		while mp.world_sync._bkeys_total() != want and Time.get_ticks_msec() - t0 < 40000:
 			await sleep(0.25)
 		w("broken: same again=%s after %.1f s" % [mp.world_sync._bkeys_total() == want, (Time.get_ticks_msec() - t0) / 1000.0])
+	await written()
 	w("end")
 	await wait_for(other, "end", 60.0)
 	await sleep(0.5)

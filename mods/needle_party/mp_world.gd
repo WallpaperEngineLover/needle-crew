@@ -220,6 +220,7 @@ func rebaseline() -> void:
 	_bkeys = _scan_builds()
 	_builds_dirty = false
 	_build_fixed.clear()
+	_build_tried.clear()
 	_build_off = 0
 	_st_base = _capture_state()
 	_st_pending.clear()
@@ -1153,6 +1154,7 @@ var _build_check_t := 0.0
 var _build_off := 0            # guest: checks in a row that did not match
 var _build_fixed := {}
 var _build_more := false
+var _build_tried: Array = []
 var _flushed_at := -100000     # when our last builds went out
 
 
@@ -1169,6 +1171,7 @@ func on_builds_check(total: int) -> void:
 	if total == _bkeys_total():
 		_build_off = 0
 		_build_fixed.clear()
+		_build_tried.clear()
 		return
 	_build_off += 1
 	if _build_off >= 2:
@@ -1206,19 +1209,61 @@ func on_builds_list(keys: PackedStringArray) -> void:
 	if extra.size() > BUILD_STRAYS and extra.size() * 2 > _bkeys.size():
 		_build_off = BUILD_BACK_OFF
 		return
-	_build_more = extra.size() + missing.size() > BUILD_FIX_STEP
-	extra = extra.slice(0, BUILD_FIX_STEP)
-	missing = missing.slice(0, BUILD_FIX_STEP - extra.size())
+	var pairs := _same_places(extra, missing)
+	var still := _build_tried.filter(func(k: String) -> bool: return theirs.has(k) != _bkeys.has(k))
+	var stuck := _build_tried.size() > BUILD_STRAYS and still.size() * 2 > _build_tried.size()
+	_build_tried.clear()
+	if stuck:
+		for p in pairs:
+			for k in p:
+				_build_fixed[k] = BUILD_FIX_TRIES
+		mp.trace.note("builds: %d are written differently on the host, left alone" % pairs.size())
+		_build_off = BUILD_BACK_OFF
+		return
+	var paired := {}
+	for p in pairs:
+		for k in p:
+			paired[k] = true
+	var steps: Array = []
+	for k in extra + Array(missing):
+		if not paired.has(k):
+			steps.append([k])
+	steps.append_array(pairs)
+	for s in steps:
+		if _build_tried.size() + s.size() > BUILD_FIX_STEP:
+			break
+		_build_tried.append_array(s)
 	var removes: Array = []
-	for k in extra:
+	var wants := PackedStringArray()
+	for k in _build_tried:
 		_build_fixed[k] = int(_build_fixed.get(k, 0)) + 1
-		removes.append(_bkeys[k])
-	for k in missing:
-		_build_fixed[k] = int(_build_fixed.get(k, 0)) + 1
-	if not missing.is_empty():
-		mp._rx_builds_want.rpc_id(1, missing)
+		if _bkeys.has(k):
+			removes.append(_bkeys[k])
+		else:
+			wants.append(k)
 	if not removes.is_empty():
 		on_builds([], removes)
+	_build_more = extra.size() + missing.size() > _build_tried.size()
+	if not wants.is_empty():
+		mp._rx_builds_want.rpc_id(1, wants)
+	elif _build_more:
+		_build_more = false
+		mp._rx_builds_list_ask.rpc_id(1)
+
+
+# One building that the two lists write differently: extra here and missing here at the same place.
+# Both go in one step, or the yard is taken down before the first one comes back.
+func _same_places(extra: Array, missing: PackedStringArray) -> Array:
+	var here := {}
+	for k in extra:
+		var place := "|".join((k as String).split("|").slice(0, 2))
+		here.get_or_add(place, []).append(k)
+	var out: Array = []
+	for k in missing:
+		var at: Array = here.get("|".join(k.split("|").slice(0, 2)), [])
+		if not at.is_empty():
+			out.append([at.pop_back(), k])
+	return out
 
 
 # Host: only this guest lacks these.
@@ -2118,7 +2163,7 @@ func on_tech(sender: int, id: String, rank: int, paid: bool = false) -> void:
 
 # The host's world in the same shape SaveManager writes to disk, so a client
 # can drop it into a scratch slot and load it with the game's own loader.
-func build_payload(_pid: int) -> Dictionary:
+func build_payload(pid: int) -> Dictionary:
 	var xf: Transform3D = player.global_transform
 	xf.origin += xf.basis.x * 1.2 + Vector3.UP * 0.2
 	var props_arr: Array = []
@@ -2131,7 +2176,14 @@ func build_payload(_pid: int) -> Dictionary:
 	# our own vac's hay and hose outlet: every guest that joined had a copy of both
 	var gs: Dictionary = GameState.to_dict()
 	gs.erase("vac_fill")
-	gs.erase("vac_outlet")
+	if pid != 0:
+		gs.erase("vac_outlet")
+	else:
+		var vac: Variant = player.get("yard_vac")
+		if vac != null and is_instance_valid(vac) and vac.has_method("fill"):
+			var hose: Variant = vac.get("hose")
+			var on_way := int(hose.call("carried")) if hose != null and is_instance_valid(hose) and hose.has_method("carried") else 0
+			gs["vac_fill"] = int(vac.call("fill")) + on_way
 	var out := {
 		"version": SaveManager.FORMAT_VERSION,
 		"pile_shape_version": SaveManager.current_pile_shape_version,
