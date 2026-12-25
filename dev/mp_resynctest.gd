@@ -1,0 +1,133 @@
+extends Node
+# RESYNC (F8). Fresh Day-0 game, two copies over 127.0.0.1, about 80 s; MP_PORT when two pairs run side by side.
+#  one:   the host presses F8 once
+#  many:  the host presses F8 five times, half a second apart
+#  guest: the guest presses F8 three times, half a second apart
+#  pile:  the host sends its world, and a newer one half a second later, as after a new pile:
+#         only the newer one is played in, so 5 worlds in all
+# Out: MP_SYNC/resync_<role>.txt. Pass: after every round the guest is IN_WORLD with 60 poles and the
+# host lists it as "world"; no phase OFFLINE before "end".
+# Run as mods/needle_party/mp_selftest.gd with MP_SELFTEST=host|guest and a separate APPDATA each.
+var mp: Node
+var o: FileAccess
+var dir := ""
+var role := ""
+var other := ""
+var worlds := 0
+var last_sync: Node = null
+var last_phase := -1
+var t0 := 0
+var port := 7796
+const POLES := 60
+
+
+func w(s) -> void:
+	o.store_line("%7.2f %s" % [(Time.get_ticks_msec() - t0) / 1000.0, s])
+	o.flush()
+
+
+func sleep(s: float) -> void:
+	await get_tree().create_timer(s, true, false, true).timeout
+
+
+func wait_for(who: String, word: String, limit: float) -> void:
+	var t := 0.0
+	while t < limit and not FileAccess.get_file_as_string(dir + "/resync_" + who + ".txt").contains(word):
+		await sleep(0.25)
+		t += 0.25
+	if t >= limit:
+		w("TIMEOUT waiting for %s: %s" % [who, word])
+
+
+func meet(word: String) -> void:
+	w("@" + word)
+	await wait_for(other, "@" + word, 25.0)
+
+
+func _process(_d: float) -> void:
+	if o == null:
+		return
+	if int(mp.phase) != last_phase:
+		last_phase = int(mp.phase)
+		w("phase %s" % mp.Phase.keys()[last_phase])
+	if mp.world_sync != last_sync:
+		last_sync = mp.world_sync
+		if last_sync != null:
+			worlds += 1
+			w("world %d" % worlds)
+
+
+func press_f8() -> void:
+	var e := InputEventKey.new()
+	e.keycode = KEY_F8
+	e.physical_keycode = KEY_F8
+	e.pressed = true
+	Input.parse_input_event(e)
+
+
+func builds() -> Node:
+	return mp.world_sync.builds
+
+
+func report(tag: String) -> void:
+	var poles := -1
+	if mp.world_sync != null:
+		poles = builds().get("power_poles").size()
+	var states: Array = []
+	for pid in mp.players:
+		states.append("%d=%s" % [pid, mp.players[pid].get("state", "")])
+	w("%s: phase %s, %d worlds so far, %d poles, players %s" % [tag, mp.Phase.keys()[int(mp.phase)], worlds, poles, ", ".join(states)])
+
+
+func round_of(tag: String, who: String, presses: int) -> void:
+	await meet(tag)
+	if role == who:
+		for i in presses:
+			w("F8")
+			press_f8()
+			await sleep(0.5)
+	elif tag == "pile" and role == "host":
+		mp.resync_all()
+		await sleep(0.5)
+		mp.resync_all()
+	await sleep(18.0 if tag == "pile" else 11.0)
+	report(tag)
+
+
+func _ready() -> void:
+	t0 = Time.get_ticks_msec()
+	role = OS.get_environment("MP_SELFTEST")
+	other = "guest" if role == "host" else "host"
+	dir = OS.get_environment("MP_SYNC")
+	if OS.get_environment("MP_PORT") != "":
+		port = int(OS.get_environment("MP_PORT"))
+	o = FileAccess.open(dir + "/resync_" + role + ".txt", FileAccess.WRITE)
+	await sleep(4.0)
+	SaveManager.block_save = true
+	if role == "host":
+		mp.host(port)
+		await sleep(1.0)
+		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
+		Loading.enter_scene("res://scenes/main.tscn")
+	else:
+		await wait_for("host", "ready", 100.0)
+		mp.join("127.0.0.1", port)
+	var t := 0.0
+	while t < 100.0 and not (mp.world_sync != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
+		await sleep(0.5)
+		t += 0.5
+	w("ready")
+	await meet("in")
+	if role == "host":
+		for i in POLES:
+			builds().call("add_power_pole", Vector3(-60 - (i % 10) * 3, 0, -20 - (i / 10) * 3), 0.0)
+	await sleep(4.0)
+	report("start")
+	await round_of("one", "host", 1)
+	await round_of("many", "host", 5)
+	await round_of("guest", "guest", 3)
+	await round_of("pile", "", 0)
+	w("end")
+	await wait_for(other, "end", 10.0)
+	await sleep(0.5)
+	get_tree().quit()

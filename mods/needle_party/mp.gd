@@ -10,8 +10,8 @@ const VERSION := "1.0.11"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.1  # full ga
 # belt messages the older host never sent, and every belt jammed. Host and guest must match.
 # Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
 # older guest's _rx_hello lands on another method and the version check never runs.
-const PROTOCOL := 19
-const WIRE_VERSION := "crew-" + VERSION + "p19"  # keep in step with PROTOCOL
+const PROTOCOL := 20
+const WIRE_VERSION := "crew-" + VERSION + "p20"  # keep in step with PROTOCOL
 # Public servers (the PUBLIC SERVERS tab, mp_ui._build_servers): off for now. The code
 # stays; set this to true to bring the tab and public lobbies back.
 const PUBLIC_SERVERS := true
@@ -298,7 +298,13 @@ func _process(_delta: float) -> void:
 	# the world left the tree before the game named a new scene: we run before our children
 	if world_sync != null and (not is_instance_valid(world_sync.world) or not (world_sync.world as Node).is_inside_tree()):
 		_stop_world_sync()
-	if _world_watch != null and is_instance_valid(_world_watch) and world_sync == null:
+	if not _next_world.is_empty() and not _loading_world():
+		var next := _next_world
+		_next_world = {}
+		_enter_mp_world(next)
+	# a newer world is on its way: this one is out of date and is never played in
+	if _world_watch != null and is_instance_valid(_world_watch) and world_sync == null \
+	and _next_world.is_empty() and not (_mp_world_load and not _world_rx.is_empty()):
 		if bool(_world_watch.get("_built")):
 			_start_world_sync(_world_watch)
 	_keep_yard_running()
@@ -796,6 +802,8 @@ func leave(reason: String = "") -> void:
 	restore_rules()
 	_rules_hash = 0
 	_world_rx.clear()
+	_next_world.clear()
+	_loading_since.clear()
 	_mp_world_load = false
 	if world_sync != null:
 		world_sync.clear_avatars()
@@ -862,6 +870,7 @@ func _on_peer_connected(id: int) -> void:
 
 func _on_peer_disconnected(id: int) -> void:
 	trace.note("peer %d disconnected" % id)
+	_loading_since.erase(id)
 	if players.has(id):
 		ui.notify(t("left") % players[id]["name"], players[id]["color"])
 		players.erase(id)
@@ -1039,9 +1048,11 @@ func _rx_client_ready() -> void:
 	if not is_host:
 		return
 	var id := multiplayer.get_remote_sender_id()
-	if players.has(id):
-		players[id]["state"] = "world" if in_world() else "lobby"
-		_rx_players.rpc(players)
+	if not players.has(id):
+		return
+	_loading_since.erase(id)
+	players[id]["state"] = "world" if in_world() else "lobby"
+	_rx_players.rpc(players)
 	if world_sync != null:
 		world_sync.send_full_sync(id)
 	ui.refresh()
@@ -1064,9 +1075,29 @@ func send_chat(text: String) -> void:
 
 # ---------------------------------------------------------------- world hand-off
 
+# Entering a second world while one is still loading crashes the game (its draw distance
+# looks for the camera of a world that is already gone). A guest keeps the newer one until
+# the load is through. A load that takes longer than the limit counts as failed.
+const WORLD_LOAD_LIMIT_MS := 180000
+var _loading_since := {}  # host: peer id -> when its world went out, until it says it is ready
+var _next_world := {}     # guest: came in during a load, entered after it
+var _load_began := 0
+
+
+func _loading_world() -> bool:
+	if not _mp_world_load or Time.get_ticks_msec() - _load_began >= WORLD_LOAD_LIMIT_MS:
+		return false
+	return _world_watch == null or not is_instance_valid(_world_watch) or not bool(_world_watch.get("_built"))
+
+
+func _still_loading(id: int) -> bool:
+	return _loading_since.has(id) and Time.get_ticks_msec() - int(_loading_since[id]) < WORLD_LOAD_LIMIT_MS
+
+
 func send_world(id: int) -> void:
 	if world_sync == null:
 		return
+	_loading_since[id] = Time.get_ticks_msec()
 	var payload: Dictionary = world_sync.build_payload(id)
 	var raw := var_to_bytes(payload)
 	var packed := raw.compress(FileAccess.COMPRESSION_ZSTD)
@@ -1087,6 +1118,9 @@ func _rx_world_begin(raw_size: int, packed_size: int, chunks: int) -> void:
 	_trace("world_begin")
 	_world_rx = {"raw": raw_size, "size": packed_size, "n": chunks, "parts": {}}
 	phase = Phase.LOADING
+	# what is done in the old world from here on must not reach the new one
+	if world_sync != null:
+		world_sync.freeze()
 	ui.set_status(t("receiving_world"))
 	ui.set_progress(0.0)
 
@@ -1118,7 +1152,7 @@ func _rx_world_end() -> void:
 		leave(t("world_unreadable"))
 		return
 	ui.set_progress(-1.0)
-	_enter_mp_world(payload)
+	_next_world = payload  # see _process
 
 
 func _enter_mp_world(payload: Dictionary) -> void:
@@ -1140,6 +1174,7 @@ func _enter_mp_world(payload: Dictionary) -> void:
 	SaveManager.block_save = false
 	SaveManager.begin_load(0)
 	_mp_world_load = true
+	_load_began = Time.get_ticks_msec()
 	phase = Phase.LOADING
 	ui.set_status(t("loading_world"))
 	ui.close_panel()
@@ -1159,16 +1194,25 @@ func resync_all() -> void:
 @rpc("any_peer", "call_remote", "reliable")
 func _rx_request_world() -> void:
 	_trace("request_world")
-	if is_host and world_sync != null:
-		send_world(multiplayer.get_remote_sender_id())
+	var id := multiplayer.get_remote_sender_id()
+	if is_host and world_sync != null and players.has(id):
+		send_world(id)
 
 
 func request_resync() -> void:
 	if not active() or not linked():
 		return
 	if is_host:
-		resync_all()
+		# whoever is still loading gets all that changed since with the full sync after it
+		var ready := players.keys().filter(func(pid): return int(pid) != 1 and not _still_loading(int(pid)))
+		if ready.is_empty() and players.size() > 1:
+			ui.notify(t_or("resync_busy", "The players are still loading the last resync."))
+			return
+		for pid in ready:
+			send_world(int(pid))
 		ui.notify(t("resyncing_all"))
+	elif _loading_world() or not _world_rx.is_empty() or not _next_world.is_empty():
+		ui.notify(t_or("resync_loading", "The world is still loading."))
 	else:
 		_rx_request_world.rpc_id(1)
 		ui.notify(t("asking_world"))

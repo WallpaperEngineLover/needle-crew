@@ -92,7 +92,7 @@ func _state() -> Dictionary:
 
 
 func on_state(s: Dictionary) -> void:
-	if mp.is_host:
+	if mp.is_host or bool(mp.world_sync.get("_frozen")):
 		return
 	var index := int(s.get("index", GameState.contract_index))
 	var delivered := int(s.get("delivered", 0))

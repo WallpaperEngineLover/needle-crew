@@ -2395,6 +2395,10 @@ func on_full_sync(heights: PackedFloat32Array, host_builds: Array, tech: Diction
 	_st_base = _capture_state()
 
 
+func freeze() -> void:
+	_frozen = true
+
+
 func _on_pile_replaced() -> void:
 	if not mp.active():
 		return
