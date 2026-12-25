@@ -404,6 +404,43 @@ func slide() -> void:
 	var list: Array = ms._pbuf["test"][0]
 	w("slide: starts %d ms before the new pose" % int(2000.0 - float(list[list.size() - 2][0])))
 	ms._pbuf.erase("test")
+	ms._behind["test"] = 900.0
+	ms._add_sample("test", 0, 3000.0, Transform3D(), Transform3D())
+	ms._add_sample("test", 0, 3750.0, Transform3D(Basis(), Vector3(7, 0, 0)), Transform3D())
+	list = ms._pbuf["test"][0]
+	w("slide: after a short pause in order=%s" % range(1, list.size()).all(func(i): return float(list[i][0]) >= float(list[i - 1][0])))
+	ms._pbuf.erase("test")
+
+
+class Load extends RefCounted:
+	var n := 0
+	func carried_strands() -> int:
+		return n
+
+
+# Straw shaken off on the run is no throw. Hay for a bucket that is gone lies where the bucket stood.
+func shaken() -> void:
+	var ps := props_sync()
+	var fork := Load.new()
+	var pl := {"pitchfork": fork}
+	var said: Array = []
+	for n in [100, 97, 78, 0]:
+		fork.n = n
+		said.append(ps.call("_just_threw", pl))
+	ps.set("_straw_load", {})
+	w("shaken: 100, 97, 78, 0 straws: threw=%s" % [said])
+
+
+func lost(at: Vector3) -> void:
+	if role == "guest":
+		mp._rx_prop_hay.rpc_id(1, 987654321, 40, at)
+	await sleep(3.0)
+	var n := 0
+	for it in world().get("props").items:
+		if is_instance_valid(it) and String(it.item_id) == "hay_tuft" and (it as Node3D).global_position.distance_to(at) < 4.0:
+			n += int(it.get("strands"))
+	w("lost: %d straws on the ground" % n)
+	await meet("lost done")
 
 
 func _ready() -> void:
@@ -442,6 +479,8 @@ func _ready() -> void:
 	await wait_at_belt(spots[4])
 	if role == "guest":
 		slide()
+		shaken()
+	await lost(Vector3(60, 0, 45))
 	w("end")
 	await sleep(2.0)
 	get_tree().quit()

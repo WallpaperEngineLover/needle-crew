@@ -333,6 +333,8 @@ func send_all(pid: int = 0) -> void:
 
 
 func _ph_of(path: Node, run: Variant) -> Variant:
+	if mp.belt_steps_by_frame():
+		return null
 	var ln: Variant = path.get("line")
 	if ln is Object and "_stagger" in ln:
 		return [int(ln.get("_stagger")), int(run.stride_ticks), int(ln.get("_seen_tick")), float(ln.get("_owed")), int(run.stepped_tick)]

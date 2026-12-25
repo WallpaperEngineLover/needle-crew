@@ -3,7 +3,7 @@
 ## 1.0.11 (not released yet)
 - New: the yard vac's hose and the outlet at its end are now seen by everybody, with the hay it
   throws (issue #9). They were drawn only for the player who put them down. Every player needs
-  this version (protocol 18).
+  this version (protocol 19).
 - Fixed: hay a player blew into another player's bucket or wheelbarrow, by the vac's hose or
   straight from the vac, was lost: it was only counted on their own side. It now goes to the player
   who has the container.
@@ -22,9 +22,13 @@
   Before, the repair gave up for five minutes when more than 16 differed, and tried each building
   only once. The check runs every 5 s instead of every 10 s. Buildings that only look different in
   the two lists are left standing.
-- Fixed: a machine built anew on a guest (its row changed, or the repair put it right) lost its power
-  tag, pinned pole, paint and blueprint group, for everybody.
-- Less desync: with many loose items moving at once, guests hear of three times as many per second,
+- Fixed: a machine built anew because its row changed, or because the repair put it right, lost its
+  power tag, pinned pole, paint, clock and blueprint group, for everybody.
+- Fixed: needles in a machine's clock socket were doubled when another player's PC built the machine
+  anew, and needles in its drawer were counted as lost. Parts paid from the depot came back once
+  for every player when somebody took a building down.
+- Less desync: with many loose items moving at once, guests hear of three times as many per second
+  (not over Steam, where every one of these messages is sent again until it arrives),
   and the contents of all buckets and barrows get their turn (a few that changed all the time kept
   the rest waiting).
 - Fixed: SMOOTH BELTS was off since the game update of 20 December. The game has a new belt drawer

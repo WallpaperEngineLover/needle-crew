@@ -10,8 +10,8 @@ const VERSION := "1.0.11"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.1  # full ga
 # belt messages the older host never sent, and every belt jammed. Host and guest must match.
 # Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
 # older guest's _rx_hello lands on another method and the version check never runs.
-const PROTOCOL := 18
-const WIRE_VERSION := "crew-" + VERSION + "p18"  # keep in step with PROTOCOL
+const PROTOCOL := 19
+const WIRE_VERSION := "crew-" + VERSION + "p19"  # keep in step with PROTOCOL
 # Public servers (the PUBLIC SERVERS tab, mp_ui._build_servers): off for now. The code
 # stays; set this to true to bring the tab and public lobbies back.
 const PUBLIC_SERVERS := true
@@ -1861,11 +1861,11 @@ func _rx_prop_fill(id: int, stored: int) -> void:
 
 # Hay a player's vac counted into their copy of a container that is not theirs.
 @rpc("any_peer", "call_remote", "reliable", 0)
-func _rx_prop_hay(id: int, n: int) -> void:
+func _rx_prop_hay(id: int, n: int, at: Vector3) -> void:
 	_trace("prop_hay")
 	var p := _props()
 	if p != null:
-		p.on_hay(id, n)
+		p.on_hay(id, n, at)
 
 
 # Where an item came to rest, once more and reliably (moves can get lost).

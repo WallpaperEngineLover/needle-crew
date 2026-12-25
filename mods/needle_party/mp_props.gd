@@ -16,7 +16,7 @@ const CENSUS_TICK := 6.0
 const MOVE_EPS := 0.005
 const BASIS_EPS := 0.01
 const MOVE_BUDGET := 60
-const MOVE_PACKETS := 3
+const MOVE_PACKETS := 3   # over Steam 1: "unreliable_ordered" is sent as reliable there, and claims wait behind it
 const STATE_BUDGET := 40
 const RESET_BATCH := 30
 const SMOOTH := 16.0
@@ -1094,19 +1094,24 @@ func _hand_hay(id: int) -> void:
 	if more <= 0 or owner == _me():
 		return
 	_note_told(it)
-	mp._rx_prop_hay.rpc_id(owner, id, more)
+	mp._rx_prop_hay.rpc_id(owner, id, more, (it as Node3D).global_position)
 
 
-func on_hay(id: int, n: int) -> void:
+func on_hay(id: int, n: int, at: Vector3) -> void:
 	var it: Variant = _by_id.get(id)
 	n = clampi(n, 0, HAY_MAX)
-	if n == 0 or it == null or not is_instance_valid(it) or not _is_a(it, "HayContainer"):
+	if it == null or not is_instance_valid(it):
+		spill_hay(at, n)
+		return
+	if n == 0 or not _is_a(it, "HayContainer"):
 		return
 	# it changed hands while this was on its way
 	if not _mine(id):
 		var owner := int(_owner.get(id, 1)) if mp.is_host else 1
 		if mp.players.has(owner):
-			mp._rx_prop_hay.rpc_id(owner, id, n)
+			mp._rx_prop_hay.rpc_id(owner, id, n, at)
+		else:
+			spill_hay(at, n)
 		return
 	spill_hay((it as Node3D).global_position, n - int(it.call("put_in", n)))
 
@@ -1131,13 +1136,14 @@ const THROW_CONE := 0.7
 var _straw_load := {}
 
 # A click throws the whole load at once: by our next look the button is up and the hand empty, so
-# nobody took the bucket over and the straw was lost. The smaller load tells it in time.
-func _just_threw(pl: Node) -> bool:
+# nobody took the bucket over and the straw was lost. The smaller load tells it in time. Sprinting
+# and jumping shake straw off as well, a fifth of the load at most.
+func _just_threw(pl: Variant) -> bool:
 	var threw := false
 	for part in [["hand", "count"], ["shovel", "carried_strands"], ["pitchfork", "carried_strands"]]:
 		var tool: Variant = pl.get(part[0])
 		var n := int(tool.call(part[1])) if tool != null and is_instance_valid(tool) and tool.has_method(part[1]) else 0
-		threw = threw or n < int(_straw_load.get(part[0], 0))
+		threw = threw or n * 2 < int(_straw_load.get(part[0], 0))
 		_straw_load[part[0]] = n
 	return threw
 
@@ -1693,6 +1699,7 @@ func _move_tick() -> void:
 	var total := keys.size()
 	var start := _move_at % maxi(total, 1)
 	var walked := 0
+	var most := MOVE_BUDGET * (1 if mp.over_steam else MOVE_PACKETS)
 	while walked < total:
 		var id: int = keys[(start + walked) % total]
 		walked += 1
@@ -1709,7 +1716,7 @@ func _move_tick() -> void:
 		_moving[id] = true
 		ids.append(id)
 		xfs.append(xf)
-		if ids.size() >= MOVE_BUDGET * MOVE_PACKETS:
+		if ids.size() >= most:
 			break
 	_move_at = (start + walked) % maxi(total, 1)
 	for i in range(0, ids.size(), MOVE_BUDGET):

@@ -289,11 +289,7 @@ func _resolve_depots() -> void:
 
 func _rebaseline() -> void:
 	for name in TABLES:
-		var d: Variant = _dict_of(name)
-		if d != null:
-			_hash[name] = (d as Dictionary).hash()
-			if name == "clocks":
-				_clock_agreed = _clock_rows(d)
+		_agree(name)
 
 
 # stopwatch: anything over 4 ms in one frame goes into mp_trace.log by name
@@ -327,6 +323,10 @@ func _process_inner(delta: float) -> void:
 	_resolve_depots()
 	if not mp.is_host:
 		_send_market_sales()
+	send_changes()
+
+
+func send_changes() -> void:
 	for name in TABLES:
 		if _from_host.has(name):
 			continue
@@ -382,9 +382,107 @@ func send_all(pid: int, names: Array = TABLES) -> void:
 			mp._rx_table.rpc_id(pid, name, d)
 
 
-# A machine taken down takes its tag, plug, paint and group out of these tables. When a guest's
-# building is built anew, that is no edit: without this the shortened table went to the host and
-# from there to everybody. The guest keeps quiet about them until the host has sent its own.
+# A machine taken down takes its rows out of these tables. When another player's change builds it
+# anew here, that is no edit: its rows are kept over it, and nothing is sent. Every PC does the same.
+const SAME_SPOT := 0.1   # metres, as the game's own resolve()
+
+func _on_spots(rows: Variant, spots: Array, ends := 1) -> Array:
+	var out: Array = []
+	for r in rows if rows is Array else []:
+		if _on_spot(r, spots) or (ends > 1 and r is Array and r.size() > 1 and _on_spot(r[1], spots)):
+			out.append(r)
+	return out
+
+
+func _on_spot(row: Variant, spots: Array) -> bool:
+	var at: Variant = row[0] if row is Array and not row.is_empty() else row
+	if at is Vector3:
+		for s in spots:
+			if (s as Vector3).distance_to(at) < SAME_SPOT:
+				return true
+	return false
+
+
+func before_rebuild(nodes: Array) -> Dictionary:
+	var spots: Array = nodes.map(func(n: Node3D) -> Vector3: return n.global_position)
+	var kept := {"spots": spots, "groups": []}
+	for name in ["tags", "plugs", "machine_paint", "clocks", "depots"]:
+		kept[name] = _dict_of(name)
+	var g := _table("groups")
+	if g != null and g.has_method("snapshot") and g.has_method("rejoin") and g.has_method("anchor_of"):
+		for n in nodes:
+			var snap: Array = g.call("snapshot", n)
+			if not snap.is_empty():
+				kept["groups"].append([g.call("anchor_of", n), snap])
+	return kept
+
+
+func after_rebuild(kept: Dictionary) -> void:
+	var spots: Array = kept["spots"]
+	_expect("tags", "expect", _on_spots(_rows(kept["tags"], "members"), spots))
+	_expect("tags", "expect_order", _on_spots(_rows(kept["tags"], "member_priority"), spots))
+	_expect("machine_paint", "expect", _on_spots(_rows(kept["machine_paint"], "members"), spots))
+	_expect("plugs", "expect_pin", _on_spots(_rows(kept["plugs"], "pins"), spots, 2))
+	_expect("plugs", "expect_off", _on_spots(_rows(kept["plugs"], "off"), spots).map(func(at: Vector3) -> Array: return [at]))
+	for name in ["tags", "machine_paint", "plugs"]:
+		var t := _table(name)
+		if t != null and t.has_method("resolve"):
+			t.call("resolve")
+	if not _on_spots(_rows(kept["clocks"], "rows"), spots).is_empty():
+		var c := _table("clocks")
+		c.call("from_dict", _standing_clocks(kept["clocks"]))
+		c.call("resolve")
+	if kept["depots"] is Dictionary and kept["depots"] != _dict_of("depots"):
+		_apply_depots(kept["depots"])
+	if not (kept["groups"] as Array).is_empty():
+		var g := _table("groups")
+		var all: Array = builds.every_placed()
+		for row in kept["groups"]:
+			for n in all:
+				if is_instance_valid(n) and not n.is_queued_for_deletion() and int(g.call("group_of", n)) == 0 \
+						and (g.call("anchor_of", n) as Vector3).distance_to(row[0]) < SAME_SPOT:
+					g.call("rejoin", [n], row[1][0], row[1][1])
+					break
+	for name in _of_buildings():
+		_agree(name)
+
+
+func _rows(d: Variant, key: String) -> Variant:
+	return (d as Dictionary).get(key) if d is Dictionary else null
+
+
+func _expect(name: String, method: String, rows: Array) -> void:
+	var t := _table(name)
+	if t != null and t.has_method(method):
+		for row in rows:
+			t.callv(method, row)
+
+
+func _agree(name: String) -> void:
+	var d: Variant = _dict_of(name)
+	if d != null:
+		_hash[name] = (d as Dictionary).hash()
+		if name == "clocks":
+			_clock_agreed = _clock_rows(d)
+
+
+# The game puts the needles of a row whose machine does not stand into the stock. A guest that
+# still lacks the machine would have them twice.
+func _standing_clocks(d: Dictionary) -> Dictionary:
+	var c := _table("clocks")
+	if not (d.get("rows") is Array) or c == null or not c.has_method("clockable"):
+		return d
+	var spots: Array = []
+	for m in _machines():
+		if m is Node3D and m.is_inside_tree() and bool(c.call("clockable", m)):
+			spots.append((m as Node3D).global_position)
+	var out := d.duplicate()
+	out["rows"] = _on_spots(d["rows"], spots)
+	return out
+
+
+# The repair takes a building down before the host has sent the right one, so there is nothing to
+# put the rows on: the guest keeps quiet about these tables until the host has sent its own.
 var _from_host := {}
 var _ask_tables := false
 
@@ -508,7 +606,12 @@ func on_table(sender: int, name: String, data: Dictionary) -> void:
 		else:
 			_held_back[name] = [sender, data]
 			return
-	if not _from_host.erase(name) and (data as Dictionary).hash() == int(_hash.get(name, 0)):
+	var known := int(_hash.get(name, 0))
+	if _from_host.erase(name):
+		var ours_now: Variant = _dict_of(name)
+		known = (ours_now as Dictionary).hash() if ours_now is Dictionary else 0
+		_hash[name] = known
+	if (data as Dictionary).hash() == known:
 		return
 	_note_table("from %d" % sender, name, data)
 	if _apply_special(name, data):
@@ -526,7 +629,7 @@ func on_table(sender: int, name: String, data: Dictionary) -> void:
 	if name != "clocks" and t.has_method("reset"):
 		t.call("reset")
 	var gone: Array = _clock_gone(data) if name == "clocks" else []
-	t.call("from_dict", data)
+	t.call("from_dict", _standing_clocks(data) if name == "clocks" and not mp.is_host else data)
 	if t.has_method("resolve"):
 		t.call("resolve")
 	if name == "clocks":

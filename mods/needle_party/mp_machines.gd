@@ -3367,7 +3367,7 @@ func _add_sample(key: String, id: int, t: float, to: Transform3D, now_xf: Transf
 			# and holding it then made it stop and go (robot arms, measured)
 			var far := (last[1] as Transform3D).origin.distance_to(to.origin)
 			# no longer than it is shown behind, or part of the slide is over when it comes
-			var slide := clampf(far / HOLD_SPEED * 1000.0, TICK * 1000.0, float(_behind.get(key, SHOW_BEHIND_MS)))
+			var slide := clampf(far / HOLD_SPEED * 1000.0, TICK * 1000.0, minf(float(_behind.get(key, SHOW_BEHIND_MS)), t - float(last[0])))
 			list.append([t - slide, last[1]])
 	list.append([t, to])
 	# (2026-11-14) keep what covers the time being shown (SHOW_BEHIND_MS back) and a bit more,

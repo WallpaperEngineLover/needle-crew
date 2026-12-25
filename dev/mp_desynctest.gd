@@ -7,6 +7,10 @@ extends Node
 #  broken: the guest loses 60 poles and gets 60 others without the host hearing of it
 #  written: 100 poles whose rows the host's list writes differently, as another build might, and a pulper with
 #          a power tag between them. The tag is still there on both sides afterwards.
+#  anew:   a pulper with tag, paint, unplugged, clock at 50%, group and two needles in its clock socket is
+#          built anew by a change from the other PC, first on the host, then on the guest. All of it is
+#          still there on both sides and the needles in stock are the same as before. Nor do they change by
+#          the clock of a machine the guest lacks, and the needle in its drawer is not reported lost.
 #  hay:    300 buckets thrown down, how full they are and, where they lie on both sides
 # Out: MP_SYNC/desync_<role>.txt. Pass: the same water, the same valve, 0 buildings differ after
 # stress and after broken (with the time the repair took), 0 buckets missing or more than 0.3 m off,
@@ -215,6 +219,63 @@ func written() -> void:
 	await meet("written done")
 
 
+func about(at: Vector3) -> String:
+	var n := pulper_at(at)
+	var b := builds()
+	var c: Object = b.get("clocks")
+	return "tag %d, colour %d, unplugged %s, clock %.2f, group %d, needles %s, stock %d" % [b.get("tags").call("tag_of", n),
+		b.get("machine_paint").call("swatch_of", n), b.get("plugs").call("unplugged", n), c.call("clock_of", n),
+		b.get("groups").call("group_of", n), c.call("needles_of", n), Array(GameState.needle_stock).reduce(func(a, x): return a + x, 0)]
+
+
+func anew() -> void:
+	var at := Vector3(-90, 0, -190)
+	var ws: Node = mp.world_sync
+	if role == "host":
+		builds().call("add_pulper", at, 0.0)
+		await sleep(3.0)
+		var n := pulper_at(at)
+		builds().get("tags").call("set_tag", n, 2)
+		builds().get("machine_paint").call("set_swatch", n, 3)
+		builds().get("plugs").call("unplug", n)
+		builds().get("groups").call("rejoin", [n], 7, {"bp": "x", "name": "x", "mk": 1})
+		n.set_meta("clock_needles", [[1, 1], [2, 1]])
+		var c: Object = builds().get("clocks")
+		c.call("add_socket", n, Transform3D(Basis(), Vector3(0, 1, 0)))
+		c.call("set_clock", n, 0.5)
+	await sleep(6.0)
+	await meet("anew set")
+	w("anew: before: " + about(at))
+	var told := [0]
+	GameState.needle_lost.connect(func(_a = null, _b = null, _c = null, _d = null, _e = null): told[0] += 1)
+	for who in ["host", "guest"]:
+		var id := pulper_at(at).get_instance_id()
+		pulper_at(at).set("pending_needles", PackedInt32Array([5]))
+		await meet("anew go " + who)
+		if role != who:
+			var row: Dictionary = pulper_at(at).to_dict()
+			mp._rx_builds.rpc([row], [row])
+		await sleep(4.0)
+		await meet("anew did " + who)
+		w("anew: %s, built anew here=%s: %s" % [who, pulper_at(at).get_instance_id() != id, about(at)])
+	if role == "guest":
+		builds().get("machine_paint").call("set_swatch", pulper_at(at), 4)
+	else:
+		await sleep(0.1)
+		var row: Dictionary = pulper_at(at).to_dict()
+		mp._rx_builds.rpc([row], [row])
+	await sleep(4.0)
+	await meet("anew edited")
+	w("anew: painted while the other one built: " + about(at))
+	w("anew: needles said to be lost %d, lost_index %d" % [told[0], GameState.lost_index])
+	if role == "guest":
+		var d: Dictionary = builds().get("clocks").call("to_dict")
+		d["rows"].append([Vector3(-90, 0, -230), 0.5, [[3, 1], [4, 1]], Transform3D(), 0.0])
+		ws.tables_sync.on_table(1, "clocks", d)
+		w("anew: clock of a machine not here yet: " + about(at))
+	await meet("anew done")
+
+
 func _ready() -> void:
 	role = OS.get_environment("MP_SELFTEST")
 	dir = OS.get_environment("MP_SYNC")
@@ -319,6 +380,7 @@ func _ready() -> void:
 			await sleep(0.25)
 		w("broken: same again=%s after %.1f s" % [mp.world_sync._bkeys_total() == want, (Time.get_ticks_msec() - t0) / 1000.0])
 	await written()
+	await anew()
 	w("end")
 	await wait_for(other, "end", 60.0)
 	await sleep(0.5)

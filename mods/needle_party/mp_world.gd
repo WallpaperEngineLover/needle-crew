@@ -1243,18 +1243,16 @@ func on_builds_list(keys: PackedStringArray) -> void:
 		else:
 			wants.append(k)
 	if not removes.is_empty():
+		if tables_sync != null and is_instance_valid(tables_sync):
+			tables_sync.send_changes()
 		on_builds([], removes)
 	_build_more = extra.size() + missing.size() > _build_tried.size()
 	if not wants.is_empty():
 		mp._rx_builds_want.rpc_id(1, wants)
-	_take_tables()
-	if wants.is_empty():
-		_ask_for_more()
-
-
-func _take_tables() -> void:
 	if tables_sync != null and is_instance_valid(tables_sync):
 		tables_sync.take_from_host()
+	if wants.is_empty():
+		_ask_for_more()
 
 
 func _ask_for_more() -> void:
@@ -1300,17 +1298,28 @@ func on_builds(adds: Array, removes: Array) -> void:
 	# anything we built locally goes out first so the rescan below can't swallow it
 	if _builds_dirty:
 		_flush_builds()
+	var gone: Array = []
+	for d in removes:
+		var n: Node3D = _find_building(d) if d is Dictionary else null
+		if n != null and not gone.has(n):
+			gone.append(n)
+	var tables: Node = tables_sync if tables_sync != null and is_instance_valid(tables_sync) \
+		and not gone.is_empty() and not adds.is_empty() else null
+	var kept := {}
+	if tables != null:
+		tables.send_changes()
+		kept = tables.before_rebuild(gone)
 	_applying_builds = true
 	mp.trace.note("builds begin: %s added, %s removed" % [_types_of(adds), _types_of(removes)])
 	var tb := Time.get_ticks_usec()
-	for d in removes:
-		if d is Dictionary:
-			var n := _find_building(d)
-			if n != null:
-				_demolish(n)
+	for n in gone:
+		if is_instance_valid(n) and not n.is_queued_for_deletion():
+			_demolish(n)
 	mp.perf("builds.remove", Time.get_ticks_usec() - tb)
 	if not adds.is_empty():
 		await _add_buildings(adds)
+	if tables != null:
+		tables.after_rebuild(kept)
 	tb = Time.get_ticks_usec()
 	_bkeys = _scan_builds()
 	mp.perf("builds.scan", Time.get_ticks_usec() - tb)
@@ -1319,8 +1328,6 @@ func on_builds(adds: Array, removes: Array) -> void:
 	mp.trace.note("builds end")
 	if _is_client():
 		_freeze_client_machines()
-		if not removes.is_empty() and not adds.is_empty():
-			_take_tables()
 		_ask_for_more()
 
 
@@ -1403,7 +1410,21 @@ func _find_building(d: Dictionary) -> Node3D:
 # free building and a friend ended up with twenty poles. Whoever took it down
 # gets it back; here it just goes.
 func _demolish(n: Node3D) -> void:
-	var gifts: Dictionary = GameState.gifts.duplicate()
+	# what comes back out of it (gifts, parts from the depot, needles in its socket) or is lost with
+	# it (needles in its drawer) has done so on the side that took it down, and reaches us as a
+	# change of these
+	var back := {}
+	for f in ADD_F + ADD_A + ADD_D + ["needle_out", "lost_index", "board_events"]:
+		var v: Variant = GameState.get(f)
+		if v != null:
+			back[f] = v if v is int or v is float else v.duplicate()
+	var deaf: bool = GameState.is_blocking_signals()
+	GameState.set_block_signals(true)
+	var clocks: Variant = builds.get("clocks")
+	if clocks is Object:
+		var held: Variant = (clocks.get_script() as Script).get_script_constant_map().get("NEEDLES_META")
+		if held != null and n.has_meta(held):
+			n.remove_meta(held)
 	# What the building holds comes out where it is taken down. They have let it
 	# out already and it reaches us as items, so ours would make it all twice.
 	var ps: Node = props_sync if props_sync != null and is_instance_valid(props_sync) else null
@@ -1428,9 +1449,10 @@ func _demolish(n: Node3D) -> void:
 			if not had.has(it):
 				ps.props.remove(it)
 		ps._busy = false
-	if GameState.gifts != gifts:
-		GameState.gifts = gifts
-		GameState.gifts_changed.emit()
+	for f in back:
+		if GameState.get(f) != back[f]:
+			GameState.set(f, back[f])
+	GameState.set_block_signals(deaf)
 
 
 # Add buildings through the game's own loader without wiping the yard:
