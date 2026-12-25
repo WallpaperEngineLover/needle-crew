@@ -1650,6 +1650,12 @@ var st_send_ms := ST_SEND_MS     # test tools only (F59: 2000 = the words of a y
 const ST_STAT_WORDS := 2         # host: a row's fixed fields go with it in its first words on a belt
 const ST_BD_MS := 400            # host: item -> row pairs go in every word this long (words can be lost)
 const ST_SLACK := 0.04           # guest: a near belt's rows go on this long past the host's step length
+# (1.0.9) guest: near rows go on this long past the host's step. The words of a belt come in bursts
+# (several in one frame, then none for ~100 ms on a guest at 40 fps): with ST_SLACK (40 ms) rows near
+# the guest stood past their window in 57-67 % of frames and jumped on at the next burst (dev/mp_lagtest.gd,
+# runs lag5/lag6). 150 ms: 18 %, and nothing stood between words; 300 ms gained nothing and ran ahead more.
+# A row still stops at its room (a jam, a machine, the row ahead).
+var st_slack := 0.15
                                  # (a word that came late, or one that waited for a later step in it)
 const ST_KEEP_FAR := 2.6         # guest: rows of a far belt are carried on this long past its word (s)
 const ST_PICK_M := 8.0           # guest: belts this close to the player keep our core's rows where they are drawn
@@ -1700,9 +1706,6 @@ const HM_LOST := 20              # rows our core lost not by our hand (a pick-up
 const HM_INSERT_FAIL := 5        # rows _insert_row did not add
 const HM_MISSING_PCT := 2.0      # rows the host sent and our core does not hold after a word (%, at least 30)
 const HM_NOSTAT := 60            # rows we could not put in (fixed fields never came)
-const ST_CORE_RUN := ["np_stream_all", "np_stream_set", "np_stream_keep", "np_stream_clear", "np_raw",
-	"np_core_version", "_insert_row", "_ev_board", "remove_at", "seqs", "positions", "first", "count",
-	"set_end_held", "draw_into", "lead_seconds", "speed_of", "row_room", "seq_of", "s_of", "length"]
 const ST_CORE_PROPS := ["end_held", "awake", "draw_queue", "draw_queued", "last_seq", "stepped_tick", "last_dt"]
 # (2026-11-15, script replay) a guest without our core: the game's own belt core keeps stepping (a
 # script cannot stop it), the host's rows go into the row table (mp_belt_replay.gd) that
@@ -1807,6 +1810,23 @@ var sw_words := 0
 var sw_inserted := 0
 var sw_removed := 0
 var sw_reput := 0
+# (1.0.9 diagnostics) rows put again: how far our core had them from the host's spot (ours minus
+# the host's, m). Near our player only; behind = our core runs late (a slow guest's factory clock).
+var sw_drift_n := 0
+var sw_drift_behind := 0
+var sw_drift_sum := 0.0
+var sw_drift_far := 0       # ... of those more than 0.20 m off
+
+func _sw_drift(d: float, near: bool) -> void:
+	if not near:
+		return
+	sw_drift_n += 1
+	sw_drift_sum += d
+	if d < 0.0:
+		sw_drift_behind += 1
+	if absf(d) > 0.2:
+		sw_drift_far += 1
+
 var sw_rebuilt := 0
 var sw_nostat := 0
 var sw_lost := 0
@@ -2217,6 +2237,19 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 			# does); far: where it is drawn now and how far it really gets (an end that passes rows
 			# on, a row ahead that moves on), carried on until the next word 2 s later
 			var extra := _st_pass_room(run) if far else 0.0
+			# (1.0.9) near: the free group's room grows by what the thing in front of it clears in one
+			# step (the jam it runs into, or the next belt), as the host's own smooth drawing does
+			# (mp_belt_draw._step). With the room of the last step only, a guest drew a queue running
+			# into a jam or a machine up to that room, stood until the next word and jumped on: on the
+			# host and in single player the smooth drawing hid it, on a guest (replay) it never runs.
+			var near_extra := _st_near_extra(run, nj, nf) if not far and st_near_extra else 0.0
+			# (1.0.9) near: a row behind another moving row (not in the jam or the free group: those have
+			# their group's room) has room up to the row ahead, which moves on too: its room grows by how
+			# far the row ahead gets in the guest's window (as far belts chain their rooms below). Without
+			# it close rows on a guest stood at their room in 11-36 % of frames (dev/mp_lagtest.gd, lag6).
+			var chain := not far and st_near_chain
+			var t_h := cap + ST_NEAR_HORIZON
+			var ahead_go := 0.0
 			var pg := -1
 			var pv := 0.0
 			var pre := 0.0
@@ -2239,7 +2272,13 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 					v = float(run.speed_of(f + k))
 					room = float(run.row_room(f + k))
 				var s := pos[k]
+				if g == 1:
+					room += near_extra
 				room = maxf(room, 0.0)
+				if chain:
+					if g == 2 and k > 0 and v > 0.0 and ahead_go > 0.0:
+						room += ahead_go
+					ahead_go = minf(v * t_h, room) if v > 0.0 else 0.0
 				if far:
 					var re := room
 					if k == 0:
@@ -2301,7 +2340,13 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 			ints.append(stat_k.size())
 			ints.append_array(seqs)
 			ls.append(lead)
-			ls.append(far_keep if far else (keepalive / 1000.0 + 0.6 if co else cap))
+			# (1.0.9) a near belt held back by the budget (gap) gets its next word up to `gap` ms
+			# later: its rows must go on that long, not only the step's length. With the step's
+			# length (+ ST_SLACK) they stood for most of the gap and jumped at the next word, all the
+			# time on a guest near a busy part of the factory (rows snapping, ~1 in 4 corrections).
+			# Host only: the guest already carries rows on for whatever `cap` says.
+			var near_keep := maxf(cap, gap / 1000.0 + 0.1) if gap > 0 else cap
+			ls.append(far_keep if far else (keepalive / 1000.0 + 0.6 if co else near_keep))
 			for k in stat_k:
 				var i := f + k
 				ints.append(k)
@@ -2366,6 +2411,35 @@ func _st_budget(ps: Dictionary, now: int, nbytes: int) -> void:
 	elif st_rate_kbs < st_budget_kbs * 0.6 and lvl > 0:
 		ps["lvl"] = lvl - 1
 	st_level = int(ps["lvl"])
+
+# (1.0.9) Host, near belts: the room the free group gains in one step from what is in front of
+# it (mp_belt_draw._step, same rules): a jam clears at its own speed; with no jam, the next belt
+# takes rows on unless its end is held and it is full to the joint. 0 when the group cannot
+# reach its room in this step anyway, or nothing in front moves.
+var st_near_extra := true   # test tools only: false = the room of the last step only (1.0.8)
+var st_near_chain := false  # (1.0.9) test tools only: true = chained rooms (lag7: no measurable gain, off)
+const ST_NEAR_HORIZON := 0.15   # s past the step a guest carries near rows on (its st_slack)
+
+func _st_near_extra(run: Variant, nj: int, nf: int) -> float:
+	if nf <= 0:
+		return 0.0
+	var step := float(run.last_dt)
+	var v := maxf(_st_buf[1], 0.0)
+	var room := float(_st_buf[2])
+	if step <= 0.0 or v <= 0.0 or is_inf(room) or is_nan(room) or v * step * 1.5 <= room:
+		return 0.0
+	if nj > 0:
+		return minf(v, maxf(_st_buf[4], 0.0)) * step
+	if bool(run.end_held):
+		return 0.0
+	var dn: Variant = run.get("downstream")
+	if dn == null or not is_instance_valid(dn) or bool(dn.get("blocked")):
+		return 0.0
+	var m := int(dn.count())
+	if m == 0 or not bool(dn.end_held) or float(dn.speed_of(int(dn.first()) + m - 1)) > 0.0:
+		return v * step
+	return 0.0
+
 
 # How far past its end a belt's front row really gets: none when the end is held (a machine, a
 # door) or nothing comes after; else the room at the next belt's start (all of ST_PASS_M when its
@@ -3188,7 +3262,7 @@ func _sw_apply(d: Dictionary, disp: float, due := -1.0) -> void:
 				# at most the step's length (as the host's drawer), or with change-only words until
 				# the host's next word must have come (it sends when the motion no longer fits)
 				ago = maxf((disp - (host_ms - lead * 1000.0)) / 1000.0, 0.0)
-				keep = (cap - ago) if (flags & 8) != 0 else (cap + ST_SLACK - ago)
+				keep = (cap - ago) if (flags & 8) != 0 else (cap + st_slack - ago)
 			else:
 				ago = maxf((disp - host_ms) / 1000.0, 0.0)
 				keep = cap if cap > 0.5 else ST_KEEP_FAR
@@ -3530,10 +3604,14 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 	# (tgt) still at our core's last step, as s_of is
 	var tin := tgt
 	var ins_now := st_ins_now and dt0 > 0.0
+	# (1.0.9, st_ins_step) a row put in skips our core's next step: in one full step ahead of the
+	# host's spot at our core's last step, it is at the host's spot after that step
+	var ins_step := st_ins_step and not ins_now and dt0 >= 0.0 and core_now
+	var step_s := float(run.last_dt) if ins_step else 0.0
 	if core_now:
 		tgt.resize(want.size())
 		tv.resize(want.size())
-		if ins_now:
+		if ins_now or ins_step:
 			tin = PackedFloat32Array()
 			tin.resize(want.size())
 	for wj in (want.size() if core_now else 0):
@@ -3552,7 +3630,9 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 		tv[wj] = v
 		if ins_now:
 			tin[wj] = ss[b + k] + (minf(v * maxf(minf(ago, ago + keep), 0.0), maxf(rs[b + k], 0.0)) if v > 0.0 else 0.0)
-	if not ins_now:
+		elif ins_step:
+			tin[wj] = s_host + (minf(v * step_s, maxf(rs[b + k] - (s_host - ss[b + k]), 0.0)) if v > 0.0 else 0.0)
+	if not ins_now and not ins_step:
 		tin = tgt
 	var tq := Time.get_ticks_usec()
 	_us_want += tq - tp
@@ -3656,6 +3736,7 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 		if absf(float(run.s_of(i)) - s_host) > lim:
 			var st: Variant = _sw_stat.get(q)
 			if st is Array:
+				_sw_drift(float(run.s_of(i)) - s_host, near_me)
 				if sw_tap.is_valid():
 					sw_tap.call("reput" if near_me else "reput_far", path, q, float(run.s_of(i)) - s_host)
 				run.remove_at(i)
@@ -3777,6 +3858,7 @@ var _sw_core_due := {}       # path instance id -> msec its core rows were last 
 var st_pick_off := ST_PICK_OFF   # (lean) test tools only: near our player, re-placed when further off than this
 var st_joint := false        # (lean) test tools only: a near row the host has at the joint, ours well behind: re-placed
 var st_exact := true         # test tools only: false = rows go in at the host's spot now (as in 51ccea6)
+var st_ins_step := false     # (1.0.9, exact) test tools only: rows go in one core step ahead (a row put in skips the next step)
 var st_ins_now := false      # (exact) test tools only: rows go IN at the host's spot now, compared at our core's last step (A/B: no gain)
 const ST_STEP_MAX := 0.1     # s: a run whose last step is longer ago than this does not step now
 
@@ -3856,6 +3938,7 @@ func _sw_reput_lean(path: Node, run: Variant, cur: PackedInt32Array, want: Packe
 		var st: Variant = _sw_stat.get(q)
 		if not (st is Array):
 			continue
+		_sw_drift(pos[r] - s_host, near_me)
 		if sw_tap.is_valid():
 			sw_tap.call("reput" if near_me else "reput_far", path, q, pos[r] - s_host)
 		if near_me and st_rebuild and _sw_rebuild(path, run, cur, pos, same, wmap, want_k, tgt, tv, ss, rs, b, ago, keep, dt,

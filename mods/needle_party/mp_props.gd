@@ -634,6 +634,12 @@ func _on_removed(item: Node) -> void:
 	elif mine and belted and mp.is_host:
 		mp._rx_prop_boarded.rpc(PackedInt64Array([id]))
 		_gone(id, item, "belt_eaten")
+	elif mine and not mp.is_host and _sold_at_stand(item):
+		_gone(id, item, "stand")
+		mp._rx_prop_state.rpc(PackedInt64Array([id]), [_state_of(item)])
+		mp._rx_prop_drop.rpc_id(1, id, _xform(item), Vector3.ZERO, Vector3.ZERO)
+		_handed[id] = Time.get_ticks_msec()
+		_iev(id, "handover", item, " to=host via=stand")
 	elif mine:
 		var why := _why_gone(item)
 		_gone(id, item, why)
@@ -660,6 +666,40 @@ func _on_removed(item: Node) -> void:
 	else:
 		# a local machine ate a copy far from us: ask for it back
 		_want[id] = 0
+
+
+# Our stand's hay sales are taken back (mp_machines), so a hay item it ate must go to the host's
+# stand or nobody is paid. Items without hay and tools stay sold here. The stand counts an item
+# before it takes it out; one picked up beside the stand does not raise the count.
+var _stand_seen := 0.0
+
+func _sold_at_stand(item: Node) -> bool:
+	if not (item is RigidBody3D) or not item.has_method("sale_strands") or not item.has_method("hay_strands"):
+		return false
+	var held := float(item.call("hay_strands"))
+	var ws: Node = mp.world_sync
+	if held <= 0.0 or ws == null or not is_instance_valid(ws) \
+			or not ws.at_sell_stand(_where(item as Node3D), _stand_reach(item)):
+		return false
+	# straws that left at the stand in this step are mp_strands' to claim
+	var ss: Node = ws.strands_sync
+	var straws: int = int(ss.stand_straws_waiting()) if ss != null and is_instance_valid(ss) else 0
+	if float(ws.stand_hay_taken()) - _stand_seen - straws < held - 0.5:
+		return false
+	_stand_seen += held
+	ws.stand_items_claimed += held
+	return true
+
+
+# The stand takes an item that only pokes into its mouth (a bale), so reach as far as the
+# item's own shapes do. It is out of the tree by now: read the shapes, not its global box.
+func _stand_reach(item: Node) -> float:
+	var reach := 0.3
+	for c in item.get_children():
+		var cs := c as CollisionShape3D
+		if cs != null and cs.shape != null and not cs.disabled:
+			reach = maxf(reach, cs.position.length() + cs.shape.get_debug_mesh().get_aabb().size.length() * 0.5)
+	return reach
 
 
 # A belt laid or taken down here goes out on the next build tick, but what it does to
@@ -825,7 +865,6 @@ const DEL_TALLY := {"belt_eaten": "del_belt"}
 func _gone(id: int, it: Variant, why: String) -> void:
 	_iev(id, "delete", it, " why=%s" % why, true)
 	mp.trace.bump(str(DEL_TALLY.get(why, "del_" + why)))
-	_rows_of.erase(id)
 
 
 # Why the game took one of our items out: sold at our stand, taken into our own player's
@@ -847,12 +886,16 @@ func _why_gone(item: Node) -> String:
 # when its removal is reported. Its global_position then raised an engine error with a full
 # backtrace (36 in two minutes on a big yard, a hitch each). Items hang straight off the
 # prop manager, so its transform and the item's own position still say where it stood.
-func _where(item: Node3D) -> Vector3:
+func _xform(item: Node3D) -> Transform3D:
 	if item.is_inside_tree():
-		return item.global_position
+		return item.global_transform
 	if props != null and is_instance_valid(props) and props is Node3D and (props as Node3D).is_inside_tree():
-		return (props as Node3D).global_transform * item.position
-	return item.position
+		return (props as Node3D).global_transform * item.transform
+	return item.transform
+
+
+func _where(item: Node3D) -> Vector3:
+	return _xform(item).origin
 
 
 func _folded(item: Node) -> bool:
@@ -883,7 +926,6 @@ func _near_machine(at: Vector3) -> bool:
 
 # A belt took an item: which belt, which row (both sides; on the host the row is ours to
 # name, on a guest it is our own copy's until the host's word renames it).
-var _rows_of := {}   # mp id -> seq of its row
 var _items_of := {}  # seq -> [mp id, kind, msec]: rows that were items, for the seam lines
 const ROW_WATCH_MS := 120000
 
@@ -899,7 +941,6 @@ func _board_event(id: int, rb: Node3D) -> void:
 		extra = " seq=%d belt=%s s=%.2f" % [seq, _belt_id(path), float(path.run.s_of(int(hit["row"])))]
 	_iev(id, "board", rb, extra)
 	if seq >= 0:
-		_rows_of[id] = seq
 		if _items_of.size() > 512:
 			var now := Time.get_ticks_msec()
 			for q in _items_of.keys():
@@ -1124,10 +1165,10 @@ func _process_inner(delta: float) -> void:
 		_held_t = 0.0
 		_hide_held_tools()
 		_hand_barrows()
-	if mp == null or not mp.active() or multiplayer.multiplayer_peer == null:
+	if mp == null or not mp.active() or not mp.linked():
 		return
-	if multiplayer.multiplayer_peer.get_connection_status() != MultiplayerPeer.CONNECTION_CONNECTED:
-		return
+	if not mp.is_host and mp.world_sync != null and is_instance_valid(mp.world_sync):
+		_stand_seen = float(mp.world_sync.stand_hay_taken())
 	if not _ready_map:
 		return
 	if mp.is_host:

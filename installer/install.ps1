@@ -215,8 +215,7 @@ function Write-Cfg($sections, $path) {
         $first = 0
         while ($first -lt $n -and $all[$first].Trim() -eq "") { $first++ }
         $body = @(); if ($n -gt $first) { $body = @($all[$first..($n - 1)]) }
-        if ($s.name -eq "" -and $body.Count -eq 0) { continue }
-        if ($s.name -ne "" -and $body.Count -eq 0) { continue }
+        if ($body.Count -eq 0) { continue }
         if ($out.Count -gt 0) { $out += "" }
         if ($s.name -ne "") { $out += ("[" + $s.name + "]"); $out += "" }
         foreach ($l in $body) { $out += $l }

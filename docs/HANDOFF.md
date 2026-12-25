@@ -1,4 +1,4 @@
-# Handoff: NEEDLE CREW (2026-12-07, after 1.0.5; 1.0.6 in progress)
+# Handoff: NEEDLE CREW (2026-12-09 evening, after 1.0.8; 1.0.9 in test)
 
 Read this first, then `docs/QA.md`, `CHANGELOG.md` and `dev/README.md`.
 
@@ -8,21 +8,21 @@ NEEDLE CREW is a co-op mod for **Find The Needle** (Steam app 5160800, full game
 custom build). It is a fork of **NEEDLE PARTY 1.3.1** by Luna and Lolfa (MIT). The upstream repo
 `Luna7070/needle-party` was **archived on 2026-12-04**: no PRs or issues possible there.
 
-- Repo: `github.com/Xerionty/needle-crew` (owner: Xerionty, Steam name HyperVize). Branch `main` =
+- Repo: `github.com/Xerionty/needle-crew` (owner: Xerionty). Branch `main` =
   released code. Branch `guest-backups` = the backup feature on top of NEEDLE PARTY 1.3.1, kept for
   anyone continuing NEEDLE PARTY. No other branches should be left (see "Branches" below).
 - **Current version: 1.0.8**, released 2026-12-09 (GitHub release `v1.0.8`, PR #13, assets
   `NeedleCrew-1.0.8.zip` and `NeedleParty-1.0.8-manual.zip`). 1.0.7 was PR #12, 1.0.6 PR #5.
   Versions cannot join each other: every player needs the same one.
 - **Open PRs from the owner's built-in browser** (signed in as Xerionty), never through a session's
-  GitHub API: that is the only way they carry no Claude signature. The session may fill in the
+  GitHub API: that is the only way they carry no AI signature. The session may fill in the
   form; merging, deleting branches and publishing releases are the owner's clicks.
 - Directory write-up: draft PR #470 on `cranebeaker/coop-anything` (branch `game/find-the-needle`
   of `Xerionty/coop-anything`). That repo's `AGENTS.md` rules apply.
 
 ## Owner's rules
 
-- **No Claude/AI signature anywhere public**: no `Co-Authored-By`, no session links, no
+- **No AI signature anywhere public**: no `Co-Authored-By`, no session links, no
   "generated with" lines in commits, PRs or release notes. Commit as
   `Xerionty <Xerionty@users.noreply.github.com>`, **author and committer** (a cherry-pick or rebase
   in a session sets the committer to the session's identity: set `GIT_COMMITTER_NAME/EMAIL`).
@@ -157,7 +157,7 @@ board on both sides per round. Two clean runs in a row (results in `docs/QA.md`)
   new since the last look is killed and its alpha set to 0; the game sets the colour when it starts
   a popup again. `guest_popups_hidden` counts them. The register sound still plays (no handle on it).
 - `dev/mp_belttest.gd` logs both counters per round.
-- **Piles on a guest's belt drawn tiny** (owner and OneTrickTony on 1.0.4, 2026-12-07). The
+- **Piles on a guest's belt drawn tiny** (owner and a friend on 1.0.4, 2026-12-07). The
   row data was right on both sides (kind 1, strands 40: `dev/mp_piletest.gd` belt rounds), the
   drawing was not: `mp_belt_show._locals_for` scaled a pile's parts like a wad (`_scale_for`,
   0.39 for 40 strands) and drew the kind's three pile sizes on top of each other. A pile kind
@@ -178,7 +178,7 @@ board on both sides per round. Two clean runs in a row (results in `docs/QA.md`)
 - New `@rpc` `_rx_pile_feed` in `mp.gd`: 1.0.4 and 1.0.5 must not meet (the version check refuses).
 - Test runs of 2026-12-07 are in `D:\FTN-coop-test\runs\pile1..4_105`, `draw1..2`. Two of the
   owner's saves were copied (read only) to `save_in\owner_2026-12-07\` (`slot_0` = the old
-  `save_in\slot_0.dat`; `slot_1` = the save from the session with OneTrickTony).
+  `save_in\slot_0.dat`; `slot_1` = the save from the session with a friend).
 - Parse check: same error set as 1.0.4 (game-only names).
   To check in the belt test: the guest's `market rises held` > 0 in a round where its stand sold
   and no `rx market_sale` right after a round in `mp_trace_host.log`; the guest's stand pictures
@@ -187,7 +187,7 @@ board on both sides per round. Two clean runs in a row (results in `docs/QA.md`)
 
 ## In progress: 1.0.6 (branch `fix/guest-fork-hay`, 2026-12-07, not released)
 
-**A guest's pitchfork load on a belt was lost** (owner + OneTrickTony over Steam on 1.0.5: each
+**A guest's pitchfork load on a belt was lost** (owner + a friend over Steam on 1.0.5: each
 load onto a conveyor to the stand sold for about one strand).
 - What it was: a load a fork has just let go of is still `protected` (meta of LiveStrandManager,
   set while a tool holds straw; also `tool_let_go`, `hold_until`). Such straws are not tracked by
@@ -238,6 +238,82 @@ load onto a conveyor to the stand sold for about one strand).
   `kit\tc_backup_2026-12-09\`, every tried version in `kit\v107_mag\`.
 - Not covered: a player's real put-back of a needle into the drawer (the test calls `rebank()`).
 
+## In test: 1.0.9 (branch `fix/guest-bank-watch-cost`, 2026-12-09, not released, issue #14)
+
+Report: belt items near a guest "stutter": a little, stand, jump, several times a second. A friend
+(guest, i5-8600K + GTX 1060, ~45 fps in the owner's factory) sees it in every session; the owner as
+guest on his own PC (115-145 fps) does not notice it. Solo with the mod: no stutter.
+
+What it is NOT (ruled out, keep for the next session):
+- Not a 1.0.7/1.0.8 regression: the owner tested 1.0.6 with the friend, same stutter. Nothing in
+  1.0.7/1.0.8 touches a guest's belts while belt replay is on (`_restore` is the non-replay path).
+- Not the network: late95 33-49 ms in minutes with the stutter; not the game build (27187539 since 12-06).
+- Not the game's frame step setting (`settings.cfg [game] frame_step`): off on the friend's PC, no change.
+- Log trap: Godot renames `godot.log` at the NEXT start, so `logs\godot<time>.log` holds the session
+  BEFORE <time>. The "841 over budget" of the first 1.0.9 notes was a 1.0.6 session.
+- `belt_replay_off=true` (guest's `mp_settings.cfg [mp]`): smoother, but items jitter at splitters
+  (the guest's own splitters decide, the host's words pull them back). That is why replay exists.
+
+Cause (measured, `dev/mp_lagtest.gd`, runs below): on a guest with replay the rows are DRAWN by the
+replay table (`mp_belt_replay._drawn`: s0 + min(v x lead, room), lead stops at `until`). A belt's
+words reach the guest in bursts (several in one frame, then none for ~100 ms), but each word let the
+rows move only ~63 ms (`keep = cap + ST_SLACK - ago`, ST_SLACK 0.04). Of the rows the host has
+moving near the guest, per frame: moving 21-28 %, past the word's window 57-71 %, at their room 8-15 %;
+they stood 39-47 ms (p90 72-79) past the window before the next burst, then jumped.
+
+Commits on the branch (on `main` 8ea36fc), all in 1.0.9 (no wire change since 1.0.9's first commit):
+1. `mp_machines._watch_banks`: raw `banked` compare, 5.6 -> 0.04 ms a frame (bench). Not the stutter.
+2. Host: a throttled near belt keeps its rows moving until its next word (`near_keep`).
+3. This session:
+   - Guest: `st_slack` 0.15 (was ST_SLACK 0.04): near rows go on 0.15 s past a word. Test (owner's
+     factory, guest at 40 fps): moving 21 % -> 57 %, past window 71 % -> 18 %, nothing stood between
+     words, rows drawn back 0.13 % -> 0.25 % of frames. 0.30 s gained nothing and ran ahead more.
+   - Host: `_st_near_extra`: a near belt's free group gets the room the thing in front clears in one
+     step (as `mp_belt_draw._step`). Host only.
+   - Host: `st_near_chain` (rooms of close rows chained over the guest's window): no measurable gain
+     in the test, OFF by default, kept for later.
+   - Test switches: `st_ins_step` (rows go in one core step ahead): no gain, off.
+   - Guest diagnostics in the `belt min` line: `reput_near behind over20cm mean_cm` (core rows put
+     back near the player, how many behind the host's spot, mean offset). Every guest's core rows
+     sit ~10 cm BEHIND the host's spot (fast guest too, 85-93 % behind). Not what is drawn (the table
+     draws), so not the stutter; cause unknown (`st_ins_now`, `st_ins_step`, `st_defer` did not fix it).
+   - `dev/mp_lagtest.gd`: guest lag test (below).
+   Parse check: Godot 4.7.2 headless, `mp_belts.gd` / `mp_belt_draw.gd` clean with stubs for
+   `BeltPath`, `BeltRecordPool`, `BeltRunBatch` (game classes), same as before the change.
+
+Install state (owner's explicit request): the **real install**
+`D:\SteamLibrary\steamapps\common\Find The Needle\mods\needle_party\` holds exactly this branch.
+Earlier copies: `mods_backup\needle_party_1.0.6_before_1.0.9fix_2026-12-09\`, `mods_backup\mp_belts_before_lagfix.gd`.
+The friend got `NEEDLE CREW 1.0.9 test3.zip` (the 1.0.9 installer zip with this branch's mod folder; its
+install.bat also removes `belt_replay_off` from the guest's `mp_settings.cfg`). Versions match.
+The friend's `settings.cfg` may still have `frame_step=false` from the test (harmless; `frame step ON
+(back to normal).bat` sets it back).
+
+Pass (not done yet, issue #14; the PR closes it with `Fixes #14`): a session with the friend as guest, video of his screen at the busy belts: items
+glide; his `mp_trace.log` `belt min` lines: `snapped` well under 20 %. Then PR, release 1.0.9.
+If it still stutters: the drawn-frame measure in `mp_lagtest.gd` (stood %) stayed ~80 % in every
+variant, also with the fix: either it counts queues that also stand on the host (likely), or the
+near belts are drawn from somewhere else than the table. Check `mp_belt_show._judge` / F_SEEN for near
+belts and measure the host's own drawn rows the same way for a baseline.
+
+### The guest lag test (`dev/mp_lagtest.gd`)
+
+Two copies on the owner's PC over 127.0.0.1 (`run_duo.bat`; `mp_selftest.gd` = this script). The
+host loads save slot 1 (`duo_appdata_host\...\saves\slot_1.dat` = the owner's `slot_0.dat` of
+2026-12-09, also in `save_in\owner_2026-12-09\`; the older copy is `slot_1.dat.before_lagtest`). The
+guest stands at (12, 2, -41), the busiest spot (~600 rows within 12 m), and runs ROUNDS of 40 s, each
+with `mp_belts` test switches and an optional fps cap. Out: `duo_sync\lag_guest.txt` (`WHY` = why the
+table's rows stand, `ROUND` = drawn-row steps + core counters). ~5 min. Both copies quit by themselves.
+- Both test copies' `settings.cfg` now match the owner's belt settings (`belt_cap=5000`,
+  `belt_decay=false`, `scrap_decay=false`); the game default was 1000 / on.
+- The guest freezes for seconds while compiling shaders right after joining; ENet's default timeout
+  dropped the link twice (runs lag3, lag4). The script now sets long ENet timeouts on both sides,
+  stops cleanly when the host is gone, and the host gives up 60 s after the guest left.
+- A crash report window at the next start is the previous run's crash: close it, the run goes on.
+- Runs: `runs\lag1` (core drift per switch; drawn measure broken), `lag2` (drawn measure, switches),
+  `lag3_crash`, `lag4_disconnect`, `lag5_why` (the cause), `lag6_slack` (slack 40/150/300 ms),
+  and the last run (fix check) still in `duo_sync` / `duo_appdata_*`.
+
 ## Open
 
 ### Smaller items
@@ -251,7 +327,7 @@ load onto a conveyor to the stand sold for about one strand).
   `BELT_WAIT_MS`); in the tests every straw came through `caught`. Kept on purpose in 1.0.5: it is
   the only path for a straw that leaves without a catch, and removing it untested could lose hay.
   `DIAG` is already false.
-- Not tested yet: two PCs over Steam relay beyond the 2026-12-06 session with OneTrickTony (the
+- Not tested yet: two PCs over Steam relay beyond the 2026-12-06 session with a friend (the
   owner tests that next), more than two players, long sessions.
 
 ## Release recipe (what 1.0.3 and 1.0.4 did)

@@ -1,5 +1,59 @@
 # Changelog (NEEDLE CREW)
 
+## 1.0.10 (15 December 2026)
+- Fixed: a needle a guest took from a scanner's drawer came back in the drawer (a fault of the
+  1.0.9 test version, never released).
+- Fixed: a guest reporting the debug menu (F6) turned achievements off for the host's run for
+  good. Guests can now only open it when the host turns on GUESTS MAY USE F6 in the mod's
+  settings (gear, off by default), and the host ignores a guest's report of it otherwise.
+- Fixed: hay a guest threw straight into the sell stand (loose straw, a pitchfork load, bales,
+  wads) paid nobody. The guest's own stand sold it, the mod took that sale back (hay is sold on
+  the host only, so belt hay is not paid twice), and the host only heard that the hay was gone.
+  The guest now hands that hay to the host at the stand's mouth, and the host's stand sells it
+  for the crew. Items without hay and tools were already paid and are unchanged.
+- Fixed: achievements never unlocked with the mod installed. The game turns them off for any game
+  with a mod loaded: it finds the mod, takes the game off the leaderboards and marks the save.
+  The mod now lets achievements through that mark; the leaderboards stay off for modded games as
+  before. Career achievements (1M and 100M hay, $1M earned, 10 hours) count the game's career
+  totals, which the game stops adding to in a modded game (they go to the leaderboards). The mod
+  now keeps those totals for modded games in a file of its own (`needle_crew_career.cfg` in the
+  game's user folder, never uploaded), and these achievements count the game's career plus the
+  mod's. In a session that is the crew's digging and selling, as shown on screen. Opening the
+  debug menu (or the game's debug mode) turns achievements off for that game, as before. The
+  game's achievements page still says the game "used the debug menu or mods"; that is only text.
+- Changed: a guest in a session earns achievements and career totals only with CREW
+  ACHIEVEMENTS turned on. The host's world would otherwise hand a stranger's progress (stages,
+  needle rows, the ending) to everybody who joins. The host is not affected. Crew achievements
+  work again with this, and an achievement is only shared when the player's own game counts it.
+
+## 1.0.9 (14 December 2026)
+- New: crew achievements, off by default. With CREW ACHIEVEMENTS turned on in the mod's settings
+  (gear), an achievement the game unlocks for another player during a session unlocks on your
+  account too, with a card naming who earned it. That includes achievements the other player had
+  already, so a crew member with everything unlocked still brings them to the rest. Anybody in the
+  session can send one, so keep it off with strangers. Every player needs this version
+  (protocol 14).
+- Fixed: since 1.0.8 the game stuttered badly for a guest (about 7 frames a second with many
+  scanners). The guest copied every scanner's needle drawer and compared it every frame, to see
+  a needle taken out. It now compares the drawer as the game keeps it and only copies it when it
+  changed. The check also shows up in the mod's slow-frame notes now (`machines.banks`).
+- Fixed: hay on belts jumped forward in steps for a guest near a busy part of the factory. When the
+  host's belt stream goes over its budget, belts 10 to 40 m from the guest get a word only every
+  0.25 to 1 s, but the guest was told to move their rows for one belt step only (~0.1 s): the rows
+  stood still for the rest of the time and jumped at the next word. The host now tells the guest to
+  keep them moving until the next word is due. Host only: it helps guests on older versions too.
+- Fixed: items and hay queued on a belt (into a machine, a jam or the next belt) moved in steps
+  for a guest: a little, stop, jump, about eight times a second. The host told the guest only how
+  much room a queue had at the belt's last step, not that the thing in front moves on during the
+  step, so the guest's queue stood until the next word. The host's own smooth belt drawing already
+  adds that room (that is why it looked fine for the host and in single player); the guest now
+  gets it too. Faster belts showed it more. Host only.
+- Fixed: belt items near a guest went a little, stood, jumped on, several times a second (worst on
+  slower PCs). The host's belt updates reach a guest in bursts about every 0.1 s, but each update let
+  the guest move the items for only ~0.06 s: in a test with the owner's factory the items stood in
+  57-71 % of frames. The guest now carries them on for 0.15 s past an update (they still stop at a
+  jam, a machine or the item ahead): 18 %, and nothing stands between updates. Guest only.
+
 ## 1.0.8 (9 December 2026)
 - Fixed: needles a guest took out of a scanner's drawer were duplicated. The drawer's list only
   went from the host to the guest, so the needle came back into the guest's drawer a few seconds

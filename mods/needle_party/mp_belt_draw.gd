@@ -923,4 +923,12 @@ func minute_line() -> String:
 			_delta("eased", int(st.get("eased", 0))), _delta("snapped", int(st.get("snapped", 0))),
 			_delta("blinks", int(bs.get("sw_blinks") if bs.get("sw_blinks") != null else 0)), lost, miss, want, ins_fail, nostat,
 			_delta("words", int(st.get("words", 0)))]
+		# (1.0.9 diagnostics) rows near us put again, how many behind the host's spot, mean offset
+		var dn := _delta("drift_n", int(bs.get("sw_drift_n") if bs.get("sw_drift_n") != null else 0))
+		var db := _delta("drift_b", int(bs.get("sw_drift_behind") if bs.get("sw_drift_behind") != null else 0))
+		var df := _delta("drift_f", int(bs.get("sw_drift_far") if bs.get("sw_drift_far") != null else 0))
+		var ds := float(bs.get("sw_drift_sum")) if bs.get("sw_drift_sum") != null else 0.0
+		var dmean := (ds - float(_minute_base.get("drift_s", 0.0))) / maxf(dn, 1)
+		_minute_base["drift_s"] = ds
+		s += " reput_near=%d behind=%d over20cm=%d mean_cm=%.1f" % [dn, db, df, dmean * 100.0]
 	return s

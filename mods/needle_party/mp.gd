@@ -4,12 +4,14 @@
 # hand-off and every RPC. Per-world syncing lives in mp_world.gd.
 extends Node
 
-const VERSION := "1.0.8"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.1  # full game (app 5160800); older versions are refused at the hello
+const VERSION := "1.0.10"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.1  # full game (app 5160800); older versions are refused at the hello
 # Raised whenever what travels between PCs changes, also between test builds of one
 # version: two TEST zips of 1.2.19 both said "1.2.19", a guest on the newer one waited for
 # belt messages the older host never sent, and every belt jammed. Host and guest must match.
-const PROTOCOL := 13
-const WIRE_VERSION := "crew-" + VERSION + "p13"  # keep in step with PROTOCOL
+# Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
+# older guest's _rx_hello lands on another method and the version check never runs.
+const PROTOCOL := 14
+const WIRE_VERSION := "crew-" + VERSION + "p14"  # keep in step with PROTOCOL
 # Public servers (the PUBLIC SERVERS tab, mp_ui._build_servers): off for now. The code
 # stays; set this to true to bring the tab and public lobbies back.
 const PUBLIC_SERVERS := true
@@ -42,10 +44,10 @@ var i18n: RefCounted = null  # mp_i18n.gd: UI strings in the game's language
 var steam: Node = null  # mp_steam.gd: Steam relay transport (no port forwarding)
 var over_steam := false  # is the current session running through Steam?
 var trace: Node = null  # mp_trace.gd: what came in last, for crash reports
+var career: Node = null
 
 var _last_scene: Node = null
 var _world_rx := {}
-var _pending_world: Variant = null
 var _mp_world_load := false  # client is loading a world sent by the host
 var _world_watch: Node = null
 var _steam_hosting := false  # waiting for our own lobby to be created
@@ -55,28 +57,20 @@ var _steam_joining := false  # we asked to join someone else (Steam also
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	if get_tree().node_added.is_connected(_on_node_added):
+		get_tree().node_added.disconnect(_on_node_added)
 	base_dir = get_script().resource_path.get_base_dir()
-	trace = load(base_dir + "/mp_trace.gd").new()
-	trace.name = "MPTrace"
-	trace.mp = self
-	add_child(trace)
+	trace = _add("mp_trace.gd", "MPTrace")
 	trace.start(VERSION)
 	i18n = load(base_dir + "/mp_i18n.gd").new()
 	_load_settings()
+	_load_cheats()
 	_mp_guard_online_services()
-	ui = load(base_dir + "/mp_ui.gd").new()
-	ui.mp = self
-	add_child(ui)
+	ui = _add("mp_ui.gd")
 	# (2026-11-15) smooth belt drawing on this PC (needs the NEEDLE PARTY belt core, setting belt_smooth)
-	belt_draw = load(base_dir + "/mp_belt_draw.gd").new()
-	belt_draw.name = "MPBeltDraw"
-	belt_draw.mp = self
-	add_child(belt_draw)
+	belt_draw = _add("mp_belt_draw.gd", "MPBeltDraw")
 	# (2026-11-15, test) the guest's drawer for the host's belt rows (script replay; off until mp_belts turns it on)
-	belt_show = load(base_dir + "/mp_belt_show.gd").new()
-	belt_show.name = "MPBeltShow"
-	belt_show.mp = self
-	add_child(belt_show)
+	belt_show = _add("mp_belt_show.gd", "MPBeltShow")
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected)
@@ -92,38 +86,22 @@ func _ready() -> void:
 	_start_steam.call_deferred()
 	if OS.get_environment("MP_TEST_HOST") != "" or OS.get_environment("MP_TEST_JOIN") != "" or OS.get_environment("MP_TEST_STEAM") != "" or OS.get_environment("MP_TEST_AVATAR") != "":
 		# the test harness is a dev-only file and is not shipped in releases
-		var test_script: Script = load(base_dir + "/mp_test.gd") if FileAccess.file_exists(base_dir + "/mp_test.gd") else null
-		if test_script != null:
-			var test: Node = test_script.new()
-			test.mp = self
-			add_child(test)
-	if OS.get_environment("MP_SELFTEST") != "" and FileAccess.file_exists(base_dir + "/mp_selftest.gd"):
+		_add_dev("mp_test.gd")
+	if OS.get_environment("MP_SELFTEST") != "":
 		# dev only, not shipped: two local copies host and join, then compare
-		var st: Node = load(base_dir + "/mp_selftest.gd").new()
-		st.mp = self
-		add_child(st)
+		_add_dev("mp_selftest.gd")
 	# test builds only, not shipped: a test tool can drive this game (dev/mp_control.gd)
-	if FileAccess.file_exists(base_dir + "/mp_control.gd") and FileAccess.file_exists(base_dir + "/ctl.cfg"):
-		var ctl: Node = load(base_dir + "/mp_control.gd").new()
-		ctl.mp = self
-		ctl.name = "MPControl"
-		add_child(ctl)
-	if FileAccess.file_exists(base_dir + "/mp_report.gd"):
-		# test builds only, not shipped: sends logs to the webhook in report.cfg
-		var report: Node = load(base_dir + "/mp_report.gd").new()
-		report.mp = self
-		reporter = report
-		add_child(report)
+	if FileAccess.file_exists(base_dir + "/ctl.cfg"):
+		_add_dev("mp_control.gd", "MPControl")
+	# test builds only, not shipped: sends logs to the webhook in report.cfg
+	reporter = _add_dev("mp_report.gd")
 	# NEEDLE CREW: no anonymous logs. Nothing about a session leaves the players' PCs; problems
 	# are reported by sending mp_trace.log and godot.log by hand (see docs/README.txt).
-	updater = load(base_dir + "/mp_update.gd").new()
-	updater.mp = self
-	add_child(updater)
-	if OS.get_environment("MP_PROBE") != "" and FileAccess.file_exists(base_dir + "/mp_probe.gd"):
+	updater = _add("mp_update.gd")
+	career = _add("mp_career.gd", "MPCareer")
+	if OS.get_environment("MP_PROBE") != "":
 		# dev only, not shipped: dump the game's script API for a new game build
-		var probe: Node = load(base_dir + "/mp_probe.gd").new()
-		probe.mp = self
-		add_child(probe)
+		_add_dev("mp_probe.gd")
 	for f in ["mp_world.gd", "mp_avatar.gd", "mp_i18n.gd", "mp_props.gd",
 			"mp_machines.gd", "mp_strands.gd", "mp_contracts.gd", "mp_trace.gd", "mp_boards.gd", "mp_tables.gd"]:
 		var s: Script = load(base_dir + "/" + f)
@@ -132,6 +110,19 @@ func _ready() -> void:
 	print("[MPMod] v%s (%s) loaded from %s" % [VERSION, CREDIT, base_dir])
 	_warn_other_mods.call_deferred()
 	_check_for_update.call_deferred()
+
+
+func _add(file: String, node_name := "") -> Node:
+	var n: Node = load(base_dir + "/" + file).new()
+	n.mp = self
+	if node_name != "":
+		n.name = node_name
+	add_child(n)
+	return n
+
+
+func _add_dev(file: String, node_name := "") -> Node:
+	return _add(file, node_name) if FileAccess.file_exists(base_dir + "/" + file) else null
 
 
 # ---------------------------------------------------------------- update check
@@ -299,6 +290,7 @@ func t(key: String) -> String:
 
 
 func _process(_delta: float) -> void:
+	_seed_seen = int(GameState.run_seed)
 	var cs := get_tree().current_scene
 	if cs != _last_scene:
 		_last_scene = cs
@@ -939,7 +931,9 @@ func _rx_hello(pname: String, ver: String) -> void:
 		else:
 			why += " " + t_or("version_you_old", "Update NEEDLE CREW: F9, then UPDATE NOW.")
 		_rx_kick.rpc_id(id, why)
+		_drop_later(id)
 		return
+	pname = pname.strip_edges().substr(0, 24)
 	if bans.has(_ban_key(id, pname)):
 		trace.note("banned player %d turned away" % id)
 		_rx_kick.rpc_id(id, t("you_banned"))
@@ -953,7 +947,6 @@ func _rx_hello(pname: String, ver: String) -> void:
 		if not used.has(c):
 			col = c
 			break
-	pname = pname.strip_edges().substr(0, 24)
 	if pname == "":
 		pname = t("player_fallback") % id
 	players[id] = {"name": pname, "color": col, "state": "lobby"}
@@ -1212,6 +1205,9 @@ var _rules_t := 0.0
 
 func host_rules() -> Dictionary:
 	var out := {}
+	if run_cheated():
+		out["cheated_seed"] = int(GameState.run_seed)
+	out["guest_f6"] = guests_debug
 	var cfg := get_node_or_null("/root/Cfg")
 	if cfg == null:
 		return out
@@ -1224,6 +1220,11 @@ func host_rules() -> Dictionary:
 func apply_rules(d: Variant) -> void:
 	if is_host or not (d is Dictionary):
 		return
+	if (d as Dictionary).has("cheated_seed"):
+		_mark_seed_cheated(int(d["cheated_seed"]))
+	_host_lets_debug = bool((d as Dictionary).get("guest_f6", false))
+	if not _host_lets_debug and ui != null:
+		ui.close_debug_menu()
 	var cfg := get_node_or_null("/root/Cfg")
 	if cfg == null:
 		return
@@ -1239,6 +1240,7 @@ func apply_rules(d: Variant) -> void:
 
 
 func restore_rules() -> void:
+	_host_lets_debug = false
 	var cfg := get_node_or_null("/root/Cfg")
 	if cfg != null:
 		for k in _rules_saved:
@@ -1282,7 +1284,6 @@ func _rx_rules(rules: Dictionary) -> void:
 var pings := {}       # peer id -> ms to the host (host: 0)
 var _ping_t := 0.0
 var _pings_out_t := 0.0
-const PING_CHANNEL := 4
 
 func _ping_tick(delta: float) -> void:
 	if not is_host or not active() or multiplayer.multiplayer_peer == null:
@@ -1376,6 +1377,228 @@ func _rx_emote(emote: String) -> void:
 	_trace("emote")
 	if world_sync != null:
 		world_sync.on_emote(multiplayer.get_remote_sender_id(), emote)
+
+
+# The game's Achievements.unlock() runs on the PC that saw it happen, also for an achievement
+# unlocked long ago (then it asks Steam nothing), so a wrapper around it hears every one. It goes
+# on as the node joins the tree, before its _ready: a script swapped under a running node loses
+# whatever it was awaiting.
+# The game marks every modded run debug_used and active() refuses marked runs. Only active()
+# passes over the mark here, for the length of the game's own check: the mark itself must stay,
+# it keeps the run off the leaderboards, run reports and the game's career totals (mp_career.gd
+# keeps those for the achievements).
+const ACH_HOOK := """extends "%s"
+
+var mp_mod: Node
+
+func _career(key: String) -> float:
+	var c: Node = mp_mod.career
+	return float(Profile.get(key)) + (float(c.totals[key]) if c != null else 0.0)
+
+func _check_career() -> void:
+	super()
+	if not active():
+		return
+	var hay := _career("hay_dug")
+	if hay >= HAY_1M:
+		unlock("HAY_1M")
+	if hay >= HAY_100M:
+		unlock("HAY_100M")
+	if _career("money_earned") >= MONEY_1M:
+		unlock("MONEY_1M")
+	if _career("play_secs") >= PLAY_10H:
+		unlock("PLAY_10H")
+
+func progress(api_name: String) -> Vector2:
+	match api_name:
+		"HAY_1M":
+			return Vector2(_career("hay_dug"), HAY_1M)
+		"HAY_100M":
+			return Vector2(_career("hay_dug"), HAY_100M)
+		"MONEY_1M":
+			return Vector2(_career("money_earned"), MONEY_1M)
+		"PLAY_10H":
+			return Vector2(_career("play_secs"), PLAY_10H)
+	return super(api_name)
+
+func active() -> bool:
+	if not mp_mod.guest_earns():
+		return false
+	if Cfg.has_method("debug_on") and bool(Cfg.call("debug_on")):
+		mp_mod.mark_run_cheated()
+	if not GameState.debug_used or mp_mod.run_cheated():
+		return super()
+	GameState.debug_used = false
+	var on := super()
+	GameState.debug_used = true
+	return on
+
+func unlock(api_name: String) -> void:
+	super(api_name)
+	mp_mod._on_achievement_heard(api_name)
+"""
+const ACH_RESEND_MS := 60000
+var achievements: Node = null
+var _ach_names := {}
+var _ach_sent := {}
+var _ach_granting := false
+
+
+func _init() -> void:
+	(Engine.get_main_loop() as SceneTree).node_added.connect(_on_node_added)
+
+
+func _on_node_added(n: Node) -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	if n.name != "Achievements" or n.get_parent() != tree.root:
+		return
+	tree.node_added.disconnect(_on_node_added)
+	var base: Script = n.get_script()
+	if base == null or not n.has_method("unlock") or not n.has_method("has") or not n.has_method("active"):
+		return
+	var names: Variant = base.get_script_constant_map().get("NAMES")
+	var hook := GDScript.new()
+	hook.source_code = ACH_HOOK % base.resource_path
+	if not (names is Array) or hook.reload() != OK:
+		print("[MPMod] achievements: unknown game build, crew achievements off")
+		return
+	n.set_script(hook)
+	n.set("mp_mod", self)
+	achievements = n
+	for api in names:
+		_ach_names[str(api)] = true
+
+
+# The game marks every modded run debug_used, so a run the debug menu was used in is only told
+# apart by this list, which outlives a restart. A new pile changes run_seed in the same run.
+const CHEATS_PATH := "user://needle_crew_cheats.cfg"
+var _cheat_seeds := {}
+var _cheats_read := false
+var _seed_seen := 0
+
+
+func _load_cheats() -> void:
+	_read_cheats()
+	if not GameState.pile_replaced.is_connected(_on_new_pile):
+		GameState.pile_replaced.connect(_on_new_pile)
+
+
+# the achievements hook can ask before our _ready: a list saved then must keep the old seeds
+func _read_cheats() -> void:
+	if _cheats_read:
+		return
+	_cheats_read = true
+	var c := ConfigFile.new()
+	if c.load(CHEATS_PATH) == OK:
+		var seeds: Variant = c.get_value("runs", "seeds", [])
+		if seeds is Array:
+			for s in seeds:
+				_cheat_seeds[int(s)] = true
+
+
+func run_cheated() -> bool:
+	_read_cheats()
+	return _cheat_seeds.has(int(GameState.run_seed))
+
+
+# The debug menu changes the host's world and ends achievements for the run on every PC, so a
+# guest only gets it when the host says so (GUESTS MAY USE F6, off by default).
+var _host_lets_debug := false
+
+func may_debug() -> bool:
+	return is_host or not active() or _host_lets_debug
+
+
+# Host: a guest says it used the debug menu. Without our leave that is not taken: any guest
+# could end the host's achievements for good with this one message.
+func on_guest_cheated(id: int) -> void:
+	if not is_host:
+		return
+	if guests_debug:
+		trace.note("debug menu used by peer %d: no achievements for this run" % id)
+		mark_run_cheated()
+	else:
+		trace.note_once("peer %d reports the debug menu, which guests may not use here: ignored" % id)
+
+
+func mark_run_cheated() -> void:
+	if run_cheated():
+		return
+	_mark_seed_cheated(int(GameState.run_seed))
+	if not is_host and in_world() and linked():
+		_rx_event.rpc_id(1, "cheated", {})
+
+
+func _mark_seed_cheated(run_seed: int) -> void:
+	_read_cheats()
+	if _cheat_seeds.has(run_seed):
+		return
+	_cheat_seeds[run_seed] = true
+	var c := ConfigFile.new()
+	c.set_value("runs", "seeds", _cheat_seeds.keys())
+	c.save(CHEATS_PATH)
+
+
+# new_pile sets the new seed and then emits, so _seed_seen still holds the old one
+func _on_new_pile() -> void:
+	if _cheat_seeds.has(_seed_seen):
+		mark_run_cheated()
+	_seed_seen = int(GameState.run_seed)
+
+
+# The host's world would otherwise hand its achievements and numbers to anybody who joins.
+func guest_earns() -> bool:
+	return is_host or not active() or crew_achievements
+
+
+func _on_achievement_heard(api: String) -> void:
+	if _ach_granting or not _ach_names.has(api) or not (in_world() and linked()):
+		return
+	# what this game does not count (debug menu, sandbox) is not shared either
+	if not bool(achievements.call("active")):
+		return
+	var now := Time.get_ticks_msec()
+	if _ach_sent.has(api) and now - int(_ach_sent[api]) < ACH_RESEND_MS:
+		return
+	_ach_sent[api] = now
+	trace.note("achievement %s unlocked here" % api)
+	if is_host:
+		_pass_achievement(api, 1)
+	else:
+		_rx_unlock.rpc_id(1, api, multiplayer.get_unique_id())
+
+
+func _pass_achievement(api: String, earner: int) -> void:
+	for pid in players.keys():
+		var id := int(pid)
+		if id != 1 and id != earner and str(players[pid].get("state", "")) == "world":
+			_rx_unlock.rpc_id(id, api, earner)
+
+
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _rx_unlock(api: String, earner: int) -> void:
+	_trace("achievement")
+	var from := multiplayer.get_remote_sender_id()
+	if not _ach_names.has(api):
+		return
+	if is_host:
+		if not players.has(from) or str(players[from].get("state", "")) != "world":
+			return
+		earner = from
+		_pass_achievement(api, earner)
+	elif from != 1:
+		return
+	if not crew_achievements or not in_world() or bool(achievements.call("has", api)):
+		return
+	# the game's unlock only queues the name and drops it later when this game does not count
+	if not bool(achievements.call("active")):
+		return
+	_ach_granting = true
+	achievements.call("unlock", api)
+	_ach_granting = false
+	trace.note("achievement %s from peer %d" % [api, earner])
+	ui.notify(t_or("crew_achievement", "Crew achievement: %s (thanks to %s)") % [steam.achievement_title(api), player_name(earner)],
+		player_color(earner))
 
 
 @rpc("any_peer", "call_remote", "reliable", 3)
@@ -1920,6 +2143,8 @@ func _load_settings() -> void:
 		# (round 4) the old "belt_replay" key (a test switch, off by default) is not read any more
 		belt_replay_off = bool(c.get_value("mp", "belt_replay_off", false))
 		belt_smooth = bool(c.get_value("mp", "belt_smooth", true))
+		crew_achievements = bool(c.get_value("mp", "crew_achievements", false))
+		guests_debug = bool(c.get_value("mp", "guests_debug", false))
 		var b: Variant = c.get_value("bans", "list", {})
 		bans = b if b is Dictionary else {}
 	# the Steam persona replaces this once Steam is up (see _start_steam); the
@@ -1936,6 +2161,8 @@ func _save_settings() -> void:
 	c.set_value("mp", "public_told", public_told)
 	c.set_value("mp", "belt_replay_off", belt_replay_off)
 	c.set_value("mp", "belt_smooth", belt_smooth)
+	c.set_value("mp", "crew_achievements", crew_achievements)
+	c.set_value("mp", "guests_debug", guests_debug)
 	c.set_value("bans", "list", bans)
 	c.save(SETTINGS_PATH)
 
@@ -1960,6 +2187,22 @@ var belt_show: Node = null   # mp_belt_show.gd: the host's belt rows drawn by us
 
 func set_belt_smooth(on: bool) -> void:
 	belt_smooth = on
+	_save_settings()
+
+
+var crew_achievements := false
+
+
+func set_crew_achievements(on: bool) -> void:
+	crew_achievements = on
+	_save_settings()
+
+
+var guests_debug := false  # host: may guests open the F6 debug menu here?
+
+
+func set_guests_debug(on: bool) -> void:
+	guests_debug = on
 	_save_settings()
 
 
@@ -2162,7 +2405,7 @@ func _backup_tick(delta: float) -> void:
 
 # Returns the file written, or "" when there was nothing to keep or it failed.
 func backup_world(why: String) -> String:
-	if is_host or not backups_on or world_sync == null or not is_instance_valid(world_sync.world):
+	if is_host or phase != Phase.IN_WORLD or not backups_on or world_sync == null or not is_instance_valid(world_sync.world):
 		return ""
 	# the id is not used by build_payload; after a disconnect there is none to ask for
 	var payload: Variant = world_sync.build_payload(0)
@@ -2224,7 +2467,7 @@ func restore_latest_backup() -> String:
 	f.close()
 	if not (payload is Dictionary):
 		return t_or("backup_failed", "Could not restore the backup (%s).") % "damaged"
-	for m in ["use_player_saves", "next_free_slot", "slot_path", "write_file"]:
+	for m in ["use_player_saves", "next_free_slot", "has_save", "slot_path", "write_file"]:
 		if not SaveManager.has_method(m):
 			return t_or("backup_failed", "Could not restore the backup (%s).") % ("game has no " + m)
 	SaveManager.call("use_player_saves")

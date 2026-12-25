@@ -1,0 +1,341 @@
+extends Node
+# Guest belt lag (2026-12-09, a friend's stutter): on a guest with belt replay, rows near the player
+# go a little, stand, jump. The guest's core rows were 5-14 cm behind the host's spot when put back
+# (reput_near / behind / mean_cm in the "belt min" lines), on a fast guest too.
+# The host loads save slot 1 and hosts; the guest joins over 127.0.0.1, stands at the busiest of a
+# few spots of the owner's factory and runs rounds of ROUND_S seconds with one replay setting each.
+# Per round (guest): what is DRAWN near the player (mp_belt_show.drawn_rows, 12 m) frame by frame:
+#   stood  = frames a moving row did not move (< 15 % of its own mean step)
+#   jump   = frames it moved more than 2.5 x its mean step
+#   back   = frames it moved backwards by more than 2 cm
+# and the core counters (re-placed near rows, behind, over 20 cm, mean offset), snapped/eased, blinks, fps.
+# Out: MP_SYNC/lag_<role>.txt. Run as mods/needle_party/mp_selftest.gd with MP_SELFTEST=host|guest
+# and a separate APPDATA each (run_duo.bat).
+var mp: Node
+var o: FileAccess
+var dir := ""
+var role := ""
+const PORT := 7798
+const ROUND_S := 40.0
+const SETTLE_S := 6.0
+const RADIUS := 12.0
+const SPOTS := [Vector3(1, 2, -28), Vector3(12, 2, -41), Vector3(37, 2, -33), Vector3(7, 6, -45)]
+
+# [tag, {belts_sync var: value}, max_fps]
+const ROUNDS := [
+	["fixed", {}, 0],
+	["fixed_40fps", {}, 40],
+	["guest_slack_old_40fps", {"st_slack": 0.04}, 40],
+]
+const DEFAULTS := {"st_ins_now": false, "st_ins_step": false, "st_defer": 0, "st_pick_off": 0.06, "st_slack": 0.15}
+
+
+func w(s) -> void:
+	o.store_line("%d %s" % [Time.get_ticks_msec(), str(s)])
+	o.flush()
+
+
+func sleep(s: float) -> void:
+	await get_tree().create_timer(s, true, false, true).timeout
+
+
+func has_line(r: String, word: String) -> bool:
+	return FileAccess.get_file_as_string(dir + "/lag_" + r + ".txt").contains(word)
+
+
+# the session and its world are still there (a lost link takes the world down)
+func alive() -> bool:
+	return mp.active() and mp.world_sync != null and is_instance_valid(mp.world_sync) and bs() != null and is_instance_valid(bs())
+
+
+# Two copies on one PC: the guest freezes for seconds while it builds its shaders right after
+# joining, and ENet's default (5-30 s) dropped the link (runs lag3, lag4). Long timeouts here.
+var _linked := {}
+
+func _keep_link() -> void:
+	while is_inside_tree():
+		var mpp: Variant = mp.multiplayer.multiplayer_peer
+		if mpp is ENetMultiplayerPeer:
+			for id in mp.multiplayer.get_peers():
+				if _linked.has(id):
+					continue
+				var pp: ENetPacketPeer = (mpp as ENetMultiplayerPeer).get_peer(id)
+				if pp != null:
+					pp.set_timeout(64, 60000, 120000)
+					_linked[id] = true
+					w("long timeout set for peer %d" % id)
+		await sleep(0.5)
+
+
+func bs() -> Node:
+	return mp.world_sync.get("belts_sync") if mp.world_sync != null else null
+
+
+func player() -> Node3D:
+	return mp.world_sync.player as Node3D
+
+
+func stand_at(feet: Vector3) -> void:
+	var ws: Node = mp.world_sync
+	var spot: Variant = ws.call("_safe_spot", feet, 0) if ws.has_method("_safe_spot") else null
+	var p := player()
+	p.global_position = spot if spot != null else feet + Vector3(0, 0.5, 0)
+	if p is CharacterBody3D:
+		(p as CharacterBody3D).velocity = Vector3.ZERO
+	await sleep(0.5)
+
+
+func drawn(center: Vector3) -> Array:
+	var sh: Variant = mp.get("belt_show")
+	if sh == null or not is_instance_valid(sh) or not sh.has_method("drawn_rows"):
+		return []
+	return sh.call("drawn_rows", center, RADIUS)
+
+
+func pick_spot() -> Vector3:
+	var best := SPOTS[0] as Vector3
+	var most := -1
+	for sp in SPOTS:
+		await stand_at(sp)
+		await sleep(3.0)
+		var n := drawn(player().global_position).size()
+		w("spot %s: %d rows drawn within %.0f m" % [sp, n, RADIUS])
+		if n > most:
+			most = n
+			best = sp
+	await stand_at(best)
+	w("standing at %s (%d rows)" % [best, most])
+	return best
+
+
+func counters() -> Dictionary:
+	var b := bs()
+	var st: Dictionary = b.call("replay_stats") if b != null and b.has_method("replay_stats") else {}
+	return {"n": int(b.get("sw_drift_n")), "behind": int(b.get("sw_drift_behind")), "far": int(b.get("sw_drift_far")),
+		"sum": float(b.get("sw_drift_sum")), "reput": int(b.get("sw_reput")), "blinks": int(b.get("sw_blinks")),
+		"eased": int(st.get("eased", 0)), "snapped": int(st.get("snapped", 0)), "late95": float(st.get("late_p95_ms", 0.0)),
+		"buf": float(st.get("buffer_ms", 0.0))}
+
+
+func measure(tag: String) -> void:
+	var c0 := counters()
+	_why_reset()
+	var center := player().global_position
+	var prev := {}       # "key|seq" -> s
+	var steps := {}      # "key|seq" -> PackedFloat32Array of ds per frame
+	var frames := 0
+	var t0 := Time.get_ticks_usec()
+	var last := t0
+	var worst_frame := 0
+	while Time.get_ticks_usec() - t0 < int(ROUND_S * 1e6):
+		await get_tree().process_frame
+		if not alive():
+			w("lost the host during %s" % tag)
+			break
+		var now := Time.get_ticks_usec()
+		worst_frame = maxi(worst_frame, now - last)
+		last = now
+		frames += 1
+		var cur := {}
+		for r in drawn(center):
+			var k := "%s|%d" % [str(r[0]), int(r[1])]
+			var s := float(r[4])
+			cur[k] = s
+			if prev.has(k):
+				# a packed array taken out of a dictionary is a copy: append to it and put it back
+				var a0: PackedFloat32Array = steps.get(k, PackedFloat32Array())
+				a0.append(s - float(prev[k]))
+				steps[k] = a0
+		prev = cur
+		_why_frame(center)
+	var secs := (Time.get_ticks_usec() - t0) / 1e6
+	var n_rows := 0
+	var n := 0
+	var stood := 0
+	var jump := 0
+	var back := 0
+	for k in steps:
+		var a: PackedFloat32Array = steps[k]
+		if a.size() < 20:
+			continue
+		var tot := 0.0
+		for x in a:
+			tot += x
+		var mean := tot / a.size()
+		if tot < 0.3 or mean <= 0.0005:
+			continue   # a row that hardly moved: a jam, a standing belt
+		n_rows += 1
+		for x in a:
+			n += 1
+			if x < -0.02:
+				back += 1
+			elif x < 0.15 * mean:
+				stood += 1
+			elif x > 2.5 * mean:
+				jump += 1
+	var c1 := counters()
+	var dn: int = c1["n"] - c0["n"]
+	var es: int = c1["eased"] - c0["eased"]
+	var sn: int = c1["snapped"] - c0["snapped"]
+	_why_line(tag)
+	w("ROUND %s: fps=%.0f worst_frame_ms=%.0f rows=%d frames=%d stood=%.1f%% jump=%.1f%% back=%.2f%% | reput_near=%d behind=%d over20cm=%d mean_cm=%.1f snapped=%.1f%% blinks=%d late95=%.0f buf=%.0f" % [
+		tag, frames / secs, worst_frame / 1000.0, n_rows, n, 100.0 * stood / maxi(n, 1), 100.0 * jump / maxi(n, 1),
+		100.0 * back / maxi(n, 1), dn, c1["behind"] - c0["behind"], c1["far"] - c0["far"],
+		100.0 * (float(c1["sum"]) - float(c0["sum"])) / maxi(dn, 1), 100.0 * sn / maxi(sn + es, 1),
+		c1["blinks"] - c0["blinks"], c1["late95"], c1["buf"]])
+
+
+# ---- why rows stand: per frame, rows of the replay table near us that the host has moving (v > 0):
+# past the word's window (now >= until), at their room (v x lead >= room), or moving. Per belt the
+# gap between its words (t0 changes) and the window a word gives (until - t0), display ms.
+var _why := {"moving": 0, "expired": 0, "room": 0}
+var _gaps := PackedFloat32Array()
+var _wins := PackedFloat32Array()
+var _late := PackedFloat32Array()   # how long a belt stood expired before its next word (ms)
+var _last_t0 := {}   # rec id -> [t0, until]
+var _tab: Object = null   # the replay table, taken while replay is on
+
+func _why_reset() -> void:
+	_why = {"moving": 0, "expired": 0, "room": 0}
+	_gaps = PackedFloat32Array()
+	_wins = PackedFloat32Array()
+	_late = PackedFloat32Array()
+	_last_t0 = {}
+
+func _why_frame(center: Vector3) -> void:
+	var b := bs()
+	if b == null or not is_instance_valid(b) or not bool(b.get("replay_on")) or _tab == null or not is_instance_valid(_tab):
+		return
+	var tab: Object = _tab
+	var now := float(tab.call("_disp"))
+	var recs: Dictionary = tab.get("_recs")
+	var c2 := Vector2(center.x, center.z)
+	for pid in recs:
+		var r: Variant = recs[pid]
+		if not bool(r.ok) or not is_instance_valid(r.path):
+			continue
+		var mid: Vector3 = r.mid
+		if Vector2(mid.x, mid.z).distance_to(c2) > RADIUS:
+			continue
+		var t0 := float(r.t0)
+		var until := float(r.until)
+		var was: Variant = _last_t0.get(pid)
+		if was is Array:
+			if t0 != float(was[0]):
+				_gaps.append(t0 - float(was[0]))
+				_wins.append(until - t0)
+				_late.append(maxf(now - float(was[1]), 0.0))
+		_last_t0[pid] = [t0, until]
+		var v: PackedFloat32Array = r.v
+		var room: PackedFloat32Array = r.room
+		var lead := maxf((now - t0) * 0.001, 0.0)
+		for i in v.size():
+			if v[i] <= 0.0:
+				continue
+			if now >= until:
+				_why["expired"] += 1
+			elif v[i] * lead >= room[i]:
+				_why["room"] += 1
+			else:
+				_why["moving"] += 1
+
+func _pct_of(a: PackedFloat32Array, q: float) -> float:
+	if a.is_empty():
+		return -1.0
+	var b := a.duplicate()
+	b.sort()
+	return b[mini(int(q * b.size()), b.size() - 1)]
+
+func _why_line(tag: String) -> void:
+	var tot: int = int(_why["moving"]) + int(_why["expired"]) + int(_why["room"])
+	w("WHY %s: rows the host has moving, per frame: moving=%.1f%% past_window=%.1f%% at_room=%.1f%% | word gap ms p50/p90=%.0f/%.0f window ms p50/p10=%.0f/%.0f | stood past window before the next word ms p50/p90=%.0f/%.0f (n=%d)" % [
+		tag, 100.0 * int(_why["moving"]) / maxi(tot, 1), 100.0 * int(_why["expired"]) / maxi(tot, 1), 100.0 * int(_why["room"]) / maxi(tot, 1),
+		_pct_of(_gaps, 0.5), _pct_of(_gaps, 0.9), _pct_of(_wins, 0.5), _pct_of(_wins, 0.1), _pct_of(_late, 0.5), _pct_of(_late, 0.9), _gaps.size()])
+
+
+func _ready() -> void:
+	role = OS.get_environment("MP_SELFTEST")
+	dir = OS.get_environment("MP_SYNC")
+	o = FileAccess.open(dir + "/lag_" + role + ".txt", FileAccess.WRITE)
+	w("NEEDLE CREW %s guest lag test, %s" % [mp.VERSION, role])
+	_keep_link()
+	await sleep(6.0)
+	SaveManager.block_save = true
+	if role == "host":
+		mp.host(PORT)
+		await sleep(1.0)
+		SaveManager.block_save = true
+		SaveManager.begin_load(1)
+		Loading.enter_scene("res://scenes/main.tscn")
+	else:
+		await sleep(30.0)
+		mp.join("127.0.0.1", PORT)
+	var t := 0.0
+	while t < 300.0 and not (mp.world_sync != null and mp.world_sync.player != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
+		await sleep(1.0)
+		t += 1.0
+		SaveManager.block_save = true
+	w("ready after %ss" % t)
+	if role == "host":
+		await wait_for_guest()
+		get_tree().quit()
+		return
+	await sleep(20.0)   # replay comes on, the first full word
+	var b := bs()
+	# replay goes off for a while when the host is silent (it loads): wait until it is on again
+	var tw := 0.0
+	while tw < 180.0 and alive() and not bool(b.get("replay_on")):
+		await sleep(2.0)
+		tw += 2.0
+	if not alive():
+		w("guest done (lost the host before measuring)")
+		await sleep(3.0)
+		get_tree().quit()
+		return
+	w("replay_on=%s script=%s (waited %ss)" % [b.get("replay_on"), b.get("_sw_script"), tw])
+	if not bool(b.get("replay_on")):
+		w("guest done (replay never came on)")
+		await sleep(3.0)
+		get_tree().quit()
+		return
+	await sleep(10.0)
+	_tab = b.get("table")
+	await stand_at(Vector3(12, 2, -41))   # the busiest spot of run lag2 (614 rows within 12 m)
+	await sleep(2.0)
+	w("standing at (12, 2, -41): %d rows drawn within %.0f m" % [drawn(player().global_position).size(), RADIUS])
+	for rd in ROUNDS:
+		if not alive():
+			break
+		for k in DEFAULTS:
+			b.set(k, DEFAULTS[k])
+		var cfg: Dictionary = rd[1]
+		for k in cfg:
+			b.set(k, cfg[k])
+		Engine.max_fps = int(rd[2])
+		await sleep(SETTLE_S)
+		await measure(String(rd[0]))
+	if alive():
+		for k in DEFAULTS:
+			b.set(k, DEFAULTS[k])
+	Engine.max_fps = 0
+	w("guest done")
+	await sleep(3.0)
+	get_tree().quit()
+
+
+func wait_for_guest() -> void:
+	var t := 0.0
+	var had := false
+	var alone := 0.0
+	while t < 600.0 and not has_line("guest", "guest done"):
+		await sleep(2.0)
+		t += 2.0
+		if not mp.multiplayer.get_peers().is_empty():
+			had = true
+			alone = 0.0
+		elif had or t > 180.0:
+			alone += 2.0
+			if alone >= 60.0:
+				w("host: no guest for 60 s, giving up")
+				break
+	w("host saw guest done after %ss" % t)

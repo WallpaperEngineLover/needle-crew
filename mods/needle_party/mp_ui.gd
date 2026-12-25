@@ -19,28 +19,6 @@ const COL_OFF := Color(0.46, 0.44, 0.41)          # steps still to come
 const COL_DONE := Color(0.6, 0.82, 0.45)          # field green: done, good
 const COL_BAR := Color(0.96, 0.74, 0.28)
 const COL_BAR_BACK := Color(1.0, 0.95, 0.85, 0.07)
-
-
-# Black and amber diagonal stripes, like the warning band on a machine.
-class Hazard extends Control:
-	var a := Color(0.96, 0.74, 0.28)
-	var b := Color(0.11, 0.095, 0.08)
-	var step := 10.0
-	func _ready() -> void:
-		clip_contents = true
-		mouse_filter = Control.MOUSE_FILTER_IGNORE
-	func _draw() -> void:
-		draw_rect(Rect2(Vector2.ZERO, size), b)
-		var h := size.y
-		# (2026-11-13) drawn before its first layout (height 0) every stripe was a flat
-		# polygon: "Invalid polygon data, triangulation failed" in the logs
-		if h < 1.0 or size.x < 1.0:
-			return
-		var x := -h
-		while x < size.x:
-			draw_colored_polygon(PackedVector2Array([Vector2(x, h), Vector2(x + h, 0),
-				Vector2(x + h + step * 0.5, 0), Vector2(x + step * 0.5, h)]), a)
-			x += step
 const FEED_SECONDS := 7.0
 const FEED_MAX := 6
 const FEED_IN := 0.25  # the HUD cards fade 0.25 s, linear
@@ -328,14 +306,6 @@ func _rule() -> HBoxContainer:
 	return h
 
 
-func _hazard(w: float, h: float) -> Control:
-	var z := Hazard.new()
-	z.custom_minimum_size = Vector2(w, h)
-	z.a = COL_TITLE
-	z.b = COL_INK
-	return z
-
-
 # ---------------------------------------------------------------- friends list
 # Invite friends from inside the game. The Steam overlay's dialog is still
 # there as a fallback, but it often never shows in this game.
@@ -500,18 +470,7 @@ func _build_panel() -> void:
 	_root.add_child(center)
 
 	_panel = PanelContainer.new()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = COL_BG
-	sb.set_border_width_all(1)
-	sb.border_color = COL_LINE
-	sb.set_corner_radius_all(3)
-	sb.shadow_color = Color(0, 0, 0, 0.55)
-	sb.shadow_size = 28
-	sb.shadow_offset = Vector2(0, 10)
-	sb.content_margin_left = 32
-	sb.content_margin_right = 32
-	sb.content_margin_top = 26
-	sb.content_margin_bottom = 26
+	var sb := _card_style(true)
 	_panel.add_theme_stylebox_override("panel", sb)
 	_panel.custom_minimum_size = Vector2(640, 0)
 	center.add_child(_panel)
@@ -677,6 +636,16 @@ func _build_panel() -> void:
 	_settings_page.add_child(_smooth_btn)
 	_smooth_label = _label("", 13, COL_DIM, true)
 	_settings_page.add_child(_smooth_label)
+	_ach_btn = _button("", func() -> void:
+		mp.set_crew_achievements(not mp.crew_achievements)
+		refresh())
+	_settings_page.add_child(_ach_btn)
+	_settings_page.add_child(_label(mp.t_or("crew_ach_help", "Unlock the Steam achievements other players earn in a session on your account too. Anybody in the session can send one, so keep it off when playing with strangers."), 13, COL_DIM, true))
+	_f6_btn = _button("", func() -> void:
+		mp.set_guests_debug(not mp.guests_debug)
+		refresh())
+	_settings_page.add_child(_f6_btn)
+	_settings_page.add_child(_label(mp.t_or("guest_f6_help", "When you host: let guests open the debug menu. Using it turns achievements off for this run, for you too, so keep it off when playing with strangers."), 13, COL_DIM, true))
 	_logs_btn = _button("", func() -> void: mp.set_logs(not mp.logs_on))
 	_logs_btn.visible = false
 	_settings_page.add_child(_logs_btn)
@@ -726,9 +695,10 @@ func _draw_gear() -> void:
 
 
 # ---------------------------------------------------------------- the two pages
-var _replay_btn: Button = null
 var _smooth_btn: Button = null
 var _smooth_label: Label = null
+var _ach_btn: Button = null
+var _f6_btn: Button = null
 var _friends_page: VBoxContainer = null
 var _servers_page: VBoxContainer = null
 var _page_tabs: Array = []   # [friends lit, friends plain, servers lit, servers plain]
@@ -1082,16 +1052,7 @@ func show_logs_notice() -> void:
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.add_child(center)
 	var card := PanelContainer.new()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = COL_BG
-	sb.set_border_width_all(1)
-	sb.border_color = COL_LINE
-	sb.set_corner_radius_all(3)
-	sb.content_margin_left = 32
-	sb.content_margin_right = 32
-	sb.content_margin_top = 26
-	sb.content_margin_bottom = 26
-	card.add_theme_stylebox_override("panel", sb)
+	card.add_theme_stylebox_override("panel", _card_style(false))
 	card.custom_minimum_size = Vector2(640, 0)
 	center.add_child(card)
 	var v := VBoxContainer.new()
@@ -1405,6 +1366,9 @@ func _input(event: InputEvent) -> void:
 # only builds once it has been unlocked in game. Build it ourselves and put it
 # on F6, so a session can be set up without grinding for hay first.
 func _toggle_debug_menu() -> void:
+	if not mp.may_debug() and not _debug_menu_open():
+		notify(mp.t_or("debug_host_only", "The host does not let guests use the debug menu (F6)."))
+		return
 	var w: Node = mp.world_sync.world
 	var dm: Variant = w.get("debug_menu")
 	if dm == null or not is_instance_valid(dm):
@@ -1429,6 +1393,7 @@ func _toggle_debug_menu() -> void:
 		_add_take_money(dm)
 	dm.toggle()
 	if dm.is_open():
+		mp.mark_run_cheated()
 		_release_mouse()
 	else:
 		_restore_mouse()
@@ -1481,6 +1446,11 @@ func _release_mouse() -> void:
 		p.capture_mouse(false)
 	else:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func close_debug_menu() -> void:
+	if _debug_menu_open():
+		_toggle_debug_menu()
 
 
 func _debug_menu_open() -> bool:
@@ -1546,8 +1516,8 @@ func _on_chat_submit(text: String) -> void:
 
 
 # ---------------------------------------------------------------- our own windows
-# A card in the middle of the dimmed screen, the panel's look: the hazard band and a
-# small caps line on top, then the title. [the full-screen layer, the card's column]
+# A card in the middle of the dimmed screen, the panel's look: a small caps line on
+# top, then the title. [the full-screen layer, the card's column]
 func _modal(kicker: String, title: String, width := 600.0) -> Array:
 	var root := ColorRect.new()
 	root.color = Color(0.02, 0.018, 0.015, 0.72)
@@ -1558,19 +1528,7 @@ func _modal(kicker: String, title: String, width := 600.0) -> Array:
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.add_child(center)
 	var card := PanelContainer.new()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = COL_BG
-	sb.set_border_width_all(1)
-	sb.border_color = COL_LINE
-	sb.set_corner_radius_all(3)
-	sb.shadow_color = Color(0, 0, 0, 0.55)
-	sb.shadow_size = 28
-	sb.shadow_offset = Vector2(0, 10)
-	sb.content_margin_left = 32
-	sb.content_margin_right = 32
-	sb.content_margin_top = 26
-	sb.content_margin_bottom = 26
-	card.add_theme_stylebox_override("panel", sb)
+	card.add_theme_stylebox_override("panel", _card_style(true))
 	card.custom_minimum_size = Vector2(width, 0)
 	center.add_child(card)
 	var v := VBoxContainer.new()
@@ -1582,6 +1540,23 @@ func _modal(kicker: String, title: String, width := 600.0) -> Array:
 	v.add_child(top)
 	v.add_child(_label(title, 32, COL_TEXT))
 	return [root, v]
+
+
+func _card_style(shadow: bool) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = COL_BG
+	sb.set_border_width_all(1)
+	sb.border_color = COL_LINE
+	sb.set_corner_radius_all(3)
+	if shadow:
+		sb.shadow_color = Color(0, 0, 0, 0.55)
+		sb.shadow_size = 28
+		sb.shadow_offset = Vector2(0, 10)
+	sb.content_margin_left = 32
+	sb.content_margin_right = 32
+	sb.content_margin_top = 26
+	sb.content_margin_bottom = 26
+	return sb
 
 
 # ---------------------------------------------------------------- bug report (F11)
@@ -2014,24 +1989,6 @@ func _col_head(text: String, w: float, expand := false, align := HORIZONTAL_ALIG
 	else:
 		l.custom_minimum_size = Vector2(w, 0)
 	return l
-
-
-# the pink-to-purple line used under titles
-func _strip(h: int) -> TextureRect:
-	var strip := TextureRect.new()
-	var grad := Gradient.new()
-	grad.set_color(0, COL_TITLE)
-	grad.set_color(1, Color(COL_ACCENT, 0.0))
-	var gt := GradientTexture2D.new()
-	gt.gradient = grad
-	gt.width = 256
-	gt.height = 1
-	strip.texture = gt
-	strip.stretch_mode = TextureRect.STRETCH_SCALE
-	strip.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	strip.custom_minimum_size = Vector2(0, h)
-	strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	return strip
 
 
 func _ping_colour(ms: int) -> Color:
@@ -2529,6 +2486,12 @@ func refresh() -> void:
 			else mp.t_or("belt_smooth_off", "SMOOTH BELTS: OFF")
 	if _smooth_label != null:
 		_smooth_label.text = _smooth_state_text()
+	if _ach_btn != null:
+		_ach_btn.text = mp.t_or("crew_ach_on", "CREW ACHIEVEMENTS: ON") if mp.crew_achievements \
+			else mp.t_or("crew_ach_off", "CREW ACHIEVEMENTS: OFF")
+	if _f6_btn != null:
+		_f6_btn.text = mp.t_or("guest_f6_on", "GUESTS MAY USE F6: ON") if mp.guests_debug \
+			else mp.t_or("guest_f6_off", "GUESTS MAY USE F6: OFF")
 	_name_edit.editable = not on
 	var lines := PackedStringArray()
 	if on:

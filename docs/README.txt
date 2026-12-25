@@ -37,7 +37,8 @@ Friends: accept the invite (F10 or JOIN in the panel), or join from Steam.
   Enter       chat
   F10         join a friend's invite
   F8          resync the world
-  F6          the game's test menu (the run leaves the leaderboards)
+  F6          the game's test menu (the run leaves the leaderboards and gets no
+              achievements; guests only if the host allows it in the settings)
 
 Only the host saves. Machines run on the host (so hay is never counted twice);
 everyone sees them move, smoke and light up.
