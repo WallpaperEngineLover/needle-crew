@@ -305,7 +305,7 @@ func send_all(pid: int = 0) -> void:
 		rows_out.append(entry)
 	mp.perf("belts.rows", t_rows)
 	var tp := Time.get_ticks_usec()
-	var data := {"b": rows_out, "full": full, "f": Engine.get_physics_frames(), "pk": _picks_now(),
+	var data := {"b": rows_out, "full": full, "f": mp.belt_tick(), "pk": _picks_now(),
 		"ms": Time.get_ticks_msec()}
 	for e in rows_out:
 		_beltw(String(e["k"]), e, 0, null)
@@ -751,7 +751,7 @@ var phase_ok := 0       # the host's last step, moved into our frames, on our st
 var phase_off := 0
 
 func _note_frames(host_frame: int) -> void:
-	var off := Engine.get_physics_frames() - host_frame
+	var off: int = mp.belt_tick() - host_frame
 	if not _frame_off_set or off < _frame_off:
 		_frame_off = off
 		_frame_off_set = true
@@ -761,7 +761,7 @@ func _note_frames(host_frame: int) -> void:
 
 
 func _phase(path: Node, ph: Variant) -> bool:
-	if not (ph is Array) or (ph as Array).size() < 4 or not _frame_off_set:
+	if not (ph is Array) or (ph as Array).size() < 4 or not _frame_off_set or mp.belt_steps_by_frame():
 		return false
 	var ln: Variant = path.get("line")
 	if not (ln is Object) or not ("_stagger" in ln):
@@ -1593,7 +1593,7 @@ func _step_lead(path: Variant) -> float:
 	if run == null or not is_instance_valid(run) or not run.has_method("lead_seconds"):
 		return 0.0
 	return clampf(float(run.call("lead_seconds", Engine.get_physics_interpolation_fraction(),
-		Engine.get_physics_frames())), 0.0, 0.25)
+		mp.belt_tick())), 0.0, 0.25)
 
 
 # ------------------------------------------------------------------ belt replay (L2): the belt stream
@@ -2143,7 +2143,7 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 	var ls := PackedFloat32Array()
 	var states := {}
 	var frac := Engine.get_physics_interpolation_fraction()
-	var pf := Engine.get_physics_frames()
+	var pf: int = mp.belt_tick()
 	var known: Dictionary = ps["known"]
 	var sent_n: Dictionary = ps["n"]
 	var sig: Dictionary = ps["sig"]
@@ -3582,7 +3582,7 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 	# re-placed rows were "ahead by < 20 cm")
 	var dt0 := -1.0
 	if lean and core_now and st_exact and cnt + want.size() > 0:
-		dt0 = maxf(float(run.lead_seconds(Engine.get_physics_interpolation_fraction(), Engine.get_physics_frames())), 0.0)
+		dt0 = maxf(float(run.lead_seconds(Engine.get_physics_interpolation_fraction(), mp.belt_tick())), 0.0)
 		if dt0 > ST_STEP_MAX:
 			dt0 = 0.0   # not stepping now (asleep): it stands where it is put
 	# (2026-11-16, st_defer) near our player our core's rows are re-placed right after our core stepped:
@@ -3642,7 +3642,7 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 		var la: Array = []
 		if not locals.is_empty():
 			# our own catches move on our core: drawn from where it draws them now, at its speed
-			var dt1 := float(run.lead_seconds(Engine.get_physics_interpolation_fraction(), Engine.get_physics_frames()))
+			var dt1 := float(run.lead_seconds(Engine.get_physics_interpolation_fraction(), mp.belt_tick()))
 			var f1 := int(run.first())
 			for i in range(f1, f1 + int(run.count())):
 				var q := int(run.seq_of(i))
@@ -3692,7 +3692,7 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 	var exact := script and near_me
 	var dt := 0.0
 	if exact and dt0 < 0.0 and int(run.count()) > 0:
-		dt = float(run.lead_seconds(Engine.get_physics_interpolation_fraction(), Engine.get_physics_frames()))
+		dt = float(run.lead_seconds(Engine.get_physics_interpolation_fraction(), mp.belt_tick()))
 	var ev := not (script and _sw_hidden(path))
 	if lean and hl < 0 and not deferred:
 		var rp0 := sw_reput
@@ -3812,7 +3812,7 @@ var sw_deferred := 0          # test counter
 func _sw_defer_tick() -> void:
 	var disp := _sw_disp()
 	var frac := Engine.get_physics_interpolation_fraction()
-	var pf := Engine.get_physics_frames()
+	var pf: int = mp.belt_tick()
 	for id in _sw_defer.keys():
 		var e: Array = _sw_defer[id]
 		var p: Variant = e[0]
@@ -3975,7 +3975,7 @@ func _sw_rebuild(path: Node, run: Variant, cur: PackedInt32Array, pos: PackedFlo
 	# (st_ins_now) a row kept where our core has it goes in where our core draws it now
 	var dtn := 0.0
 	if now_in:
-		dtn = clampf(float(run.lead_seconds(Engine.get_physics_interpolation_fraction(), Engine.get_physics_frames())), 0.0, ST_STEP_MAX)
+		dtn = clampf(float(run.lead_seconds(Engine.get_physics_interpolation_fraction(), mp.belt_tick())), 0.0, ST_STEP_MAX)
 	var to_s := PackedFloat32Array()
 	var to_v := PackedFloat32Array()
 	var sts: Array = []

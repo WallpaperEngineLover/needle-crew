@@ -7,6 +7,36 @@
 - Fixed: hay a player blew into another player's bucket or wheelbarrow, by the vac's hose or
   straight from the vac, was lost: it was only counted on their own side. The container is now
   handed over first, as it already was for pouring by hand.
+- Fixed: straw thrown by hand or off a fork or spade into another player's bucket or wheelbarrow
+  with a quick click was lost, and the number over the bucket did not change. It only counted
+  while the button was held down.
+- Fixed: hay from the vac's hose aimed at a belt, such as the sell stand's, often bounced off it
+  onto the ground (for the host too; the game itself does this). Our own hose's hay now stays on
+  the belt, and the hose waits with the rest of a big load until the belt has room again.
+- Fixed: drones teleported on guests when they worked far from their pad. How often a guest heard of
+  a drone went by the distance to its pad, not to the drone, and one lost packet then made it jump
+  up to 2 m. Machines whose updates come late now slide instead of jumping as well.
+- Less desync: buildings that differ between host and guest are now always put right, 48 at a time.
+  Before, the repair gave up for five minutes when more than 16 differed, and tried each building
+  only once. The check runs every 5 s instead of every 10 s.
+- Less desync: with many loose items moving at once, guests hear of three times as many per second,
+  and the contents of all buckets and barrows get their turn (a few that changed all the time kept
+  the rest waiting).
+- Fixed: SMOOTH BELTS was off since the game update of 20 December. The game has a new belt drawer
+  and counts belt steps with a clock of its own, which the mod did not know: guests fell back to the
+  game's drawing of their own belts, and rows sent to them were timed with the wrong clock. Guests
+  see the host's belts drawn by the mod again. For the host and in single player the new game
+  version draws belts smoothly itself, so the mod leaves them alone there (the panel says so).
+- Fixed: hay from a guest's vac or its hose vanished when it went into the dump hatch. It now goes
+  to the host's hatch.
+- Fixed: a guest joined with a copy of the host's hose outlet and of the hay in the host's vac.
+- Fixed: no water flowed through a pipe another player ran onto a pulper. The pipe reached the
+  others, the flange it makes on the pulper's drum did not, so on the host the pipe ended at a
+  closed drum and the pulper stayed dry for everybody. Rejoining used to be the only way round it.
+- Fixed: every building a guest placed wiped the host's power tags, power plugs, splitter routes,
+  blueprint groups and own colours for the whole yard, and the empty lists then went to everybody.
+  Buildings from other players are now added with the game's own function for a standing yard,
+  which clears nothing.
 
 ## 1.0.10 (15 December 2026)
 - Fixed: a needle a guest took from a scanner's drawer came back in the drawer (a fault of the

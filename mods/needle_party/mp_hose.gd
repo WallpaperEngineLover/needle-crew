@@ -14,12 +14,24 @@ const LOST_MS := 7000      # no word for this long: its player is gone
 const CONNECTED := 2       # VacHose.State
 const SPRAY := 5           # strands drawn per tick while it throws
 const GROUP := "mp_hose_outlet"
+const BELT_NEAR := 0.7
+const BELT_LIFT := 0.2
+const BELT_AIM_SLACK := 0.25   # the ring may sit on a belt's nose or rail, just off the deck
+const BELT_CALLS := ["_nearest", "_point_at", "basis_at", "path_length", "load_shape", "_occupied",
+	"_clear_within", "_lane_has_room"]
+const BELT_ROOM := 0.15    # more than the belt asks for: a guest's clump boards the host's belt a moment later
+const BELT_STEP := 0.15
+const BELT_TRIES := 21
+const BELT_END := 0.3
 
 var mp: Node
 var world: Node
 var _t := 0.0
 var _last := {}        # what we last said
 var _said_at := 0
+var _held_back: Variant = null
+var _next_throw := 0
+var _reach := 0.3
 var _shown := {}       # peer id -> {node, rope, data, at}
 
 
@@ -29,6 +41,7 @@ func start(mp_node: Node, world_node: Node) -> void:
 
 
 func shutdown() -> void:
+	_hold(null)
 	for id in _shown.keys():
 		_drop(id)
 
@@ -56,18 +69,30 @@ func _process(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
+	_lay_on_belt()
 	for id in _shown:
 		_lay_rope(int(id), _shown[id], delta)
 
 
 # ---------------------------------------------------------------- ours
 
-func _ours() -> Dictionary:
+func _our_hose() -> Variant:
 	var player: Variant = world.get("player") if world != null and is_instance_valid(world) else null
 	var vac: Variant = player.get("yard_vac") if player != null and is_instance_valid(player) else null
 	var hose: Variant = vac.get("hose") if vac != null and is_instance_valid(vac) else null
-	var out: Variant = hose.get("outlet") if hose != null and is_instance_valid(hose) else null
-	if not (out is Node3D) or not is_instance_valid(out) or not (out as Node3D).is_inside_tree():
+	return hose if hose != null and is_instance_valid(hose) else null
+
+
+func _our_outlet() -> Variant:
+	var hose: Variant = _our_hose()
+	var out: Variant = hose.get("outlet") if hose != null else null
+	return out if is_instance_valid(out) and out is Node3D and (out as Node3D).is_inside_tree() else null
+
+
+func _ours() -> Dictionary:
+	var hose: Variant = _our_hose()
+	var out: Variant = _our_outlet()
+	if out == null:
 		return {}
 	var land: Variant = out.get("land")
 	var vfx: Variant = out.get("vfx")
@@ -75,7 +100,7 @@ func _ours() -> Dictionary:
 	return {"at": (out as Node3D).global_position, "yaw": (out as Node3D).global_rotation.y,
 		"land": land if land is Vector3 else (out as Node3D).global_position,
 		"on": int(hose.get("state")) == CONNECTED,
-		"flow": int(out.get("held")) > 0 or (left is float and float(left) > 0.0)}
+		"flow": (int(out.get("held")) > 0 and out != _held_back) or (left is float and float(left) > 0.0)}
 
 
 func _say() -> void:
@@ -88,6 +113,93 @@ func _say() -> void:
 	_last = d
 	_said_at = now
 	mp._rx_vac_hose.rpc(d)
+
+
+# A belt only takes what has stopped falling, and the outlet's clumps come down at ~4 m/s: most
+# bounced off, in a game alone too. So ours are set down on the deck at rest, and the outlet waits
+# while there is no room, as it does over a full bucket.
+func _lay_on_belt() -> void:
+	var out: Variant = _our_outlet() if mp != null and mp.active() else null
+	var landing: Variant = out.get("_landing") if out != null else null
+	var land: Variant = out.get("land") if out != null else null
+	var belt: Node3D = null
+	if landing is Array and land is Vector3 and not bool(out.call("is_flying")) \
+			and ((landing as Array).size() > 0 or int(out.get("held")) > 0) and out.call("receiver") == null:
+		belt = _belt_at(land)
+	var wait := false
+	if belt != null:
+		_set_down(landing, land, belt)
+		var at_s := float(belt._nearest(land)["s"])
+		wait = int(out.get("held")) > 0 and (Time.get_ticks_msec() < _next_throw or _free_deck(belt, at_s, _reach) < 0.0)
+	_hold(out if wait else null)
+
+
+func _hold(out: Variant) -> void:
+	if is_instance_valid(_held_back) and _held_back != out:
+		(_held_back as Node).set_physics_process(true)
+	_held_back = out
+	if out != null:
+		(out as Node).set_physics_process(false)
+
+
+func _set_down(landing: Array, land: Vector3, belt: Node3D) -> void:
+	for e in landing:
+		var rb: Variant = e[0] if e is Array and not (e as Array).is_empty() else null
+		if not is_instance_valid(rb) or not (rb is RigidBody3D) or not (rb as RigidBody3D).is_inside_tree() \
+				or rb.has_meta("mp_laid") or rb.freeze:
+			continue
+		if not rb.has_meta("mp_thrown"):
+			rb.set_meta("mp_thrown", true)
+			_reach = float(belt.call("load_shape", rb)["reach"])
+			_next_throw = Time.get_ticks_msec() + int(1000.0 * (2.0 * _reach + BELT_ROOM + BELT_STEP) / maxf(float(belt.get("drive_speed")), 0.1))
+		if rb.linear_velocity.y > 0.0:
+			continue
+		var at: Vector3 = rb.global_position
+		if Vector2(at.x - land.x, at.z - land.z).length() > BELT_NEAR:
+			continue
+		var near: Dictionary = belt._nearest(at)
+		if float(near["lift"]) > BELT_LIFT:
+			continue
+		var s := _free_deck(belt, float(near["s"]), float(belt.call("load_shape", rb)["reach"]))
+		if s < 0.0:
+			continue
+		rb.set_meta("mp_laid", true)
+		var deck: Basis = belt.basis_at(s)
+		rb.global_transform = Transform3D(Basis(Vector3.UP, rb.global_rotation.y), belt._point_at(s) + deck.y * 0.02)
+		rb.linear_velocity = Vector3.ZERO
+		rb.angular_velocity = Vector3.ZERO
+
+
+# -1: no room. On a spot that is taken the belt kicks the clump off.
+func _free_deck(belt: Node3D, at_s: float, reach: float) -> float:
+	var length := float(belt.path_length())
+	var end := minf(BELT_END, length * 0.5)
+	for i in BELT_TRIES:
+		var off := BELT_STEP * ((i + 1) / 2) * (1.0 if i % 2 == 1 else -1.0)
+		var s := clampf(at_s + off, end, length - end)
+		if not bool(belt._occupied(s, 0.0, reach + BELT_ROOM)) and bool(belt._clear_within(s, reach + BELT_ROOM)) \
+				and bool(belt._lane_has_room(s, 0.0)):
+			return s
+	return -1.0
+
+
+func _belt_at(at: Vector3) -> Node3D:
+	var best: Node3D = null
+	var best_d := BELT_AIM_SLACK
+	for p in BeltPath._live:
+		if not is_instance_valid(p) or not (p as Node3D).is_inside_tree() \
+				or not BELT_CALLS.all(func(m: String) -> bool: return p.has_method(m)):
+			continue
+		var near: Dictionary = p._nearest(at)
+		var on: Vector3 = p._point_at(float(near["s"]))
+		var d := on.distance_to(at)
+		if absf(float(near["side"])) <= Cfg.BELT_WIDTH * 0.5:
+			var along: Vector3 = p.basis_at(float(near["s"])).z
+			d = maxf(absf(float(near["lift"])), absf((at - on).dot(along)))
+		if d < best_d:
+			best = p
+			best_d = d
+	return best
 
 
 # ---------------------------------------------------------------- theirs

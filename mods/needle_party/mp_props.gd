@@ -16,7 +16,8 @@ const CENSUS_TICK := 6.0
 const MOVE_EPS := 0.005
 const BASIS_EPS := 0.01
 const MOVE_BUDGET := 60
-const STATE_BUDGET := 20
+const MOVE_PACKETS := 3
+const STATE_BUDGET := 40
 const RESET_BATCH := 30
 const SMOOTH := 16.0
 # tool items and the avatar tool that draws them, see _hide_held_tools
@@ -384,6 +385,7 @@ func _puppet(item: Node) -> void:
 	item.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
 	item.freeze = true
 	item.set_physics_process(false)
+	_note_told(item)
 	# a new hay tuft starts with no collision layer and gets it back in its own
 	# physics tick once no straw is inside it; that tick is off on a copy, so the
 	# copy stayed out of everyone's aim and only its maker could pick it up
@@ -1055,9 +1057,15 @@ func _claim_in_reach() -> void:
 # a second old. The old owner sends what it really holds; put the difference right.
 var _fill_at := {}  # mp id -> what a container held as we took it
 
+# What its owner last told us, not what is in our copy: a vac can have put hay in it already.
+func _note_told(it: Node) -> void:
+	if _is_a(it, "HayContainer"):
+		it.set_meta("mp_told", int(it.get("stored")))
+
+
 func _note_fill(id: int, it: Node) -> void:
 	if _is_a(it, "HayContainer"):
-		_fill_at[id] = int(it.get("stored"))
+		_fill_at[id] = int(it.get_meta("mp_told", it.get("stored")))
 
 
 func on_fill(id: int, stored: int) -> void:
@@ -1077,6 +1085,20 @@ func on_fill(id: int, stored: int) -> void:
 const CATCH_REACH := 3.0
 const CATCH_GIVE_BACK_MS := 3000
 const CATCH_RETAKE_MS := 1000
+const THROW_REACH := 5.0
+var _straw_load := {}
+
+# A click throws the whole load at once: by our next look the button is up and the hand empty, so
+# nobody took the bucket over and the straw was lost. The smaller load tells it in time.
+func _just_threw(pl: Node) -> bool:
+	var threw := false
+	for part in [["hand", "count"], ["shovel", "carried_strands"], ["pitchfork", "carried_strands"]]:
+		var tool: Variant = pl.get(part[0])
+		var n := int(tool.call(part[1])) if tool != null and is_instance_valid(tool) and tool.has_method(part[1]) else 0
+		threw = threw or n < int(_straw_load.get(part[0], 0))
+		_straw_load[part[0]] = n
+	return threw
+
 
 func _catch_tick() -> void:
 	var pl: Variant = world.get("player")
@@ -1098,16 +1120,18 @@ func _catch_tick() -> void:
 	# the right button tips a held bucket, and a spade empties its blade with it
 	var pouring: bool = has_hay and pl.has_method("pour_intent") and bool(pl.call("pour_intent"))
 	var working: bool = (blade or in_hand) and Input.is_action_pressed("primary")
-	if pouring or working:
+	var threw := _just_threw(pl)
+	if pouring or working or threw:
 		var eye: Vector3 = pl.eye_position()
 		var look: Vector3 = pl.look_direction()
-		var cone := 0.0 if pouring else 0.5
+		var cone := 0.0 if pouring or threw else 0.5
+		var reach := THROW_REACH if threw else CATCH_REACH
 		for id in _by_id.keys():
 			var it: Variant = _by_id[id]
 			if it == held or not _may_catch(id, it):
 				continue
 			var to: Vector3 = (it as Node3D).global_position - eye
-			if to.length() > CATCH_REACH or to.normalized().dot(look) < cone:
+			if to.length() > reach or to.normalized().dot(look) < cone:
 				continue
 			_catch_into(id, it, now)
 	for it in _vac_fills(pl):
@@ -1154,7 +1178,8 @@ func _vac_fills(pl: Node) -> Array:
 	var end: Variant = hose.get("outlet") if hose != null and is_instance_valid(hose) else null
 	if end != null and is_instance_valid(end) and end.has_method("receiver"):
 		var parcels: Variant = hose.get("_parcels")
-		if pouring or int(end.get("held")) > 0 or (parcels is Array and not (parcels as Array).is_empty()):
+		var fed: bool = hose.has_method("is_on") and bool(hose.call("is_on")) and int(vac.call("fill")) > 0
+		if pouring or fed or int(end.get("held")) > 0 or (parcels is Array and not (parcels as Array).is_empty()):
 			out.append(end.call("receiver"))
 	return out.filter(func(n: Variant) -> bool: return n is Node and is_instance_valid(n))
 
@@ -1608,6 +1633,7 @@ func _move_tick() -> void:
 	var total := keys.size()
 	var start := _move_at % maxi(total, 1)
 	var walked := 0
+	var packets := 0
 	while walked < total:
 		var id: int = keys[(start + walked) % total]
 		walked += 1
@@ -1625,7 +1651,12 @@ func _move_tick() -> void:
 		ids.append(id)
 		xfs.append(xf)
 		if ids.size() >= MOVE_BUDGET:
-			break
+			mp._rx_prop_move.rpc(ids, xfs)
+			ids = PackedInt64Array()
+			xfs = []
+			packets += 1
+			if packets >= MOVE_PACKETS:
+				break
 	_move_at = (start + walked) % maxi(total, 1)
 	if ids.size() > 0:
 		mp._rx_prop_move.rpc(ids, xfs)
@@ -1668,11 +1699,21 @@ func _send_rests() -> void:
 		mp._rx_prop_rest.rpc(ids, xfs)
 
 
+var _state_at := 0
+
 func _state_tick() -> void:
 	_send_rests()
 	var ids := PackedInt64Array()
 	var states: Array = []
-	for id in _by_id:
+	# by turns: items that change all the time (buckets being filled) took the whole budget and
+	# the ones after them never got their turn
+	var keys: Array = _by_id.keys()
+	var total := keys.size()
+	var start := _state_at % maxi(total, 1)
+	var walked := 0
+	while walked < total:
+		var id: int = keys[(start + walked) % total]
+		walked += 1
 		var it: Variant = _by_id[id]
 		if it == null or not is_instance_valid(it) or not _mine(id):
 			continue
@@ -1685,6 +1726,7 @@ func _state_tick() -> void:
 		states.append(st)
 		if ids.size() >= STATE_BUDGET:
 			break
+	_state_at = (start + walked) % maxi(total, 1)
 	if ids.size() > 0:
 		mp._rx_prop_state.rpc(ids, states)
 
@@ -1888,6 +1930,7 @@ func on_state(sender: int, ids: PackedInt64Array, states: Array) -> void:
 			continue
 		var st: Dictionary = states[i]
 		it.from_state(st)
+		_note_told(it)
 		it.needle_index = int(st.get("needle", -1))
 		_note_held(id, st)
 

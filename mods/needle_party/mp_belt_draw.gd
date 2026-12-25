@@ -27,6 +27,8 @@ extends Node
 #     compares our drawing with the game's own on a few belts near the player; on a fault smooth
 #     drawing goes off until the game is started again (the drawer's own offsets back at once, no
 #     restart), with one log line saying why. Script errors in this file do the same on any build.
+#   - "native": game builds from 20 December 2026 on draw their belts smoothly in the game's own
+#     library, with no record pool to correct (dev/mp_flowtest.gd), so this file leaves them alone.
 #   - the state for the panel (panel_state) and the anonymous logs (report_lines, one "belt min"
 #     line a minute, the belt events), so a log says for sure what ran and why.
 
@@ -105,7 +107,7 @@ var _cost: PackedInt32Array = PackedInt32Array()
 var _cost_i := 0
 
 # ---- state (panel, logs)
-var state := "wait"          # wait, active, probation, off_setting, off_update, off_problem
+var state := "wait"          # wait, active, probation, native, off_setting, off_update, off_problem
 var why := ""                # the reason, for the logs ("" when active)
 var core_version := ""       # our native belt core (dev builds only; the release has none)
 var game_build := ""
@@ -160,6 +162,27 @@ func _process(_d: float) -> void:
 			mp.perf("belt_draw", us)
 
 
+var _native := -1
+var _pool_script: Variant = null
+
+func _is_native() -> bool:
+	if _native < 0:
+		_native = 0 if (BeltRunBatch as Script).has_script_method("pool_wanted") else 1
+		if _native == 1:
+			drawer = "native"
+			event("belt smooth: the game draws its belts itself (native drawer)")
+	return _native == 1
+
+
+func _pool_now() -> Variant:
+	if _pool_script == null:
+		_pool_script = false
+		for c in ProjectSettings.get_global_class_list():
+			if String(c.get("class", "")) == "BeltRecordPool":
+				_pool_script = load(String(c.get("path", "")))
+	return _pool_script.get("instance") if _pool_script is Script else null
+
+
 func _process_inner(now: int) -> void:
 	if mp == null or not is_instance_valid(mp):
 		return
@@ -172,6 +195,11 @@ func _process_inner(now: int) -> void:
 		if _on:
 			_clear()
 		_set_state("off_problem", "problem found: " + fault)
+		return
+	if _is_native():
+		if game_build == "" and mp.has_method("game_build"):
+			game_build = str(mp.call("game_build"))
+		_set_state("native", "")
 		return
 	if _scan_i >= 0:
 		_find()
@@ -294,11 +322,11 @@ func _poll(ptick: int) -> void:
 # Pool: our offset for each belt whose free group is held at its room this frame, then the state
 # texture once. The pool's own array is left as it is: its next frame starts from its own numbers.
 func _frame_pool() -> void:
-	var pool: Variant = BeltRecordPool.instance
+	var pool: Variant = _pool_now()
 	if pool == null or not is_instance_valid(pool):
 		return
 	var frac: float = Engine.get_physics_interpolation_fraction() if BeltRunBatch.pinned_frac < 0.0 else BeltRunBatch.pinned_frac
-	var ptick := Engine.get_physics_frames()
+	var ptick: int = mp.belt_tick()
 	var buf: PackedFloat32Array = pool._state
 	var size := buf.size()
 	var any := false
@@ -357,7 +385,7 @@ func _upload(pool: Variant, buf: PackedFloat32Array) -> void:
 # belt; bent belts write every row and keep the game's drawing.
 func _frame_batch() -> void:
 	var frac: float = Engine.get_physics_interpolation_fraction() if BeltRunBatch.pinned_frac < 0.0 else BeltRunBatch.pinned_frac
-	var ptick := Engine.get_physics_frames()
+	var ptick: int = mp.belt_tick()
 	var tw := Time.get_ticks_usec()
 	var jitter := test_fault == "jitter"
 	_poll(ptick)
@@ -444,8 +472,8 @@ func _find() -> void:
 		var wid := (w as Object).get_instance_id()
 		if probation and fault == "" and wid != _probation_world and _api == 1:
 			_start_probation(wid)
-		drawer = "pool" if BeltRunBatch.pool_wanted() else "batch"
-		var reg: Variant = BeltRecordPool.instance if drawer == "pool" else BeltRunBatch.instance
+		drawer = "pool" if bool((BeltRunBatch as Script).call("pool_wanted")) else "batch"
+		var reg: Variant = _pool_now() if drawer == "pool" else BeltRunBatch.instance
 		_scan_by_run = reg.get("_by_run") if reg != null and is_instance_valid(reg) and reg.get("_by_run") is Dictionary else {}
 		_scan_eye = (me as Node3D).global_position
 		_scan_planes.clear()
@@ -555,7 +583,7 @@ func debug_entries(n: int) -> Array:
 func _clear() -> void:
 	_on = false
 	if drawer == "pool":
-		var pool: Variant = BeltRecordPool.instance
+		var pool: Variant = _pool_now()
 		if pool != null and is_instance_valid(pool) and _was_over:
 			_upload(pool, pool._state)   # the drawer's own offsets on the screen again
 	elif drawer == "batch":
@@ -606,7 +634,7 @@ func _check(now: int) -> bool:
 	var miss := _api_missing(run)
 	var drawer_ok := drawer != ""
 	if drawer == "pool":
-		var pool: Variant = BeltRecordPool.instance
+		var pool: Variant = _pool_now()
 		if pool == null or not is_instance_valid(pool):
 			miss.append("BeltRecordPool.instance")
 		else:
@@ -815,7 +843,7 @@ func cost_stats() -> Dictionary:
 
 # ------------------------------------------------------------------ panel and logs
 
-# the state the panel shows: active, watch (probation), update, problem, nocore, off, wait
+# the state the panel shows: active, native, watch (probation), update, problem, nocore, off, wait
 func panel_state() -> String:
 	if mp == null or mp.get("belt_smooth") != true:
 		return "off"
@@ -826,6 +854,8 @@ func panel_state() -> String:
 		return "update"
 	if state == "wait":
 		return "wait"
+	if state == "native" and str(rs[0]) != "on" and str(rs[0]) != "probation":
+		return "native"
 	if probation or str(rs[0]) == "probation":
 		return "watch"
 	return "active"
@@ -842,6 +872,8 @@ func _replay_state() -> Array:
 
 
 func smooth_text() -> String:
+	if state == "native":
+		return "not needed (the game's own drawer)"
 	if state == "active" or state == "probation":
 		if state == "probation":
 			return "probation (%d s left)" % maxi(0, (_probation_end - Time.get_ticks_msec()) / 1000)

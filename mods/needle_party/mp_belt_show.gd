@@ -42,7 +42,7 @@ const VIS_MOVE := 0.25        # m of camera move (the rest of VIS_PAD is for tur
 const COST_N := 600
 const ERR_MAX := 3            # our frames that did not finish before it is a fault
 const INITIAL := 64
-const BATCH_API := ["watch", "unwatch", "pool_wanted"]
+const BATCH_API := ["watch", "unwatch"]
 const MIRROR_API := ["first", "count", "seq_of", "row_group", "rel_of", "s_of", "speed_of", "row_room",
 	"draw_into", "lead_seconds", "record"]
 # per belt flags (_bfl)
@@ -409,7 +409,7 @@ func stats() -> Dictionary:
 	return {"active": active, "mirror": mirror, "fault": fault, "belts_hidden": _belts.size(),
 		"belts_drawn": belts_drawn, "rows_drawn": rows_drawn, "rows_written": rows_written, "slots": slots,
 		"groups": _order.size(), "rewatched": rewatched, "bad_kinds": _kd_why.duplicate(), "frames": _cost_i,
-		"drawer": ("pool" if bool(_batch.call("pool_wanted")) else "batch") if _batch != null else "",
+		"drawer": _drawer_name(),
 		"headless": _headless, "has_ver": _has_ver, "takes": takes, "belts_far": nf, "chg_on": _chg_on, "belts_act": _nact,
 		"ms_p50": _pct(c, 0.5), "ms_p99": _pct(c, 0.99), "ms_max": _pct(c, 1.0),
 		"mirror_src_ms_p50": _pct(m, 0.5), "mirror_src_ms_p99": _pct(m, 0.99)}
@@ -595,7 +595,7 @@ func _round_prep() -> void:
 	_wd_p = null
 	var inst: Variant = _batch.get("instance") if _batch != null else null
 	if inst != null and is_instance_valid(inst):
-		var d: Variant = inst.get("_by_run")
+		var d: Variant = _run_list(inst)
 		if d is Dictionary:
 			_wd_b = d
 	if _pool != null:
@@ -722,10 +722,23 @@ func _show(b: Belt) -> void:
 		mp.belt_draw.forget_path(b.path)
 
 
+# the batch class's list of its belts (game builds from 20 December 2026 on call it _frame_runs)
+func _run_list(inst: Object) -> Variant:
+	return inst.get("_frame_runs") if "_frame_runs" in inst else inst.get("_by_run")
+
+
+func _drawer_name() -> String:
+	if _batch == null:
+		return ""
+	if not (_batch as Script).has_script_method("pool_wanted"):
+		return "native"
+	return "pool" if bool(_batch.call("pool_wanted")) else "batch"
+
+
 func _watched(run: Object) -> bool:
 	var inst: Variant = _batch.get("instance")
 	if inst != null and is_instance_valid(inst):
-		var d: Variant = inst.get("_by_run")
+		var d: Variant = _run_list(inst)
 		if d is Dictionary and (d as Dictionary).has(run):
 			return true
 	if _pool != null:
@@ -2231,7 +2244,7 @@ func _mirror_fill(b: Belt, now: float) -> void:
 		var pinned: Variant = _batch.get("pinned_frac")
 		if pinned is float and float(pinned) >= 0.0:
 			frac = float(pinned)
-		var dt := float(run.lead_seconds(frac, Engine.get_physics_frames()))
+		var dt := float(run.lead_seconds(frac, mp.belt_tick()))
 		r.t0 = now - dt * 1000.0
 		r.until = now + 1000000.0
 		r.et = 0.0

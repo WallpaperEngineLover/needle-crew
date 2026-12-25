@@ -830,7 +830,7 @@ func core_gap(center: Vector3, radius: float, detail := 0) -> Dictionary:
 	var tkey := {}    # seq -> belt key (table), for the worst example
 	var ckey := {}
 	var frac := Engine.get_physics_interpolation_fraction()
-	var ptick := Engine.get_physics_frames()
+	var ptick: int = bs.mp.belt_tick() if bs != null and is_instance_valid(bs) else Engine.get_physics_frames()
 	for pid in _recs:
 		var r: Rec = _recs[pid]
 		if not _in_zone(r, c2, radius) or not r.fed:

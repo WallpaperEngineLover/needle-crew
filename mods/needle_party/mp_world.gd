@@ -1091,7 +1091,7 @@ func _scan_builds() -> Dictionary:
 	if builds == null:
 		return out
 	for d in builds.to_array():
-		# the clock and paint tables sit in the same list, but they are tables
+		# the yard's tables sit in the same list, but they are tables
 		# (mp_tables sends them), not buildings
 		if d is Dictionary and not TABLE_ROWS.has(str(d.get("type", ""))):
 			out[_bkey(d)] = d
@@ -1141,15 +1141,18 @@ func _flush_builds() -> void:
 # found with two T-splitters standing inside two T-joiners, left over from something
 # the host had already changed. They would have stayed until the next load. So the host
 # says what its list adds up to, and a guest that stays different asks for the list and
-# puts itself right. One try per building: if a list is written a little differently
-# on the other PC, nothing goes up and down for ever.
-const BUILD_CHECK := 10.0
-const BUILD_FIX_MAX := 16      # more than this is not a few strays
+# puts itself right. A few tries per building until both sides match again: if a list is
+# written a little differently on the other PC, nothing goes up and down for ever.
+const BUILD_CHECK := 5.0
+const BUILD_FIX_STEP := 48
+const BUILD_FIX_TRIES := 2
+const BUILD_STRAYS := 16       # more extra ones than this with half our yard gone: the host is loading
 const BUILD_BACK_OFF := -30    # nothing we may touch: ask again in about five minutes
 const BUILD_QUIET_MS := 5000   # what we just built may still be on its way
 var _build_check_t := 0.0
 var _build_off := 0            # guest: checks in a row that did not match
-var _build_fixed := {}         # guest: put right once, never touched again
+var _build_fixed := {}
+var _build_more := false
 var _flushed_at := -100000     # when our last builds went out
 
 
@@ -1165,6 +1168,7 @@ func on_builds_check(total: int) -> void:
 		return
 	if total == _bkeys_total():
 		_build_off = 0
+		_build_fixed.clear()
 		return
 	_build_off += 1
 	if _build_off >= 2:
@@ -1189,25 +1193,28 @@ func on_builds_list(keys: PackedStringArray) -> void:
 		theirs[k] = true
 	var extra: Array = []
 	for k in _bkeys:
-		if not theirs.has(k) and not _build_fixed.has(k):
+		if not theirs.has(k) and int(_build_fixed.get(k, 0)) < BUILD_FIX_TRIES:
 			extra.append(k)
 	var missing := PackedStringArray()
 	for k in keys:
-		if not _bkeys.has(k) and not _build_fixed.has(k):
+		if not _bkeys.has(k) and int(_build_fixed.get(k, 0)) < BUILD_FIX_TRIES:
 			missing.append(k)
 	mp.trace.note("builds differ from the host: %d extra here %s, %d missing here %s" % [extra.size(), str(extra.slice(0, 4)), missing.size(), str(missing.slice(0, 4))])
 	if extra.is_empty() and missing.is_empty():
 		_build_off = BUILD_BACK_OFF
 		return
-	if extra.size() + missing.size() > BUILD_FIX_MAX:
+	if extra.size() > BUILD_STRAYS and extra.size() * 2 > _bkeys.size():
 		_build_off = BUILD_BACK_OFF
 		return
+	_build_more = extra.size() + missing.size() > BUILD_FIX_STEP
+	extra = extra.slice(0, BUILD_FIX_STEP)
+	missing = missing.slice(0, BUILD_FIX_STEP - extra.size())
 	var removes: Array = []
 	for k in extra:
-		_build_fixed[k] = true
+		_build_fixed[k] = int(_build_fixed.get(k, 0)) + 1
 		removes.append(_bkeys[k])
 	for k in missing:
-		_build_fixed[k] = true
+		_build_fixed[k] = int(_build_fixed.get(k, 0)) + 1
 	if not missing.is_empty():
 		mp._rx_builds_want.rpc_id(1, missing)
 	if not removes.is_empty():
@@ -1251,6 +1258,9 @@ func on_builds(adds: Array, removes: Array) -> void:
 	mp.trace.note("builds end")
 	if _is_client():
 		_freeze_client_machines()
+		if _build_more:
+			_build_more = false
+			mp._rx_builds_list_ask.rpc_id(1)
 
 
 func _types_of(dicts: Array) -> String:
@@ -1373,7 +1383,8 @@ const BUILD_EXTRAS := ["demo_withheld"]
 # everybody. An empty stand-in takes the reset while the loader runs (a real
 # reset could also hand needles in a socket back out).
 const CLEARED_TABLES := ["clocks", "machine_paint"]
-const TABLE_ROWS := ["machine_clocks", "machine_paint"]
+const TABLE_ROWS := ["machine_clocks", "machine_paint", "power_tags", "power_plugs",
+	"blueprint_groups", "splitter_routes"]
 
 
 # A belt gate sits on a belt that is already standing. The game's loader looks for that belt
@@ -1450,7 +1461,15 @@ func _any_belt_side(nodes: Array) -> bool:
 	return false
 
 
+# from_array() below starts with clear(), which also empties the yard's power tags, plugs, routes,
+# groups and own colours, and mp_tables then sent the empties to everybody. add_rows() clears nothing.
 func _add_rows(dicts: Array) -> void:
+	if builds.has_method("add_rows"):
+		var t0 := Time.get_ticks_usec()
+		builds.add_rows(dicts)
+		_tap_pulpers()
+		mp.perf("builds.load", Time.get_ticks_usec() - t0)
+		return
 	var parked := {}
 	for a in BUILD_ARRAYS + BUILD_EXTRAS:
 		var arr: Variant = builds.get(a)
@@ -1528,6 +1547,7 @@ func _add_rows(dicts: Array) -> void:
 		builds.rebuild_junctions()
 	mp.perf("builds.junctions", Time.get_ticks_usec() - tb)
 	tb = Time.get_ticks_usec()
+	_tap_pulpers()
 	builds.rebuild_water_joints()
 	builds.fit_posts_to_decks()
 	builds.share_joints()
@@ -1535,6 +1555,17 @@ func _add_rows(dicts: Array) -> void:
 	tb = Time.get_ticks_usec()
 	builds.changed.emit()
 	mp.perf("builds.changed", Time.get_ticks_usec() - tb)
+
+
+# A pipe onto a standing pulper also puts a flange on its drum, and that never goes out as a row:
+# the other side's pulper stayed dry. The game's own load pass makes the flanges the pipes ask for.
+func _tap_pulpers() -> void:
+	var drums: Variant = builds.get("pulpers")
+	if not (drums is Array):
+		return
+	for p in drums:
+		if is_instance_valid(p) and p.has_method("adopt_loose_ends"):
+			p.adopt_loose_ends()
 
 
 # Stopping a machine takes more than process_mode, and since the factory clock
@@ -2097,10 +2128,14 @@ func build_payload(_pid: int) -> Dictionary:
 	var belts: Dictionary = {}
 	if world.has_method("_belts_to_dict"):
 		belts = world._belts_to_dict()
+	# our own vac's hay and hose outlet: every guest that joined had a copy of both
+	var gs: Dictionary = GameState.to_dict()
+	gs.erase("vac_fill")
+	gs.erase("vac_outlet")
 	var out := {
 		"version": SaveManager.FORMAT_VERSION,
 		"pile_shape_version": SaveManager.current_pile_shape_version,
-		"state": GameState.to_dict(),
+		"state": gs,
 		"heights": field.heights,
 		"player": xf,
 		"buildings": builds.to_array(),
@@ -2534,12 +2569,15 @@ func _on_needle_found(_index: int, _pos: Vector3) -> void:
 		mp._rx_event.rpc("needle", {})
 
 
-func on_event(id: int, kind: String, _data: Dictionary) -> void:
+func on_event(id: int, kind: String, data: Dictionary) -> void:
 	match kind:
 		"needle":
 			toast(mp.t("needle_found") % mp.player_name(id))
 		"cheated":
 			mp.on_guest_cheated(id)
+		"hatch_hay":
+			if machines_sync != null:
+				machines_sync.on_hatch_hay(data)
 
 
 func toast(text: String, seconds: float = 3.5) -> void:

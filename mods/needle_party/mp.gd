@@ -2315,6 +2315,32 @@ func game_branch() -> String:
 # copies can pretend another build with the environment variable NP_GAME_BUILD.
 var _build_cache: Variant = null
 
+# The tick the game's belts count in (run.stepped_tick, lead_seconds). Builds from 20 December 2026
+# on step the factory once per drawn frame with a clock of its own; before, it was the physics frame.
+var _belt_clock: Variant = null
+
+func _find_belt_clock() -> Variant:
+	if _belt_clock == null:
+		_belt_clock = false
+		for c in ProjectSettings.get_global_class_list():
+			if String(c.get("class", "")) == "FactoryClock":
+				var s: Variant = load(String(c.get("path", "")))
+				if s is Script and (s as Script).has_script_method("now_tick"):
+					_belt_clock = s
+	return _belt_clock
+
+
+func belt_tick() -> int:
+	var c: Variant = _find_belt_clock()
+	return int(c.call("now_tick")) if c is Script else Engine.get_physics_frames()
+
+
+# true: the factory's steps follow this PC's frame rate, so no two PCs count the same ticks
+func belt_steps_by_frame() -> bool:
+	var c: Variant = _find_belt_clock()
+	return c is Script and c.get("frame_step") == true
+
+
 func game_build() -> String:
 	if _build_cache != null:
 		return _build_cache

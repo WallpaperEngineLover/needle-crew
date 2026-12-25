@@ -2437,6 +2437,7 @@ func _smooth_state_text() -> String:
 		key = str(bd.call("panel_state"))
 	var now: String = {
 		"active": mp.t_or("belt_state_active", "Now: active"),
+		"native": mp.t_or("belt_state_native", "Now: active (this game version draws belts smoothly itself)"),
 		"watch": mp.t_or("belt_state_watch", "Now: active (new game version, being checked)"),
 		"update": mp.t_or("belt_state_update", "Now: off (game update - normal belts)"),
 		"problem": mp.t_or("belt_state_problem", "Now: off (problem found - normal belts)"),

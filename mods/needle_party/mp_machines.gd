@@ -880,6 +880,7 @@ func _process_inner(delta: float) -> void:
 		_watch_banks()
 		mp.perf("machines.banks", Time.get_ticks_usec() - _tp_guest)
 		_tp_guest = Time.get_ticks_usec()
+		_hand_hatch_hay(delta)
 		_drain_fields()
 		mp.perf("machines.drain_fields", Time.get_ticks_usec() - _tp_guest)
 		_tp_guest = Time.get_ticks_usec()
@@ -979,6 +980,13 @@ func _near_within(at: Vector3, watchers: Array, r: float) -> bool:
 	return false
 
 
+func _flying_at(n: Node) -> Variant:
+	if not ("_parked" in n) or not ("_phase" in n) or bool(n.get("_parked")):
+		return null
+	var body: Variant = n.get("_model")
+	return (body as Node3D).global_position if body is Node3D and is_instance_valid(body) and (body as Node3D).is_inside_tree() else null
+
+
 func _send_poses() -> void:
 	var watchers := _watchers()
 	if watchers.is_empty():
@@ -1005,12 +1013,17 @@ func _send_poses() -> void:
 		if nn == null or not is_instance_valid(nn) or not (nn as Node3D).is_inside_tree():
 			continue
 		var at := (nn as Node3D).global_position
-		if _near(at, watchers):
+		# by its pad, a drone working 60 m from it got 2.5-5 poses a second right next to a guest,
+		# and one lost packet made it jump 2 m
+		var flies: Variant = _flying_at(nn as Node)
+		if _near(at, watchers) or (flies != null and _near(flies, watchers)):
 			near_k.append(key)
 			continue
 		if _pose_second:
 			continue   # far ones: once per whole tick, in its first half
 		var every := MID_POSE_EVERY if _near_within(at, watchers, FAR_RANGE) else FAR_POSE_EVERY
+		if flies != null:
+			every = 1
 		# by the same turn as the full refresh below, so a far one still gets its full one
 		if posmod(_full_phase - absi(String(key).hash()), every) == 0:
 			due_k.append(key)
@@ -2286,6 +2299,55 @@ func _apply_marks(n: Node, v: Variant) -> void:
 			n.call("_add_mark", int(index), data, n.call("_body_of", int(index)))
 
 
+# A guest's hatch is stopped and its count is the host's: hay a guest's vac put in was gone at the
+# host's next word. What is in it above the host's count goes to the host's hatch.
+const HATCH_HAND_TICK := 0.1
+const HATCH_HAND_MAX := 500
+var _hatch_hay := {}
+var _hatch_t := 0.0
+
+func _hand_hatch_hay(delta: float) -> void:
+	var hatches: Variant = builds.get("dump_hatches") if builds != null and is_instance_valid(builds) else null
+	if not (hatches is Array):
+		return
+	for h in hatches:
+		if h == null or not is_instance_valid(h):
+			continue
+		if not h.has_meta("mp_told"):
+			h.set_meta("mp_told", int(h.get("stored")))
+		var more := int(h.get("stored")) - int(h.get_meta("mp_told"))
+		if more > 0:
+			_hatch_hay[h] = int(_hatch_hay.get(h, 0)) + more
+			h.set("stored", int(h.get_meta("mp_told")))
+	_hatch_t += delta
+	if _hatch_t < HATCH_HAND_TICK or _hatch_hay.is_empty() or not mp.linked():
+		return
+	_hatch_t = 0.0
+	for h in _hatch_hay:
+		if is_instance_valid(h):
+			mp._rx_event.rpc_id(1, "hatch_hay", {"at": (h as Node3D).global_position, "n": int(_hatch_hay[h])})
+	_hatch_hay.clear()
+
+
+func on_hatch_hay(data: Dictionary) -> void:
+	var at: Variant = data.get("at")
+	var n := clampi(int(data.get("n", 0)), 0, HATCH_HAND_MAX)
+	var hatches: Variant = builds.get("dump_hatches") if builds != null and is_instance_valid(builds) else null
+	if not mp.is_host or not (at is Vector3) or n <= 0:
+		return
+	if hatches is Array:
+		for h in hatches:
+			if h != null and is_instance_valid(h) and (h as Node3D).global_position.distance_to(at) < KEY_SLACK:
+				n -= int(h.call("take_loose", n))
+				break
+	var props: Variant = world.get("props")
+	while n > 0 and props != null and is_instance_valid(props):
+		var k := mini(n, int(Cfg.TUFT_MAX))
+		if props.call("spawn", "hay_tuft", Transform3D(Basis(), (at as Vector3) + Vector3(randf_range(-0.6, 0.6), 1.5, randf_range(-0.6, 0.6))), {"strands": k}) == null:
+			break
+		n -= k
+
+
 # A guest's power grid runs on the guest. It divides what the generators make by
 # what its machines draw, and what they made used to be the host's number. Any
 # difference in the demand, a clock, a cable, a machine that had just switched,
@@ -2357,6 +2419,8 @@ func _apply_jam(n: Node, v: Variant) -> void:
 # Go through the machine's own setter when it has one: several of them repaint
 # lamps or dials from there.
 func _apply_field(n: Node, f: String, v: Variant) -> void:
+	if f == "stored" and n.has_meta("mp_told"):
+		n.set_meta("mp_told", int(v))
 	if f == "_jam":
 		_apply_jam(n, v)
 		return
@@ -3265,12 +3329,17 @@ func _set_claw(key: String, c: int) -> void:
 
 const SHOW_BEHIND_MS := 200.0
 const SHOW_BEHIND_MAX_MS := 900.0
+const BEHIND_RATE := 0.15
+var _behind := {}
+var _played_at := 0.0
 var _gap_ms := {}     # guest: key -> how far apart its pose words come (host ms, smoothed)
 var _last_word := {}  # guest: key -> host ms of its last pose word
 const SAMPLES_MIN := 2
 const SAMPLES_MAX := 16
 const KEEP_BACK_MS := SHOW_BEHIND_MAX_MS + 250.0  # history kept per part, host ms
 const HOLD_GAP_MS := 700.0
+const HOLD_STEP_M := 0.6      # further than this in one tick is no start from standing: words were late
+const HOLD_SPEED := 8.0
 var _pose_off := INF        # guest: local ms - host ms of the quickest message lately
 var _pbuf := {}             # guest: key -> {part id: [[host ms, Transform3D], ...]}
 
@@ -3300,7 +3369,11 @@ func _add_sample(key: String, id: int, t: float, to: Transform3D, now_xf: Transf
 			# it stood still in between: hold it until just before this pose. Not sooner: with
 			# many machines near, one machine's poses can come 0.3-0.5 s apart while it moves,
 			# and holding it then made it stop and go (robot arms, measured)
-			list.append([t - TICK * 1000.0, last[1]])
+			var far := (last[1] as Transform3D).origin.distance_to(to.origin)
+			var slide := TICK * 1000.0
+			if far > HOLD_STEP_M:
+				slide = clampf(far / HOLD_SPEED * 1000.0, slide, t - float(last[0]) - 1.0)
+			list.append([t - slide, last[1]])
 	list.append([t, to])
 	# (2026-11-14) keep what covers the time being shown (SHOW_BEHIND_MS back) and a bit more,
 	# not a fixed count: with poses every ~55 ms, 4 samples reached back 165 ms only. The
@@ -3652,12 +3725,21 @@ func _play_samples() -> void:
 	if _pbuf.is_empty() or _pose_off == INF:
 		return
 	var rt0 := _host_ms() - _pose_off
+	var since := clampf(_host_ms() - _played_at, 0.0, 100.0)
+	_played_at = _host_ms()
 	for key in _pbuf.keys():
 		# (2026-11-14) shown far enough back for how often this machine's poses come: the ones
 		# out of RANGE get theirs 5 or 2.5 times a second, and 200 ms back the newest sample
 		# had often not come yet: the arm stood until it did (robot arms 36 m off: no sample
 		# ahead in 45% of the frames they moved in, 82% moving against the host's 91%)
-		var rt := rt0 - clampf(float(_gap_ms.get(key, 0.0)) * 1.6, SHOW_BEHIND_MS, SHOW_BEHIND_MAX_MS)
+		# (a drone crosses the open yard fast, where one lost packet shows as a jump: room for two)
+		var gaps := 3.2 if String(_group.get(key, "")) == "hay_drones" else 1.6
+		var want := clampf(float(_gap_ms.get(key, 0.0)) * gaps, SHOW_BEHIND_MS, SHOW_BEHIND_MAX_MS)
+		# taken over at once, every word a little early or late moved the time shown by up to 60 ms,
+		# a jump of a metre for a fast drone
+		var behind := move_toward(float(_behind.get(key, want)), want, since * BEHIND_RATE)
+		_behind[key] = behind
+		var rt := rt0 - behind
 		var parts := _parts_of(key)
 		var slot := _slot_of(key)
 		var ids: Dictionary = _pbuf[key]
@@ -3694,3 +3776,4 @@ func _play_samples() -> void:
 			_wrote_pose(key, int(id), parts[idx] as Node3D)
 		if ids.is_empty():
 			_pbuf.erase(key)
+			_behind.erase(key)
