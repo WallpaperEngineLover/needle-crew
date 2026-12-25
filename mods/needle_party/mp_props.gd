@@ -1150,14 +1150,15 @@ func _within(it: Variant, at: Vector3, r: float) -> bool:
 
 func _thrown_at(eye: Vector3, look: Vector3, held: Variant) -> int:
 	var best := 0
-	var best_dot := THROW_CONE
+	var best_dot := 0.0
 	for id in _by_id:
 		var it: Variant = _by_id[id]
 		if it == held or not _within(it, eye, THROW_REACH + 3.0) or not _may_catch(id, it):
 			continue
 		var to: Vector3 = (it.call("pour_point") if it.has_method("pour_point") else (it as Node3D).global_position) - eye
 		var dot := to.normalized().dot(look)
-		if to.length() <= THROW_REACH and dot > best_dot:
+		var near := to.length() <= CATCH_REACH or (to.length() <= THROW_REACH and dot > THROW_CONE)
+		if near and dot > best_dot:
 			best = id
 			best_dot = dot
 	return best
@@ -1180,15 +1181,16 @@ func _catch_tick() -> void:
 		and bool(hand.call("is_holding"))
 	var blade: bool = tool == _tool("SHOVEL") or tool == _tool("PITCHFORK")
 	# the right button tips a held bucket; off a blade or out of the hand it is a throw
-	var pouring: bool = _is_a(held, "HayContainer") and pl.has_method("pour_intent") and bool(pl.call("pour_intent"))
+	var tipping: bool = pl.has_method("pour_intent") and bool(pl.call("pour_intent"))
+	var pouring: bool = tipping and _is_a(held, "HayContainer")
 	var working: bool = (blade or in_hand) and Input.is_action_pressed("primary")
 	var threw := _just_threw(pl)
 	var eye: Vector3 = pl.eye_position()
 	var look: Vector3 = pl.look_direction()
-	if threw:
+	if threw or (tipping and (blade or in_hand)):
 		var id := _thrown_at(eye, look, held)
 		if id != 0:
-			_catch_into(id, _by_id[id], now, true)
+			_catch_into(id, _by_id[id], now, threw)
 	if pouring or working:
 		var cone := 0.0 if pouring else 0.5
 		for id in _by_id.keys():
@@ -1202,7 +1204,7 @@ func _catch_tick() -> void:
 	for it in _vac_fills(pl):
 		var id := int((it as Node).get_meta("mp_id", 0))
 		if id != 0 and _may_catch(id, it):
-			_catch_into(id, it, now)
+			_poured[id] = now
 	for id in _poured.keys():
 		_hand_hay(id)
 		if now - int(_poured[id]) < CATCH_GIVE_BACK_MS:

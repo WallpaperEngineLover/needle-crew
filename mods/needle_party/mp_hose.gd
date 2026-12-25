@@ -310,7 +310,9 @@ func _lay_rope(id: int, e: Dictionary, delta: float) -> void:
 		(rope as Node).name = "MPHoseRope"
 		world.add_child(rope)
 		e["rope"] = rope
+		_size_rope(rope)
 		rope.call("lay", from, to)
+	_size_rope(rope)
 	rope.set("a", from)
 	rope.set("b", to)
 	rope.set("pin_a", true)
@@ -318,6 +320,11 @@ func _lay_rope(id: int, e: Dictionary, delta: float) -> void:
 	if node.has_method("socket_direction"):
 		rope.set("b_dir", node.call("socket_direction"))
 	rope.call("step", delta)
+
+
+func _size_rope(rope: Object) -> void:
+	if Tech.has_method("vac_hose_length"):
+		rope.set("length", float(Tech.call("vac_hose_length")))
 
 
 func _drop(id: int) -> void:

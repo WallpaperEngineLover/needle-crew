@@ -5,8 +5,14 @@ extends Node
 #          bucket went back to the host. Pass: the second load counts like the first.
 #  aside:  the guest throws at one bucket with another one 60 degrees to the side.
 #          Pass: the other one stays the host's.
-#  both:   both hoses into one bucket, 300 strands each. Pass: 600 on both sides.
-#  full:   the guest's hose at a full bucket. Pass: held > 0 and flow=false on both sides.
+#  wide:   the guest empties the fork next to a bucket while looking 60 degrees past it.
+#          Pass: it takes the bucket.
+#  both:   both hoses into one bucket, 300 strands each. Pass: 600 on both sides, and it never
+#          changed hands.
+#  slide:  a part 5.6 m on after a pause, shown 320 ms late. Pass: its slide starts at most 320 ms
+#          before the new pose.
+#  full:   the guest's hose at a full bucket. Pass: held > 0 and flow=false on both sides,
+#          and the host draws the guest's hose as long as it is.
 #  wait:   the guest's hose at a belt that stands still, until it waits. Pass: it finds a bucket put
 #          at its landing spot, and it falls when lifted 1 m.
 #  backup: Pass: the guest's own backup has vac_outlet and all the hay in vac and hose, what a joining guest gets has not.
@@ -289,6 +295,16 @@ func aside(at: Vector3) -> void:
 			await frames(1)
 			took = [took[0] or mine(b), took[1] or mine(c)]
 		w("aside: took the one aimed at=%s, the other one=%s" % took)
+		await sleep(4.0)
+		await scoop()
+		await stand_at(c.global_position + Vector3(0, 0, 1.6))
+		await look_at_point(c.global_position + Vector3(2.8, 0.5, 0))
+		var had := false
+		await click("secondary", 300)
+		for i in 30:
+			await frames(1)
+			had = had or mine(c)
+		w("wide: took it=%s" % had)
 	await meet("aside done")
 
 
@@ -296,15 +312,20 @@ func both(at: Vector3) -> void:
 	await put_bucket(at)
 	var b := bucket_at(at)
 	await meet("both set")
+	var was := mine(b)
+	var swaps := 0
 	await put_outlet(at + Vector3(0, 0, 4 if role == "host" else -4), b.call("pour_point"), b)
-	for i in 60:
-		await sleep(0.25)
+	for i in 300:
+		await sleep(0.05)
+		if mine(b) != was:
+			was = not was
+			swaps += 1
 		if int(player().get("yard_vac").call("fill")) == 0 and int(hose().get("outlet").get("held")) == 0:
 			break
 	await sleep(3.0)
 	await meet("both poured")
 	await sleep(1.5)
-	w("both: bucket %d, my vac %d, hose state %d, outlet held %d, tool %d" % [b.get("stored"), player().get("yard_vac").call("fill"),
+	w("both: changed hands %d times, bucket %d, my vac %d, hose state %d, outlet held %d, tool %d" % [swaps, b.get("stored"), player().get("yard_vac").call("fill"),
 		hose().get("state"), hose().get("outlet").get("held"), player().get("current_tool")])
 	await meet("both done")
 	hose().call("take_down")
@@ -325,7 +346,9 @@ func full(at: Vector3) -> void:
 		w("backup: vac holds %d and the hose %d, saved vac_fill=%s" % [player().get("yard_vac").call("fill"), hose().call("carried"), (mp.world_sync.build_payload(0)["state"] as Dictionary).get("vac_fill", "-")])
 	else:
 		for id in sync.get("_shown"):
-			w("full: the guest's hose here has flow=%s" % sync.get("_shown")[id]["data"].get("flow"))
+			var rope: Variant = sync.get("_shown")[id]["rope"]
+			w("full: the guest's hose here has flow=%s, length %s of %s" % [sync.get("_shown")[id]["data"].get("flow"),
+				rope.get("length") if rope != null else "-", Tech.vac_hose_length()])
 	await meet("full done")
 	if role == "guest":
 		hose().call("take_down")
@@ -376,6 +399,16 @@ func wait_at_belt(at: Vector3) -> void:
 	await meet("wait done")
 
 
+func slide() -> void:
+	var ms: Node = mp.world_sync.machines_sync
+	ms._behind["test"] = 320.0
+	ms._add_sample("test", 0, 1000.0, Transform3D(), Transform3D())
+	ms._add_sample("test", 0, 2000.0, Transform3D(Basis(), Vector3(5.6, 0, 0)), Transform3D())
+	var list: Array = ms._pbuf["test"][0]
+	w("slide: starts %d ms before the new pose" % int(2000.0 - float(list[list.size() - 2][0])))
+	ms._pbuf.erase("test")
+
+
 func _ready() -> void:
 	role = OS.get_environment("MP_SELFTEST")
 	dir = OS.get_environment("MP_SYNC")
@@ -410,6 +443,8 @@ func _ready() -> void:
 	await both(ground(Vector3(13, 0, 3)))
 	await full(spots[3])
 	await wait_at_belt(spots[4])
+	if role == "guest":
+		slide()
 	w("end")
 	await sleep(2.0)
 	get_tree().quit()

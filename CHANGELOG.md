@@ -3,10 +3,10 @@
 ## 1.0.11 (not released yet)
 - New: the yard vac's hose and the outlet at its end are now seen by everybody, with the hay it
   throws (issue #9). They were drawn only for the player who put them down. Every player needs
-  this version (protocol 16).
+  this version (protocol 17).
 - Fixed: hay a player blew into another player's bucket or wheelbarrow, by the vac's hose or
-  straight from the vac, was lost: it was only counted on their own side. The container is now
-  handed over first, as it already was for pouring by hand.
+  straight from the vac, was lost: it was only counted on their own side. It now goes to the player
+  who has the container.
 - Fixed: straw thrown by hand or off a fork or spade into another player's bucket or wheelbarrow
   with a quick click was lost, and the number over the bucket did not change. It only counted
   while the button was held down. Only the container aimed at changes hands.
@@ -22,6 +22,8 @@
   Before, the repair gave up for five minutes when more than 16 differed, and tried each building
   only once. The check runs every 5 s instead of every 10 s. Buildings that only look different in
   the two lists are left standing.
+- Fixed: a machine built anew on a guest (its row changed, or the repair put it right) lost its power
+  tag, pinned pole, paint and blueprint group, for everybody.
 - Less desync: with many loose items moving at once, guests hear of three times as many per second,
   and the contents of all buckets and barrows get their turn (a few that changed all the time kept
   the rest waiting).

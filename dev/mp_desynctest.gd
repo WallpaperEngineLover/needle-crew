@@ -5,7 +5,8 @@ extends Node
 #          (none, valve, pump, splitter, underground). Then the guest turns the host's valve down.
 #  stress: both build and take down at random at once, in the same corner, for 12 s
 #  broken: the guest loses 60 poles and gets 60 others without the host hearing of it
-#  written: 100 poles whose rows the host's list writes differently, as another build might
+#  written: 100 poles whose rows the host's list writes differently, as another build might, and a pulper with
+#          a power tag between them. The tag is still there on both sides afterwards.
 #  hay:    300 buckets thrown down, how full they are and, where they lie on both sides
 # Out: MP_SYNC/desync_<role>.txt. Pass: the same water, the same valve, 0 buildings differ after
 # stress and after broken (with the time the repair took), 0 buckets missing or more than 0.3 m off,
@@ -169,10 +170,21 @@ func far_poles() -> Dictionary:
 	return out
 
 
+func pulper_at(at: Vector3) -> Node3D:
+	for n in builds().get("pulpers"):
+		if is_instance_valid(n) and not n.is_queued_for_deletion() and (n as Node3D).global_position.distance_to(at) < 1.0:
+			return n
+	return null
+
+
 func written() -> void:
 	await meet("repaired")
 	var ws: Node = mp.world_sync
+	var spot := Vector3(-90, 0, -160)
 	if role == "host":
+		builds().call("add_pulper", spot, 0.0)
+		await sleep(0.5)
+		builds().get("tags").call("set_tag", pulper_at(spot), 1)
 		for i in 100:
 			builds().call("add_power_pole", Vector3(-60 - (i % 20) * 3, 0, -110 - (i / 20) * 3), 0.0)
 	var t := 0.0
@@ -190,13 +202,16 @@ func written() -> void:
 	else:
 		var first := far_poles()
 		var least := first.size()
+		var drum := pulper_at(spot).get_instance_id()
 		var end := Time.get_ticks_msec() + 25000
 		while Time.get_ticks_msec() < end:
 			await sleep(0.1)
 			least = mini(least, far_poles().size())
 		var now := far_poles()
 		var kept := first.keys().filter(func(k): return now.has(k)).size()
+		w("written: pulper rebuilt=%s" % (pulper_at(spot).get_instance_id() != drum))
 		w("written: %d poles, at the least %d stood, %d in the end, %d of them never touched" % [first.size(), least, now.size(), kept])
+	w("written: tag of the pulper %d" % builds().get("tags").call("tag_of", pulper_at(spot)))
 	await meet("written done")
 
 

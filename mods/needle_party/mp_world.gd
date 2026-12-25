@@ -1218,9 +1218,11 @@ func on_builds_list(keys: PackedStringArray) -> void:
 	var stuck := _build_tried.size() > BUILD_STRAYS and still.size() * 2 > _build_tried.size()
 	_build_tried.clear()
 	if stuck:
-		for k in paired:
-			_build_fixed[k] = BUILD_FIX_TRIES
-		mp.trace.note("builds: %d are written differently on the host, left alone" % pairs.size())
+		var same := pairs.filter(func(p: Array) -> bool: return _places_of(p[0]) == _places_of(p[1]))
+		for p in same:
+			for k in p:
+				_build_fixed[k] = BUILD_FIX_TRIES
+		mp.trace.note("builds: %d are written differently on the host, left alone" % same.size())
 		_build_off = BUILD_BACK_OFF
 		return
 	var steps: Array = []
@@ -1241,11 +1243,11 @@ func on_builds_list(keys: PackedStringArray) -> void:
 		else:
 			wants.append(k)
 	if not removes.is_empty():
+		tables_sync.wait_for_host()
 		on_builds([], removes)
 	_build_more = extra.size() + missing.size() > _build_tried.size()
-	if not wants.is_empty():
-		mp._rx_builds_want.rpc_id(1, wants)
-	else:
+	mp._rx_builds_want.rpc_id(1, wants)
+	if wants.is_empty():
 		_ask_for_more()
 
 
@@ -1270,6 +1272,10 @@ func _same_places(extra: Array, missing: Array) -> Array:
 	return out
 
 
+func _places_of(k: String) -> Array:
+	return Array(k.split("|")).filter(func(s: String) -> bool: return s.count(",") == 2 and not s.contains("="))
+
+
 # Host: only this guest lacks these.
 func on_builds_want(pid: int, keys: PackedStringArray) -> void:
 	var adds: Array = []
@@ -1278,6 +1284,7 @@ func on_builds_want(pid: int, keys: PackedStringArray) -> void:
 			adds.append(_bkeys[k])
 	if not adds.is_empty():
 		mp._rx_builds.rpc_id(pid, adds, [])
+	tables_sync.send_of_buildings(pid)
 
 
 func on_builds(adds: Array, removes: Array) -> void:
@@ -1289,6 +1296,9 @@ func on_builds(adds: Array, removes: Array) -> void:
 	if _builds_dirty:
 		_flush_builds()
 	_applying_builds = true
+	var rebuilds := _is_client() and not removes.is_empty() and not adds.is_empty()
+	if rebuilds:
+		tables_sync.wait_for_host()
 	mp.trace.note("builds begin: %s added, %s removed" % [_types_of(adds), _types_of(removes)])
 	var tb := Time.get_ticks_usec()
 	for d in removes:
@@ -1307,6 +1317,8 @@ func on_builds(adds: Array, removes: Array) -> void:
 	mp.trace.note("builds end")
 	if _is_client():
 		_freeze_client_machines()
+		if rebuilds:
+			mp._rx_builds_want.rpc_id(1, PackedStringArray())
 		_ask_for_more()
 
 

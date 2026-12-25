@@ -325,6 +325,8 @@ func _process_inner(delta: float) -> void:
 	if not mp.is_host:
 		_send_market_sales()
 	for name in TABLES:
+		if _from_host.has(name):
+			continue
 		if HOST_ONLY.has(name):
 			# the market moves every few seconds on its own: only the host
 			# sends it, and only every MARKET_TICK
@@ -372,6 +374,28 @@ func _release_held_back() -> void:
 # Host: everything, to a guest that just came in.
 func send_all(pid: int) -> void:
 	for name in TABLES:
+		var d: Variant = _dict_of(name)
+		if d != null:
+			mp._rx_table.rpc_id(pid, name, d)
+
+
+# A machine taken down takes its tag, plug, paint and group out of these tables. When a guest's
+# building is built anew, that is no edit: without this the shortened table went to the host and
+# from there to everybody. The guest keeps quiet about them until the host has sent its own.
+var _from_host := {}
+
+func _of_buildings() -> Array:
+	return TABLES.filter(func(n: String) -> bool: return not n.begins_with("gs:") and not HOST_ONLY.has(n))
+
+
+func wait_for_host() -> void:
+	for name in _of_buildings():
+		if _dict_of(name) != null:
+			_from_host[name] = true
+
+
+func send_of_buildings(pid: int) -> void:
+	for name in _of_buildings():
 		var d: Variant = _dict_of(name)
 		if d != null:
 			mp._rx_table.rpc_id(pid, name, d)
@@ -482,7 +506,9 @@ func on_table(sender: int, name: String, data: Dictionary) -> void:
 		else:
 			_held_back[name] = [sender, data]
 			return
-	if (data as Dictionary).hash() == int(_hash.get(name, 0)):
+	if _from_host.has(name):
+		_from_host.erase(name)
+	elif (data as Dictionary).hash() == int(_hash.get(name, 0)):
 		return
 	_note_table("from %d" % sender, name, data)
 	if _apply_special(name, data):
