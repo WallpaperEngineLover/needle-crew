@@ -257,12 +257,18 @@ func _scan() -> void:
 		mp._rx_straw_del.rpc(drop)
 
 
+var _move_at := 0   # by turns, or the straws after the first MOVE_BUDGET moving ones hang in the air
+
 func _send_moves() -> void:
 	if _mine.is_empty():
 		return
 	var ids := PackedInt64Array()
 	var rows := PackedFloat32Array()
-	for sid in _mine:
+	var sids: Array = _mine.keys()
+	var start := _move_at % sids.size()
+	for n in sids.size():
+		var sid: int = sids[(start + n) % sids.size()]
+		_move_at = start + n + 1
 		var b: Variant = _mine[sid]
 		if b == null or not is_instance_valid(b) or not (b as Node3D).is_inside_tree():
 			continue

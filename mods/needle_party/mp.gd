@@ -10,8 +10,8 @@ const VERSION := "1.0.11"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.1  # full ga
 # belt messages the older host never sent, and every belt jammed. Host and guest must match.
 # Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
 # older guest's _rx_hello lands on another method and the version check never runs.
-const PROTOCOL := 20
-const WIRE_VERSION := "crew-" + VERSION + "p20"  # keep in step with PROTOCOL
+const PROTOCOL := 21
+const WIRE_VERSION := "crew-" + VERSION + "p21"  # keep in step with PROTOCOL
 # Public servers (the PUBLIC SERVERS tab, mp_ui._build_servers): off for now. The code
 # stays; set this to true to bring the tab and public lobbies back.
 const PUBLIC_SERVERS := true
@@ -325,6 +325,8 @@ var _pause_menu: Node = null
 var _pause_look_at := 0
 
 func _keep_yard_running() -> void:
+	if _yard_held:
+		return
 	var cfg := get_node_or_null("/root/Cfg")
 	var want := active() and in_world()
 	if cfg != null and "pause_in_menu" in cfg:
@@ -430,7 +432,7 @@ func _start_world_sync(world: Node) -> void:
 		phase = Phase.IN_WORLD
 		world_sync.place_at_spawn()
 		ui.notify(t("connected_yard"))
-		_rx_client_ready.rpc_id(1)
+		_rx_client_ready.rpc_id(1, _world_in)
 
 
 # When the game quits, Godot takes the scene tree down from the last child of
@@ -775,7 +777,7 @@ func join(ip: String, port: int) -> bool:
 
 
 func leave(reason: String = "") -> void:
-	trace.note("leave session")
+	trace.note("leave session: %s (%s)" % [reason if reason != "" else "our own doing", Phase.keys()[phase]])
 	var was_client := active() and not is_host
 	var was_in_mp_world := was_client and in_world()
 	# the host's world is still loading: it arrives after we have left, see
@@ -803,7 +805,9 @@ func leave(reason: String = "") -> void:
 	_rules_hash = 0
 	_world_rx.clear()
 	_next_world.clear()
+	_let_yard_go()
 	_loading_since.clear()
+	_world_no.clear()
 	_mp_world_load = false
 	if world_sync != null:
 		world_sync.clear_avatars()
@@ -862,15 +866,22 @@ func release_profile() -> void:
 		pf.enter_yard()
 
 
+const HELLO_LIMIT_S := 15.0
+
 func _on_peer_connected(id: int) -> void:
 	trace.note("peer %d connected" % id)
 	if is_host:
 		print("[MPMod] peer %d connected" % id)
+		await get_tree().create_timer(HELLO_LIMIT_S).timeout
+		if is_host and linked() and id in multiplayer.get_peers() and not players.has(id):
+			trace.note("peer %d never said hello: dropped" % id)
+			multiplayer.multiplayer_peer.disconnect_peer(id)
 
 
 func _on_peer_disconnected(id: int) -> void:
 	trace.note("peer %d disconnected" % id)
 	_loading_since.erase(id)
+	_world_no.erase(id)
 	if players.has(id):
 		ui.notify(t("left") % players[id]["name"], players[id]["color"])
 		players.erase(id)
@@ -1043,13 +1054,15 @@ func _rx_players(list: Dictionary) -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
-func _rx_client_ready() -> void:
+func _rx_client_ready(world_no: int) -> void:
+	if not _known():
+		return
 	_trace("client_ready")
 	if not is_host:
 		return
 	var id := multiplayer.get_remote_sender_id()
-	if not players.has(id):
-		return
+	if world_no != int(_world_no.get(id, 0)):
+		return  # a newer one is on its way
 	_loading_since.erase(id)
 	players[id]["state"] = "world" if in_world() else "lobby"
 	_rx_players.rpc(players)
@@ -1060,6 +1073,8 @@ func _rx_client_ready() -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rx_chat(text: String) -> void:
+	if not _known():
+		return
 	_trace("chat")
 	var id := multiplayer.get_remote_sender_id()
 	ui.chat_line(player_name(id), player_color(id), text.substr(0, 200))
@@ -1082,6 +1097,26 @@ const WORLD_LOAD_LIMIT_MS := 180000
 var _loading_since := {}  # host: peer id -> when its world went out, until it says it is ready
 var _next_world := {}     # guest: came in during a load, entered after it
 var _load_began := 0
+var _world_no := {}       # host: peer id -> number of the last world sent to it
+var _world_in := 0        # guest: number of the last world that came in
+var _yard_held := false   # guest: the old yard stands still while a new world comes in
+
+
+func _let_yard_go() -> void:
+	if _yard_held:
+		_yard_held = false
+		get_tree().paused = false
+
+
+# Has the sender said hello and been let in? 0: called from here, not by a message.
+func _known() -> bool:
+	var from := multiplayer.get_remote_sender_id()
+	return from <= 1 or players.has(from)
+
+
+# And is it in the world we are in? What it did before a newer one reached it does not count.
+func _in_step() -> bool:
+	return _known() and not (is_host and _loading_since.has(multiplayer.get_remote_sender_id()))
 
 
 func _loading_world() -> bool:
@@ -1098,6 +1133,7 @@ func send_world(id: int) -> void:
 	if world_sync == null:
 		return
 	_loading_since[id] = Time.get_ticks_msec()
+	_world_no[id] = int(_world_no.get(id, 0)) + 1
 	var payload: Dictionary = world_sync.build_payload(id)
 	var raw := var_to_bytes(payload)
 	var packed := raw.compress(FileAccess.COMPRESSION_ZSTD)
@@ -1107,20 +1143,23 @@ func send_world(id: int) -> void:
 	# no more poses come while it loads: no farmer standing frozen meanwhile
 	world_sync.remove_avatar(id)
 	print("[MPMod] sending world to %d: %d KB (%d KB raw), %d chunks" % [id, packed.size() / 1024, raw.size() / 1024, n])
-	_rx_world_begin.rpc_id(id, raw.size(), packed.size(), n)
+	_rx_world_begin.rpc_id(id, raw.size(), packed.size(), n, int(_world_no[id]))
 	for i in n:
 		_rx_world_chunk.rpc_id(id, i, packed.slice(i * WORLD_CHUNK, mini((i + 1) * WORLD_CHUNK, packed.size())))
 	_rx_world_end.rpc_id(id)
 
 
 @rpc("authority", "call_remote", "reliable", 1)
-func _rx_world_begin(raw_size: int, packed_size: int, chunks: int) -> void:
+func _rx_world_begin(raw_size: int, packed_size: int, chunks: int, world_no: int) -> void:
 	_trace("world_begin")
+	_world_in = world_no
 	_world_rx = {"raw": raw_size, "size": packed_size, "n": chunks, "parts": {}}
 	phase = Phase.LOADING
 	# what is done in the old world from here on must not reach the new one
 	if world_sync != null:
 		world_sync.freeze()
+		_yard_held = true
+		get_tree().paused = true
 	ui.set_status(t("receiving_world"))
 	ui.set_progress(0.0)
 
@@ -1156,6 +1195,7 @@ func _rx_world_end() -> void:
 
 
 func _enter_mp_world(payload: Dictionary) -> void:
+	_let_yard_go()
 	_stop_world_sync()
 	# Coming from a world (RESYNC, a new pile): the old one stays up for some seconds while the
 	# new one loads. It must not be taken for the new one: the sync started on it, told the host
@@ -1193,9 +1233,11 @@ func resync_all() -> void:
 
 @rpc("any_peer", "call_remote", "reliable")
 func _rx_request_world() -> void:
+	if not _known():
+		return
 	_trace("request_world")
 	var id := multiplayer.get_remote_sender_id()
-	if is_host and world_sync != null and players.has(id):
+	if is_host and world_sync != null:
 		send_world(id)
 
 
@@ -1225,6 +1267,8 @@ func request_resync() -> void:
 # lost or late one does not matter.
 @rpc("any_peer", "call_remote", "unreliable", 2)
 func _rx_pose(stamp: int, pos: Vector3, yaw: float, pitch: float, tool: int, crouch: float, moving: float, hands: int) -> void:
+	if not _in_step():
+		return
 	if world_sync != null:
 		world_sync.on_pose(multiplayer.get_remote_sender_id(), pos, yaw, pitch, tool, crouch, moving, hands, stamp)
 
@@ -1358,6 +1402,8 @@ func _rx_ping(stamp: int, session: String) -> void:
 
 @rpc("any_peer", "call_remote", "unreliable", 4)
 func _rx_pong(stamp: int) -> void:
+	if not _known():
+		return
 	if not is_host:
 		return
 	var id := multiplayer.get_remote_sender_id()
@@ -1376,6 +1422,8 @@ func _rx_pings(table: Dictionary) -> void:
 # A guest sold something: the host's market is the real one (see mp_tables).
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_market_sale(sold: Dictionary, ever: Array, flat_ever: Array) -> void:
+	if not _in_step():
+		return
 	_trace("market_sale")
 	if is_host and world_sync != null and world_sync.tables_sync != null:
 		world_sync.tables_sync.on_market_sale(sold, ever, flat_ever)
@@ -1385,6 +1433,8 @@ func _rx_market_sale(sold: Dictionary, ever: Array, flat_ever: Array) -> void:
 # blueprint groups) changed; see mp_tables.gd.
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_table(table: String, data: Dictionary) -> void:
+	if not _in_step():
+		return
 	var _t0_perf := Time.get_ticks_usec()
 	_trace("market" if table == "market" else "table " + table, data.size())
 	if world_sync != null and world_sync.tables_sync != null:
@@ -1395,6 +1445,8 @@ func _rx_table(table: String, data: Dictionary) -> void:
 # The sell stand was moved (see mp_world).
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_stand(spot: Dictionary) -> void:
+	if not _in_step():
+		return
 	_trace("stand")
 	if world_sync != null:
 		world_sync.on_stand(multiplayer.get_remote_sender_id(), spot)
@@ -1403,6 +1455,8 @@ func _rx_stand(spot: Dictionary) -> void:
 # (1.2.21) the supply shop, moved like the sell stand (game update 13 Nov 2026)
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_shop(spot: Dictionary) -> void:
+	if not _in_step():
+		return
 	_trace("shop")
 	if world_sync != null:
 		world_sync.on_shop(multiplayer.get_remote_sender_id(), spot)
@@ -1418,6 +1472,8 @@ func _rx_day(hour: float, phase: float) -> void:
 # A player started an emote; shown over their farmer's head.
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_emote(emote: String) -> void:
+	if not _in_step():
+		return
 	_trace("emote")
 	if world_sync != null:
 		world_sync.on_emote(multiplayer.get_remote_sender_id(), emote)
@@ -1622,6 +1678,8 @@ func _pass_achievement(api: String, earner: int) -> void:
 # A player's yard vac hose and outlet, for the others to see (mp_hose.gd). {} = put away.
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_vac_hose(d: Dictionary) -> void:
+	if not _in_step():
+		return
 	_trace("vac_hose")
 	var h: Variant = world_sync.hose_sync if world_sync != null else null
 	if h != null and is_instance_valid(h):
@@ -1630,6 +1688,8 @@ func _rx_vac_hose(d: Dictionary) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_unlock(api: String, earner: int) -> void:
+	if not _known():
+		return
 	_trace("achievement")
 	var from := multiplayer.get_remote_sender_id()
 	if not _ach_names.has(api):
@@ -1656,6 +1716,8 @@ func _rx_unlock(api: String, earner: int) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 3)
 func _rx_hay(idx: PackedInt32Array, vals: PackedFloat32Array) -> void:
+	if not _in_step():
+		return
 	var _t0_perf := Time.get_ticks_usec()
 	_trace("hay", idx.size())
 	if world_sync != null:
@@ -1676,6 +1738,8 @@ func _rx_hay_sums(sums: PackedFloat32Array) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 3)
 func _rx_hay_want(blocks: PackedInt32Array) -> void:
+	if not _in_step():
+		return
 	_trace("hay_want", blocks.size())
 	if is_host and world_sync != null:
 		world_sync.on_hay_want(multiplayer.get_remote_sender_id(), blocks)
@@ -1690,6 +1754,8 @@ func _rx_builds_check(total: int) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_builds_list_ask() -> void:
+	if not _in_step():
+		return
 	_trace("builds_list_ask")
 	if world_sync != null and is_host:
 		world_sync.on_builds_list_ask(multiplayer.get_remote_sender_id())
@@ -1704,6 +1770,8 @@ func _rx_builds_list(keys: PackedStringArray) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_builds_want(keys: PackedStringArray) -> void:
+	if not _in_step():
+		return
 	_trace("builds_want", keys.size())
 	if world_sync != null and is_host:
 		world_sync.on_builds_want(multiplayer.get_remote_sender_id(), keys)
@@ -1711,6 +1779,8 @@ func _rx_builds_want(keys: PackedStringArray) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_tables_want() -> void:
+	if not _in_step():
+		return
 	_trace("tables_want")
 	if is_host and world_sync != null and world_sync.tables_sync != null:
 		world_sync.tables_sync.on_tables_want(multiplayer.get_remote_sender_id())
@@ -1718,6 +1788,8 @@ func _rx_tables_want() -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_builds(adds: Array, removes: Array) -> void:
+	if not _in_step():
+		return
 	var _t0_perf := Time.get_ticks_usec()
 	_trace("builds", adds.size())
 	if world_sync != null:
@@ -1727,6 +1799,8 @@ func _rx_builds(adds: Array, removes: Array) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_state_delta(seq: int, delta: Dictionary) -> void:
+	if not _in_step():
+		return
 	var _t0_perf := Time.get_ticks_usec()
 	_trace("state_delta", delta.size())
 	if is_host and world_sync != null:
@@ -1745,6 +1819,8 @@ func _rx_state_snap(ack: int, snap: Dictionary) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_tech(id: String, rank: int, paid: bool) -> void:
+	if not _in_step():
+		return
 	_trace("tech")
 	if world_sync != null:
 		world_sync.on_tech(multiplayer.get_remote_sender_id(), id, rank, paid)
@@ -1761,6 +1837,8 @@ func _rx_full_sync(heights: PackedFloat32Array, builds: Array, tech: Dictionary,
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_new_pile_request(on_credit: bool) -> void:
+	if not _known():
+		return
 	_trace("new_pile_request")
 	if is_host and world_sync != null:
 		world_sync.host_new_pile_for_client(multiplayer.get_remote_sender_id(), on_credit)
@@ -1778,6 +1856,8 @@ func _rx_needle(kind: String, idx: int, pos: Vector3, holder: int) -> void:
 # Guest -> host: a guest picked a needle up, put it down or used it up.
 @rpc("any_peer", "call_remote", "reliable", 3)
 func _rx_needle_req(kind: String, idx: int, pos: Vector3) -> void:
+	if not _in_step():
+		return
 	_trace("needle_req")
 	if is_host and world_sync != null:
 		world_sync.on_needle_req(multiplayer.get_remote_sender_id(), kind, idx, pos)
@@ -1787,6 +1867,8 @@ func _rx_needle_req(kind: String, idx: int, pos: Vector3) -> void:
 # ("put"). Same channel as _rx_needle_req, so it lands before the needle's own spawn and claim.
 @rpc("any_peer", "call_remote", "reliable", 3)
 func _rx_bank_req(key: String, kind: String, entry: Variant) -> void:
+	if not _in_step():
+		return
 	_trace("bank_req")
 	if is_host and world_sync != null and world_sync.machines_sync != null:
 		world_sync.machines_sync.on_bank_req(multiplayer.get_remote_sender_id(), key, kind, entry)
@@ -1794,6 +1876,8 @@ func _rx_bank_req(key: String, kind: String, entry: Variant) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_event(kind: String, data: Dictionary) -> void:
+	if not _in_step():
+		return
 	_trace("event", data.size())
 	if world_sync != null:
 		world_sync.on_event(multiplayer.get_remote_sender_id(), kind, data)
@@ -1809,6 +1893,8 @@ func _props() -> Node:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_add(id: int, item_id: String, xf: Transform3D, state: Dictionary) -> void:
+	if not _in_step():
+		return
 	_trace("prop_add", state.size())
 	var p := _props()
 	if p != null:
@@ -1817,6 +1903,8 @@ func _rx_prop_add(id: int, item_id: String, xf: Transform3D, state: Dictionary) 
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_del(ids: PackedInt64Array) -> void:
+	if not _in_step():
+		return
 	_trace("prop_del", ids.size())
 	var p := _props()
 	if p != null:
@@ -1843,18 +1931,23 @@ func _rx_prop_boarded(ids: PackedInt64Array) -> void:
 		p.on_boarded(ids)
 
 
-@rpc("any_peer", "call_remote", "unreliable_ordered", 0)
-func _rx_prop_move(ids: PackedInt64Array, xfs: Array) -> void:
+# Plain unreliable, like _rx_pose; the stamp keeps them in order.
+@rpc("any_peer", "call_remote", "unreliable", 2)
+func _rx_prop_move(stamp: int, ids: PackedInt64Array, rows: PackedFloat32Array) -> void:
+	if not _in_step():
+		return
 	var _t0_perf := Time.get_ticks_usec()
 	_trace("prop_move", ids.size())
 	var p := _props()
 	if p != null:
-		p.on_move(multiplayer.get_remote_sender_id(), ids, xfs)
+		p.on_move(multiplayer.get_remote_sender_id(), stamp, ids, rows)
 	perf("rx_prop_move", Time.get_ticks_usec() - _t0_perf)
 
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_state(ids: PackedInt64Array, states: Array) -> void:
+	if not _in_step():
+		return
 	_trace("prop_state", ids.size())
 	var p := _props()
 	if p != null:
@@ -1863,6 +1956,8 @@ func _rx_prop_state(ids: PackedInt64Array, states: Array) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_claim(id: int) -> void:
+	if not _in_step():
+		return
 	_trace("prop_claim")
 	var p := _props()
 	if p != null:
@@ -1872,6 +1967,8 @@ func _rx_prop_claim(id: int) -> void:
 # A log starts on every PC at once, so they show the same moment.
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_report_mark(mark: String, why: String, unix: float) -> void:
+	if not _known():
+		return
 	if reporter != null:
 		reporter.call("on_mark", mark, why, unix, multiplayer.get_remote_sender_id())
 
@@ -1879,6 +1976,8 @@ func _rx_report_mark(mark: String, why: String, unix: float) -> void:
 # A guest took something off a belt (see mp_props._watch_aim).
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_belt_take(id: int, kind: int, at: Vector3, seq: int) -> void:
+	if not _in_step():
+		return
 	_trace("belt_take")
 	var p := _props()
 	if p != null and is_host:
@@ -1897,6 +1996,8 @@ func _rx_prop_gone(id: int) -> void:
 # A bucket's old owner: what it really held as it changed hands.
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_fill(id: int, stored: int) -> void:
+	if not _in_step():
+		return
 	_trace("prop_fill")
 	var p := _props()
 	if p != null:
@@ -1906,6 +2007,8 @@ func _rx_prop_fill(id: int, stored: int) -> void:
 # Hay a player's vac counted into their copy of a container that is not theirs.
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_hay(id: int, n: int, at: Vector3) -> void:
+	if not _in_step():
+		return
 	_trace("prop_hay")
 	var p := _props()
 	if p != null:
@@ -1915,16 +2018,20 @@ func _rx_prop_hay(id: int, n: int, at: Vector3) -> void:
 # Where an item came to rest, once more and reliably (moves can get lost).
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_rest(ids: PackedInt64Array, xfs: Array) -> void:
+	if not _in_step():
+		return
 	_trace("prop_rest", ids.size())
 	var p := _props()
 	if p != null:
-		p.on_move(multiplayer.get_remote_sender_id(), ids, xfs)
+		p.on_rest(multiplayer.get_remote_sender_id(), ids, xfs)
 
 
 # (1.0.5) Guest -> host: straws of the guest's that landed on pile `id` (not the guest's own);
 # the host puts them into it (mp_props.on_pile_feed).
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_pile_feed(id: int, strands: int, at: Vector3) -> void:
+	if not _in_step():
+		return
 	_trace("pile_feed")
 	var p := _props()
 	if p != null and is_host:
@@ -1935,6 +2042,8 @@ func _rx_pile_feed(id: int, strands: int, at: Vector3) -> void:
 # host puts its own copy down there instead.
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_board(id: int, xf: Transform3D) -> void:
+	if not _in_step():
+		return
 	_trace("prop_board")
 	var p := _props()
 	if p != null and is_host:
@@ -1949,6 +2058,8 @@ func _rx_prop_board(id: int, xf: Transform3D) -> void:
 # Same channel as _rx_prop_drop, which hands it over just before.
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_hatch_load(id: int, at: Vector3) -> void:
+	if not _in_step():
+		return
 	_trace("hatch_load")
 	var p := _props()
 	if p != null and is_host:
@@ -1957,6 +2068,8 @@ func _rx_hatch_load(id: int, at: Vector3) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_drop(id: int, xf: Transform3D, vel: Vector3, spin: Vector3) -> void:
+	if not _in_step():
+		return
 	_trace("prop_drop")
 	var p := _props()
 	if p != null and is_host:
@@ -1965,6 +2078,8 @@ func _rx_prop_drop(id: int, xf: Transform3D, vel: Vector3, spin: Vector3) -> voi
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_want(ids: PackedInt64Array) -> void:
+	if not _in_step():
+		return
 	_trace("prop_want", ids.size())
 	var p := _props()
 	if p != null:
@@ -1973,6 +2088,8 @@ func _rx_prop_want(ids: PackedInt64Array) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_census(ids: PackedInt64Array, have: PackedInt64Array) -> void:
+	if not _in_step():
+		return
 	_trace("prop_census", ids.size())
 	var p := _props()
 	if p != null:
@@ -1991,6 +2108,8 @@ func _rx_prop_owner(id: int, owner: int) -> void:
 # Somebody is not sure who owns these items: the host says.
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_prop_ask(ids: PackedInt64Array) -> void:
+	if not _in_step():
+		return
 	_trace("prop_ask", ids.size())
 	var p := _props()
 	if p != null and is_host:
@@ -2032,6 +2151,8 @@ func _rx_belts(packed: PackedByteArray, raw_size: int) -> void:
 # nothing else waits behind it.
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_belt_stream_ask(on: bool) -> void:
+	if not _in_step():
+		return
 	if not is_host or world_sync == null or world_sync.belts_sync == null:
 		return
 	world_sync.belts_sync.stream_ask(multiplayer.get_remote_sender_id(), on)
@@ -2088,6 +2209,8 @@ func _rx_machine_fields(batch: Dictionary) -> void:
 # field tick like any other change.
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_machine_edit(batch: Dictionary) -> void:
+	if not _in_step():
+		return
 	_trace("machine_edit", batch.size())
 	if not is_host or world_sync == null or world_sync.machines_sync == null:
 		return
@@ -2097,6 +2220,8 @@ func _rx_machine_edit(batch: Dictionary) -> void:
 # A piece of a paint board's drawing; boards_sync puts the pieces together.
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_board(key: String, id: int, i: int, n: int, raw_size: int, piece: PackedByteArray) -> void:
+	if not _in_step():
+		return
 	_trace("board", piece.size())
 	if world_sync == null or world_sync.boards_sync == null:
 		return
@@ -2113,6 +2238,8 @@ func _rx_contract(state: Dictionary) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_contract_sign(id: String) -> void:
+	if not _in_step():
+		return
 	if world_sync == null or world_sync.contracts_sync == null:
 		return
 	world_sync.contracts_sync.on_sign(id)
@@ -2128,6 +2255,8 @@ func _straws() -> Node:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_straw_add(adds: Array) -> void:
+	if not _in_step():
+		return
 	var _t0_perf := Time.get_ticks_usec()
 	_trace("straw_add", adds.size())
 	var s := _straws()
@@ -2138,6 +2267,8 @@ func _rx_straw_add(adds: Array) -> void:
 
 @rpc("any_peer", "call_remote", "unreliable_ordered", 0)
 func _rx_straw_move(ids: PackedInt64Array, rows: PackedFloat32Array) -> void:
+	if not _in_step():
+		return
 	var _t0_perf := Time.get_ticks_usec()
 	_trace("straw_move", ids.size())
 	var s := _straws()
@@ -2148,6 +2279,8 @@ func _rx_straw_move(ids: PackedInt64Array, rows: PackedFloat32Array) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_straw_del(ids: PackedInt64Array) -> void:
+	if not _in_step():
+		return
 	_trace("straw_del", ids.size())
 	var s := _straws()
 	if s != null:
@@ -2157,6 +2290,8 @@ func _rx_straw_del(ids: PackedInt64Array) -> void:
 # Somebody lacks these straws of ours (joined late, or could not make them).
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_straw_want(ids: PackedInt64Array) -> void:
+	if not _in_step():
+		return
 	_trace("straw_want", ids.size())
 	var s := _straws()
 	if s != null:
@@ -2166,6 +2301,8 @@ func _rx_straw_want(ids: PackedInt64Array) -> void:
 # Where a straw came to rest, once more and reliably (moves can get lost).
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_straw_rest(ids: PackedInt64Array, rows: PackedFloat32Array) -> void:
+	if not _in_step():
+		return
 	_trace("straw_rest", ids.size())
 	var s := _straws()
 	if s != null:
@@ -2174,6 +2311,8 @@ func _rx_straw_rest(ids: PackedInt64Array, rows: PackedFloat32Array) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_straw_census(ids: PackedInt64Array) -> void:
+	if not _in_step():
+		return
 	_trace("straw_census", ids.size())
 	var s := _straws()
 	if s != null:
@@ -2183,6 +2322,8 @@ func _rx_straw_census(ids: PackedInt64Array) -> void:
 # Guest -> host: one of the guest's straws went onto a belt at `at` (#17).
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_straw_board(sid: int, at: Vector3) -> void:
+	if not _in_step():
+		return
 	_trace("straw_board")
 	var s := _straws()
 	if s != null and is_host:
@@ -2191,6 +2332,8 @@ func _rx_straw_board(sid: int, at: Vector3) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 0)
 func _rx_straw_claim(sid: int) -> void:
+	if not _in_step():
+		return
 	_trace("straw_claim")
 	var s := _straws()
 	if s != null:

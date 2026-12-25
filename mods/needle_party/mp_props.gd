@@ -15,8 +15,10 @@ const STATE_TICK := 1.0
 const CENSUS_TICK := 6.0
 const MOVE_EPS := 0.005
 const BASIS_EPS := 0.01
-const MOVE_BUDGET := 60
-const MOVE_PACKETS := 3   # over Steam 1: "unreliable_ordered" is sent as reliable there, and claims wait behind it
+const MOVE_BUDGET := 120   # items a tick
+const MOVE_PACKET := 30    # 36 bytes each: fits one packet, a lost one takes no others with it
+const MOVE_ROW := 7
+const REST_BUDGET := 60
 const STATE_BUDGET := 40
 const RESET_BATCH := 30
 const SMOOTH := 16.0
@@ -372,8 +374,11 @@ func _forget(id: int) -> void:
 	_by_id.erase(id)
 	_owner.erase(id)
 	_sent.erase(id)
+	_sent_at.erase(id)
 	_hash.erase(id)
 	_goal.erase(id)
+	_track.erase(id)
+	_behind.erase(id)
 	_poured.erase(id)
 
 
@@ -1504,6 +1509,7 @@ func _hand_barrows() -> void:
 		var it: Node = _by_id[id]
 		# keep where it really is, for when they let go
 		if not _goal.has(id) and it.is_inside_tree():
+			_track.erase(id)
 			_goal[id] = it.global_transform
 		_pushed[id] = want[id]
 		want[id].push_item(it)
@@ -1525,6 +1531,7 @@ func _smooth(delta: float) -> void:
 	if _goal.is_empty():
 		return
 	var f := minf(1.0, delta * SMOOTH)
+	var now := float(Time.get_ticks_msec())
 	var done: Array = []
 	for id in _goal:
 		var it: Variant = _by_id.get(id)
@@ -1537,6 +1544,12 @@ func _smooth(delta: float) -> void:
 		if not it.is_inside_tree():
 			continue  # mid-reparent: it would read as the origin
 		var want: Transform3D = _goal[id]
+		if _track.has(id):
+			var on_way: Variant = _on_track(id, _track[id], now, delta)
+			_place(it, want if on_way == null else on_way)
+			if on_way == null and now - float(_track[id].back()[0]) - float(_clock_off.get(int(_owner.get(id, 0)), 0.0)) > BEHIND_MAX_MS * 2.0:
+				done.append(id)
+			continue
 		var step: Transform3D = it.global_transform.interpolate_with(want, f)
 		_place(it, step)
 		if step.origin.distance_to(want.origin) < 0.002:
@@ -1544,6 +1557,8 @@ func _smooth(delta: float) -> void:
 			done.append(id)
 	for id in done:
 		_goal.erase(id)
+		_track.erase(id)
+		_behind.erase(id)
 
 
 # Our player is holding a copy somebody else owns, but the game picked it up
@@ -1662,6 +1677,7 @@ func _give_to_host(id: int, rb: RigidBody3D) -> void:
 	_puppet(rb)
 	_iev(id, "handover", rb, " to=host")
 	# keep it moving the way it was thrown until the host's moves arrive
+	_track.erase(id)
 	_goal[id] = Transform3D(xf.basis, xf.origin + vel * 0.1)
 	mp._rx_prop_drop.rpc_id(1, id, xf, vel, spin)
 
@@ -1682,7 +1698,22 @@ func on_drop(sender: int, id: int, xf: Transform3D, vel: Vector3, spin: Vector3)
 	rb.sleeping = false
 
 
-var _move_at := 0   # where the next move tick starts its walk over the items
+var _sent_at := {}   # mp id -> msec of the last move we sent
+
+# More items on the move than fit in a tick: the ones people see fly go first. They used to
+# take turns through the whole yard, and with hundreds rolling somewhere else an item next to
+# a guest got one update a second or less: it hung in the air, and a carried one was left behind.
+func _move_urgency(it: Node3D, at: Vector3, wait_ms: int, spots: Array) -> float:
+	if it.call("is_held"):
+		return 1e9 + wait_ms
+	var near := INF
+	for spot in spots:
+		near = minf(near, at.distance_squared_to(spot))
+	var speed := 1.0
+	if it is RigidBody3D and not it.freeze:
+		speed = clampf(it.linear_velocity.length(), 0.5, 5.0)
+	return float(wait_ms) * speed / (1.0 + near / 100.0)
+
 
 func _move_tick() -> void:
 	_claim_held_copies()
@@ -1690,19 +1721,10 @@ func _move_tick() -> void:
 	_watch_hatches()
 	_hand_drops()
 	_watch_fetch()
-	var ids := PackedInt64Array()
-	var xfs: Array = []
-	# (2026-11-13) by turns: with more than MOVE_BUDGET items on the move, the walk always
-	# started at the same items and the rest got no update until those had landed (they
-	# stood, then jumped). It now carries on where the last tick stopped.
-	var keys: Array = _by_id.keys()
-	var total := keys.size()
-	var start := _move_at % maxi(total, 1)
-	var walked := 0
-	var most := MOVE_BUDGET * (1 if mp.over_steam else MOVE_PACKETS)
-	while walked < total:
-		var id: int = keys[(start + walked) % total]
-		walked += 1
+	var now := Time.get_ticks_msec()
+	var spots: Array = mp.world_sync.watcher_spots()
+	var due: Array = []   # [-urgency, mp id, where it is]
+	for id in _by_id:
 		var it: Variant = _by_id[id]
 		# out of the tree (mid-reparent) it reads as the origin and would
 		# teleport the copy on the other side
@@ -1712,15 +1734,22 @@ func _move_tick() -> void:
 		var last: Variant = _sent.get(id)
 		if last != null and _same(last, xf):
 			continue
-		_sent[id] = xf
-		_moving[id] = true
-		ids.append(id)
-		xfs.append(xf)
-		if ids.size() >= most:
-			break
-	_move_at = (start + walked) % maxi(total, 1)
-	for i in range(0, ids.size(), MOVE_BUDGET):
-		mp._rx_prop_move.rpc(ids.slice(i, i + MOVE_BUDGET), xfs.slice(i, i + MOVE_BUDGET))
+		due.append([-_move_urgency(it, xf.origin, now - int(_sent_at.get(id, now - 1000)), spots), id, xf])
+	if due.size() > MOVE_BUDGET:
+		due.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+		due.resize(MOVE_BUDGET)
+	for i in range(0, due.size(), MOVE_PACKET):
+		var ids := PackedInt64Array()
+		var rows := PackedFloat32Array()
+		for d in due.slice(i, i + MOVE_PACKET):
+			var xf: Transform3D = d[2]
+			_sent[d[1]] = xf
+			_sent_at[d[1]] = now
+			_moving[d[1]] = true
+			ids.append(d[1])
+			var q := xf.basis.get_rotation_quaternion()
+			rows.append_array(PackedFloat32Array([xf.origin.x, xf.origin.y, xf.origin.z, q.x, q.y, q.z, q.w]))
+		mp._rx_prop_move.rpc(now, ids, rows)
 	if not _want.is_empty():
 		var asking := PackedInt64Array()
 		for id in _want:
@@ -1754,7 +1783,7 @@ func _send_rests() -> void:
 		_moving.erase(id)
 		ids.append(id)
 		xfs.append(last)
-		if ids.size() >= MOVE_BUDGET:
+		if ids.size() >= REST_BUDGET:
 			break
 	if ids.size() > 0:
 		mp._rx_prop_rest.rpc(ids, xfs)
@@ -1808,6 +1837,7 @@ func _census_tick() -> void:
 func on_add(sender: int, id: int, item_id: String, xf: Transform3D, state: Dictionary) -> void:
 	var have: Variant = _by_id.get(id)
 	if have != null and is_instance_valid(have):
+		_track.erase(id)
 		_goal[id] = xf
 		return
 	if not ItemDb.has_item(item_id):
@@ -1961,22 +1991,85 @@ func _settle_sinking(delta: float) -> void:
 			_remove_copy(n)
 
 
-func on_move(sender: int, ids: PackedInt64Array, xfs: Array) -> void:
+func on_rest(sender: int, ids: PackedInt64Array, xfs: Array) -> void:
 	for i in ids.size():
-		var id: int = ids[i]
-		if _mine(id):
+		if not _movable(sender, ids[i], true):
 			continue
-		var it: Variant = _by_id.get(id)
-		if it == null or not is_instance_valid(it):
-			if not _just_handed(id):
-				_want[id] = sender
+		_goal[ids[i]] = xfs[i]
+		# the moves before it are still being played back: it ends them
+		if _track.has(ids[i]):
+			var last: Array = _track[ids[i]].back()
+			last[1] = xfs[i]
+
+
+# Is this ours to move for them? A lost or late move must not bring an old owner back, so
+# only the reliable messages say whose it is.
+func _movable(sender: int, id: int, owns: bool) -> bool:
+	if _mine(id):
+		return false
+	var it: Variant = _by_id.get(id)
+	if it == null or not is_instance_valid(it):
+		if not _just_handed(id):
+			_want[id] = sender
+		return false
+	if int(_owner.get(id, 0)) != sender:
+		if not owns:
+			return false
+		_owner[id] = sender
+		_track.erase(id)
+		_puppet(it)
+	return not it.is_held()
+
+
+var _track := {}      # mp id -> [[sender's msec, transform], ...] still to be played back
+var _clock_off := {}  # peer id -> our msec - theirs, by the quickest message lately
+const BEHIND_MS := 130.0       # shown this far back: one move tick and some jitter
+const BEHIND_MAX_MS := 400.0
+const BEHIND_RATE := 0.15      # of real time: how fast it changes, all at once it is a jump
+var _behind := {}     # mp id -> how far back it is shown
+const TRACK_MAX := 12
+
+func on_move(sender: int, stamp: int, ids: PackedInt64Array, rows: PackedFloat32Array) -> void:
+	if rows.size() < ids.size() * MOVE_ROW:
+		return
+	var off := float(Time.get_ticks_msec() - stamp)
+	# creeps up, so one quick message long ago does not count for good
+	_clock_off[sender] = minf(off, float(_clock_off.get(sender, off)) + 0.2)
+	for i in ids.size():
+		var id := ids[i]
+		if not _movable(sender, id, false):
 			continue
-		if int(_owner.get(id, 0)) != sender:
-			_owner[id] = sender
-			_puppet(it)
-		if it.is_held():
+		var k := i * MOVE_ROW
+		var now_xf: Transform3D = _by_id[id].global_transform
+		var to := Transform3D(Basis(Quaternion(rows[k + 3], rows[k + 4], rows[k + 5], rows[k + 6]).normalized())
+			.scaled_local(now_xf.basis.get_scale()), Vector3(rows[k], rows[k + 1], rows[k + 2]))
+		var list: Array = _track.get(id, [])
+		if list.is_empty() or not _goal.has(id):
+			# it stood here until a tick before this
+			list = [[stamp - MOVE_TICK * 1000.0, now_xf]]
+		elif stamp <= float(list.back()[0]):
 			continue
-		_goal[id] = xfs[i]
+		list.append([float(stamp), to])
+		if list.size() > TRACK_MAX:
+			list.pop_front()
+		_track[id] = list
+		_goal[id] = to
+
+
+# Where a copy is on its way at this moment, by its owner's clock. Null once it is there.
+func _on_track(id: int, list: Array, now: float, delta: float) -> Variant:
+	var gap := float(list.back()[0]) - float(list[-2][0])
+	var behind := move_toward(float(_behind.get(id, BEHIND_MS)), clampf(gap * 1.3, BEHIND_MS, BEHIND_MAX_MS), delta * 1000.0 * BEHIND_RATE)
+	_behind[id] = behind
+	var at := now - float(_clock_off.get(int(_owner.get(id, 0)), 0.0)) - behind
+	if at >= float(list.back()[0]):
+		return null
+	var k := 1
+	while float(list[k][0]) < at:
+		k += 1
+	var a: Array = list[k - 1]
+	var b: Array = list[k]
+	return (a[1] as Transform3D).interpolate_with(b[1], clampf((at - float(a[0])) / maxf(float(b[0]) - float(a[0]), 1.0), 0.0, 1.0))
 
 
 func on_state(sender: int, ids: PackedInt64Array, states: Array) -> void:
@@ -2200,6 +2293,9 @@ func on_reset(first: bool, ids: PackedInt64Array, owners: PackedInt32Array, entr
 		_sent.clear()
 		_hash.clear()
 		_goal.clear()
+		_track.clear()
+		_behind.clear()
+		_sent_at.clear()
 		_want.clear()
 		_held.clear()
 		_carrying.clear()

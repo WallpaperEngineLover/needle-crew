@@ -5,6 +5,11 @@ extends Node
 #  guest: the guest presses F8 three times, half a second apart
 #  pile:  the host sends its world, and a newer one half a second later, as after a new pile:
 #         only the newer one is played in, so 5 worlds in all
+# With MP_PART=guard instead (~55 s):
+#  held:     a bucket falls on the guest when a world begins to arrive: it hangs still, and falls on
+#            nowhere: F8 on the host brings the guest a new yard that is not paused
+#  stranger: the guest leaves and comes back without saying hello, asks for the world, throws a bucket
+#            and builds a pole: the host sends nothing, has no more buckets or poles, and drops it
 # Out: MP_SYNC/resync_<role>.txt. Pass: after every round the guest is IN_WORLD with 60 poles and the
 # host lists it as "world"; no phase OFFLINE before "end".
 # Run as mods/needle_party/mp_selftest.gd with MP_SELFTEST=host|guest and a separate APPDATA each.
@@ -94,6 +99,50 @@ func round_of(tag: String, who: String, presses: int) -> void:
 	report(tag)
 
 
+func buckets() -> Array:
+	return mp.world_sync.world.get("props").items.filter(func(it): return is_instance_valid(it) and String(it.item_id) == "bucket")
+
+
+func guard() -> void:
+	await meet("held")
+	if role == "guest":
+		mp.world_sync.world.get("props").call("spawn", "bucket", Transform3D(Basis(), Vector3(30, 60, 30)), {"stored": 3})
+		await sleep(0.5)
+		mp._rx_world_begin(1, 1, 1, mp._world_in)
+		await sleep(0.2)
+		var y0: float = buckets()[0].global_position.y
+		await sleep(1.0)
+		w("held: paused %s, bucket fell %.2f m" % [get_tree().paused, y0 - buckets()[0].global_position.y])
+	else:
+		await wait_for(other, "held: paused", 20.0)
+		press_f8()
+	await sleep(11.0)
+	report("held")
+	w("held: paused %s, %d buckets" % [get_tree().paused, buckets().size() if mp.world_sync != null else -1])
+	await meet("stranger")
+	if role == "host":
+		await wait_for(other, "sent as a stranger", 20.0)
+		await sleep(3.0)
+		report("stranger")
+		w("stranger: %d buckets, peers %s" % [buckets().size(), mp.multiplayer.get_peers().size()])
+		await sleep(13.0)
+		w("stranger: later peers %s" % mp.multiplayer.get_peers().size())
+		return
+	mp.leave()
+	await sleep(3.0)
+	mp.multiplayer.connected_to_server.disconnect(mp._on_connected)
+	mp.join("127.0.0.1", port)
+	await sleep(1.5)
+	w("linked %s" % mp.linked())
+	mp._rx_request_world.rpc_id(1)
+	mp._rx_client_ready.rpc_id(1, 0)
+	mp._rx_prop_add.rpc_id(1, 987654321, "bucket", Transform3D(Basis(), Vector3(30, 3, 30)), {"stored": 1})
+	mp._rx_builds.rpc_id(1, [{"type": "power_pole", "position": Vector3(-90, 0, -90), "yaw": 0.0, "paid": 0.0}], [])
+	mp._rx_state_delta.rpc_id(1, 1, {"money": 5000.0})
+	w("sent as a stranger")
+	await sleep(16.0)
+
+
 func _ready() -> void:
 	t0 = Time.get_ticks_msec()
 	role = OS.get_environment("MP_SELFTEST")
@@ -123,10 +172,13 @@ func _ready() -> void:
 			builds().call("add_power_pole", Vector3(-60 - (i % 10) * 3, 0, -20 - (i / 10) * 3), 0.0)
 	await sleep(4.0)
 	report("start")
-	await round_of("one", "host", 1)
-	await round_of("many", "host", 5)
-	await round_of("guest", "guest", 3)
-	await round_of("pile", "", 0)
+	if OS.get_environment("MP_PART") == "guard":
+		await guard()
+	else:
+		await round_of("one", "host", 1)
+		await round_of("many", "host", 5)
+		await round_of("guest", "guest", 3)
+		await round_of("pile", "", 0)
 	w("end")
 	await wait_for(other, "end", 10.0)
 	await sleep(0.5)

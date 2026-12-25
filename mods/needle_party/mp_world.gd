@@ -2397,6 +2397,7 @@ func on_full_sync(heights: PackedFloat32Array, host_builds: Array, tech: Diction
 
 func freeze() -> void:
 	_frozen = true
+	process_mode = Node.PROCESS_MODE_DISABLED
 
 
 func _on_pile_replaced() -> void:
