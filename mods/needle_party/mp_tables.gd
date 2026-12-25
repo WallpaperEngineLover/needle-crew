@@ -303,6 +303,10 @@ func _process(delta: float) -> void:
 func _process_inner(delta: float) -> void:
 	if mp == null or not mp.active() or not mp.linked():
 		return
+	if _agree_after >= 0 and Engine.get_process_frames() > _agree_after:
+		_agree_after = -1
+		for name in _of_buildings():
+			_agree(name)
 	_market_t += delta
 	_t += delta
 	if _t < TICK or not _slot.take():
@@ -327,6 +331,8 @@ func _process_inner(delta: float) -> void:
 
 
 func send_changes() -> void:
+	if _agree_after >= 0:
+		return
 	for name in TABLES:
 		if _from_host.has(name):
 			continue
@@ -346,6 +352,8 @@ func send_changes() -> void:
 		if name == "clocks":
 			_clock_agreed = _clock_rows(d)
 		_note_table("changed here", name, d)
+		# a row whose building does not stand on the other side yet is dropped there
+		mp.world_sync.flush_builds_now()
 		if mp.is_host:
 			mp._rx_table.rpc(name, d)
 		else:
@@ -403,9 +411,15 @@ func _on_spot(row: Variant, spots: Array) -> bool:
 	return false
 
 
-func before_rebuild(nodes: Array) -> Dictionary:
+# The old machine is in the tables until it is freed at the end of the frame, so what they hold
+# counts as agreed from the next one on.
+var _agree_after := -1
+
+# again: those that come back as they were. Only they keep the needles in their clock socket, whoever
+# took down another one has them back.
+func before_rebuild(nodes: Array, again: Array) -> Dictionary:
 	var spots: Array = nodes.map(func(n: Node3D) -> Vector3: return n.global_position)
-	var kept := {"spots": spots, "groups": []}
+	var kept := {"spots": spots, "groups": [], "again": again.map(func(n: Node3D) -> Vector3: return n.global_position)}
 	for name in ["tags", "plugs", "machine_paint", "clocks", "depots"]:
 		kept[name] = _dict_of(name)
 	var g := _table("groups")
@@ -428,9 +442,11 @@ func after_rebuild(kept: Dictionary) -> void:
 		var t := _table(name)
 		if t != null and t.has_method("resolve"):
 			t.call("resolve")
-	if not _on_spots(_rows(kept["clocks"], "rows"), spots).is_empty():
+	if not _on_spots(_rows(kept["clocks"], "rows"), kept["again"]).is_empty():
 		var c := _table("clocks")
-		c.call("from_dict", _standing_clocks(kept["clocks"]))
+		var clocks: Dictionary = _standing_clocks(kept["clocks"])
+		clocks["rows"] = clocks["rows"].filter(func(r: Array) -> bool: return not _on_spot(r, spots) or _on_spot(r, kept["again"]))
+		c.call("from_dict", clocks)
 		c.call("resolve")
 	if kept["depots"] is Dictionary and kept["depots"] != _dict_of("depots"):
 		_apply_depots(kept["depots"])
@@ -443,8 +459,7 @@ func after_rebuild(kept: Dictionary) -> void:
 						and (g.call("anchor_of", n) as Vector3).distance_to(row[0]) < SAME_SPOT:
 					g.call("rejoin", [n], row[1][0], row[1][1])
 					break
-	for name in _of_buildings():
-		_agree(name)
+	_agree_after = Engine.get_process_frames()
 
 
 func _rows(d: Variant, key: String) -> Variant:

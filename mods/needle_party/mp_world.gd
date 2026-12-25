@@ -1245,7 +1245,7 @@ func on_builds_list(keys: PackedStringArray) -> void:
 	if not removes.is_empty():
 		if tables_sync != null and is_instance_valid(tables_sync):
 			tables_sync.send_changes()
-		on_builds([], removes)
+		on_builds([], removes, true)
 	_build_more = extra.size() + missing.size() > _build_tried.size()
 	if not wants.is_empty():
 		mp._rx_builds_want.rpc_id(1, wants)
@@ -1290,8 +1290,10 @@ func on_builds_want(pid: int, keys: PackedStringArray) -> void:
 		mp._rx_builds.rpc_id(pid, adds, [])
 
 
-func on_builds(adds: Array, removes: Array) -> void:
-	if builds == null or _frozen:
+# putting_right: our list is made the same as the host's, nobody took anything down.
+func on_builds(adds: Array, removes: Array, putting_right := false) -> void:
+	# a host that waits with a new pile still takes them: they are paid for already
+	if builds == null or (_frozen and not mp.is_host):
 		return
 	while _applying_builds:
 		await get_tree().process_frame
@@ -1299,22 +1301,25 @@ func on_builds(adds: Array, removes: Array) -> void:
 	if _builds_dirty:
 		_flush_builds()
 	var gone: Array = []
+	var again: Array = []
 	for d in removes:
 		var n: Node3D = _find_building(d) if d is Dictionary else null
 		if n != null and not gone.has(n):
 			gone.append(n)
+			if _comes_back(d, adds):
+				again.append(n)
 	var tables: Node = tables_sync if tables_sync != null and is_instance_valid(tables_sync) \
 		and not gone.is_empty() and not adds.is_empty() else null
 	var kept := {}
 	if tables != null:
 		tables.send_changes()
-		kept = tables.before_rebuild(gone)
+		kept = tables.before_rebuild(gone, again)
 	_applying_builds = true
 	mp.trace.note("builds begin: %s added, %s removed" % [_types_of(adds), _types_of(removes)])
 	var tb := Time.get_ticks_usec()
 	for n in gone:
 		if is_instance_valid(n) and not n.is_queued_for_deletion():
-			_demolish(n)
+			_demolish(n, putting_right or again.has(n))
 	mp.perf("builds.remove", Time.get_ticks_usec() - tb)
 	if not adds.is_empty():
 		await _add_buildings(adds)
@@ -1329,6 +1334,12 @@ func on_builds(adds: Array, removes: Array) -> void:
 	if _is_client():
 		_freeze_client_machines()
 		_ask_for_more()
+
+
+# The same machine with another row, and not another one put in its place.
+func _comes_back(d: Dictionary, adds: Array) -> bool:
+	return adds.any(func(a: Variant) -> bool: return a is Dictionary and ["type", "position", "a", "b", "yaw", "xform"].all(
+		func(k: String) -> bool: return _qv(a.get(k)) == _qv(d.get(k))))
 
 
 func _types_of(dicts: Array) -> String:
@@ -1409,17 +1420,17 @@ func _find_building(d: Dictionary) -> Node3D:
 # game did that here as well as on their side, so every demolish made one more
 # free building and a friend ended up with twenty poles. Whoever took it down
 # gets it back; here it just goes.
-func _demolish(n: Node3D) -> void:
-	# what comes back out of it (gifts, parts from the depot, needles in its socket) or is lost with
-	# it (needles in its drawer) has done so on the side that took it down, and reaches us as a
-	# change of these
+func _demolish(n: Node3D, quiet := false) -> void:
+	# what comes back out of it (gifts, parts from the depot, needles in its socket) has done so on
+	# the side that took it down, and reaches us as a change of these. Needles in its drawer are
+	# lost: that does not reach us, so each side notes it, unless the machine is only built anew.
 	var back := {}
-	for f in ADD_F + ADD_A + ADD_D + ["needle_out", "lost_index", "board_events"]:
+	for f in ADD_F + ADD_A + ADD_D + ["needle_out"] + (["lost_index", "board_events"] if quiet else []):
 		var v: Variant = GameState.get(f)
 		if v != null:
 			back[f] = v if v is int or v is float else v.duplicate()
 	var deaf: bool = GameState.is_blocking_signals()
-	GameState.set_block_signals(true)
+	GameState.set_block_signals(deaf or quiet)
 	var clocks: Variant = builds.get("clocks")
 	if clocks is Object:
 		var held: Variant = (clocks.get_script() as Script).get_script_constant_map().get("NEEDLES_META")
@@ -1450,8 +1461,13 @@ func _demolish(n: Node3D) -> void:
 				ps.props.remove(it)
 		ps._busy = false
 	for f in back:
-		if GameState.get(f) != back[f]:
-			GameState.set(f, back[f])
+		if GameState.get(f) == back[f]:
+			continue
+		GameState.set(f, back[f])
+		if f == "gifts":
+			GameState.gifts_changed.emit()
+		elif f == "depot_stock" and GameState.has_signal("depot_changed"):
+			GameState.depot_changed.emit()
 	GameState.set_block_signals(deaf)
 
 
@@ -2369,7 +2385,7 @@ func on_full_sync(heights: PackedFloat32Array, host_builds: Array, tech: Diction
 				removes.append(have[k])
 		if not adds.is_empty() or not removes.is_empty():
 			_builds_dirty = false
-			await on_builds(adds, removes)
+			await on_builds(adds, removes, true)
 		_bkeys = _scan_builds()
 	_tech_mute = true
 	Tech.from_dict(tech)

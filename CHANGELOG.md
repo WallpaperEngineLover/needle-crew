@@ -27,6 +27,8 @@
 - Fixed: needles in a machine's clock socket were doubled when another player's PC built the machine
   anew, and needles in its drawer were counted as lost. Parts paid from the depot came back once
   for every player when somebody took a building down.
+- Fixed: a power tag, plug, colour or clock set right after a machine was put down or moved could be
+  missing for the others: it reached them before the machine did.
 - Less desync: with many loose items moving at once, guests hear of three times as many per second
   (not over Steam, where every one of these messages is sent again until it arrives),
   and the contents of all buckets and barrows get their turn (a few that changed all the time kept

@@ -11,6 +11,10 @@ extends Node
 #          built anew by a change from the other PC, first on the host, then on the guest. All of it is
 #          still there on both sides and the needles in stock are the same as before. Nor do they change by
 #          the clock of a machine the guest lacks, and the needle in its drawer is not reported lost.
+#  order:  the host tags a new pulper and its tables go out at once: the guest has the tag. The guest builds
+#          it anew: its tables count as agreed. The guest puts another pulper there, turned, and has the
+#          needles of the socket back: none in the host's. The guest takes that one down with needle 5 in
+#          its drawer: lost_index is 5 on the host.
 #  hay:    300 buckets thrown down, how full they are and, where they lie on both sides
 # Out: MP_SYNC/desync_<role>.txt. Pass: the same water, the same valve, 0 buildings differ after
 # stress and after broken (with the time the repair took), 0 buckets missing or more than 0.3 m off,
@@ -276,6 +280,51 @@ func anew() -> void:
 	await meet("anew done")
 
 
+func order() -> void:
+	var at := Vector3(-90, 0, -230)
+	var ws: Node = mp.world_sync
+	GameState.lost_index = -1
+	await meet("order go")
+	if role == "host":
+		while ws._applying_builds:
+			await get_tree().process_frame
+		builds().call("add_pulper", at, 0.0)
+		var n := pulper_at(at)
+		builds().get("tags").call("set_tag", n, 3)
+		n.set_meta("clock_needles", [[1, 1]])
+		builds().get("clocks").call("add_socket", n, Transform3D(Basis(), Vector3(0, 1, 0)))
+		ws._builds_dirty = true
+		ws.tables_sync.send_changes()
+	await sleep(4.0)
+	w("order: tag before its pulper: " + about(at))
+	await meet("order tagged")
+	if role == "guest":
+		var row: Dictionary = pulper_at(at).to_dict()
+		var sync: Node = ws.tables_sync
+		ws.on_builds([row], [row])
+		await get_tree().process_frame
+		await get_tree().process_frame
+		w("order: agreed after building anew=%s" % ["tags", "plugs", "clocks"].all(func(t): return sync._hash[t] == sync._dict_of(t).hash()))
+		await sleep(1.0)
+		var turned: Dictionary = row.duplicate(true)
+		turned["yaw"] = 1.5
+		mp._rx_builds.rpc_id(1, [turned], [row])
+	await sleep(3.0)
+	await meet("order turned")
+	if role == "host":
+		w("order: another one in its place: " + about(at))
+		pulper_at(at).set("pending_needles", PackedInt32Array([5]))
+	await meet("order last")
+	if role == "guest":
+		var row: Dictionary = pulper_at(at).to_dict()
+		row["yaw"] = 1.5
+		mp._rx_builds.rpc_id(1, [], [row])
+	await sleep(3.0)
+	if role == "host":
+		w("order: taken down=%s, lost_index %d" % [pulper_at(at) == null, GameState.lost_index])
+	await meet("order done")
+
+
 func _ready() -> void:
 	role = OS.get_environment("MP_SELFTEST")
 	dir = OS.get_environment("MP_SYNC")
@@ -381,6 +430,7 @@ func _ready() -> void:
 		w("broken: same again=%s after %.1f s" % [mp.world_sync._bkeys_total() == want, (Time.get_ticks_msec() - t0) / 1000.0])
 	await written()
 	await anew()
+	await order()
 	w("end")
 	await wait_for(other, "end", 60.0)
 	await sleep(0.5)
