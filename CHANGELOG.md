@@ -27,6 +27,7 @@
 - Fixed: needles in a machine's clock socket were doubled when another player's PC built the machine
   anew, and needles in its drawer were counted as lost. Parts paid from the depot came back once
   for every player when somebody took a building down.
+- Fixed: a machine turned on its spot lost its clock and the needles in its clock socket for the others.
 - Fixed: a power tag, plug, colour or clock set right after a machine was put down or moved could be
   missing for the others: it reached them before the machine did.
 - Less desync: with many loose items moving at once, guests hear of three times as many per second
@@ -39,7 +40,7 @@
   see the host's belts drawn by the mod again. For the host and in single player the new game
   version draws belts smoothly itself, so the mod leaves them alone there (the panel says so).
 - Fixed: hay from a guest's vac or its hose vanished when it went into the dump hatch. It now goes
-  to the host's hatch.
+  to the host's hatch, and the vac waits when that is full.
 - Fixed: a guest joined with a copy of the host's hose outlet and of the hay in the host's vac.
 - Fixed: no water flowed through a pipe another player ran onto a pulper. The pipe reached the
   others, the flange it makes on the pulper's drum did not, so on the host the pipe ended at a

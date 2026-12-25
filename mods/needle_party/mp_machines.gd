@@ -2300,7 +2300,10 @@ func _apply_marks(n: Node, v: Variant) -> void:
 
 
 # A guest's hatch is stopped and its count is the host's: hay a guest's vac put in was gone at the
-# host's next word. What is in it above the host's count goes to the host's hatch.
+# host's next word. What is in it above the host's count goes to the host's hatch. It stays counted
+# here meanwhile, or the vac would find the same room again and the rest would lie on the ground.
+# The host says nothing when its hatch was as fast as us, so after a while its last count is back.
+const HATCH_WAIT_MS := 1000
 const HATCH_HAND_TICK := 0.1
 const HATCH_HAND_MAX := 500
 var _hatch_hay := {}
@@ -2318,7 +2321,12 @@ func _hand_hatch_hay(delta: float) -> void:
 		var more := int(h.get("stored")) - int(h.get_meta("mp_told"))
 		if more > 0:
 			_hatch_hay[h] = int(_hatch_hay.get(h, 0)) + more
-			h.set("stored", int(h.get_meta("mp_told")))
+			if not h.has_meta("mp_host"):
+				h.set_meta("mp_host", int(h.get_meta("mp_told")))
+			h.set_meta("mp_told", int(h.get("stored")))
+			h.set_meta("mp_put", Time.get_ticks_msec())
+		elif h.has_meta("mp_host") and Time.get_ticks_msec() - int(h.get_meta("mp_put")) > HATCH_WAIT_MS:
+			_apply_field(h, "stored", int(h.get_meta("mp_host")))
 	_hatch_t += delta
 	if _hatch_t < HATCH_HAND_TICK or _hatch_hay.is_empty() or not mp.linked():
 		return
@@ -2418,6 +2426,7 @@ func _apply_jam(n: Node, v: Variant) -> void:
 func _apply_field(n: Node, f: String, v: Variant) -> void:
 	if f == "stored" and n.has_meta("mp_told"):
 		n.set_meta("mp_told", int(v))
+		n.remove_meta("mp_host")
 	if f == "_jam":
 		_apply_jam(n, v)
 		return

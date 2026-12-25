@@ -200,6 +200,31 @@ func heap_and_key() -> void:
 	await meet("key done")
 
 
+# The host's hatch stands still with room for 10: a guest's hay above that is not taken.
+func full_hatch() -> void:
+	var h: Node3D = mp.world_sync.builds.get("dump_hatches")[0]
+	await sleep(3.0)
+	if role == "host":
+		h.set_physics_process(false)
+		h.set("stored", int(DumpHatch.CAPACITY) - 10)
+	await sleep(3.0)
+	await meet("hatch full")
+	var took := 0
+	if role == "guest":
+		mp.world_sync.machines_sync._hatch_t = -0.4   # as on a slow line
+		for i in 30:
+			await get_tree().process_frame
+			await get_tree().physics_frame
+			took += int(h.call("take_loose", 100))
+	await sleep(3.0)
+	var loose := 0
+	for it in world().get("props").items:
+		if is_instance_valid(it) and String(it.item_id) == "hay_tuft" and (it as Node3D).global_position.distance_to(h.global_position) < 8.0:
+			loose += int(it.get("strands"))
+	w("full hatch: took %d, stored %d of %d, %d on the ground" % [took, h.get("stored"), DumpHatch.CAPACITY, loose])
+	await meet("hatch full done")
+
+
 func meet(word: String) -> void:
 	w("@" + word)
 	await wait_for("guest" if role == "host" else "host", "@" + word, 60.0)
@@ -238,6 +263,7 @@ func _ready() -> void:
 	await rounds("host")
 	await rounds("guest")
 	await heap_and_key()
+	await full_hatch()
 	w("end")
 	await sleep(2.0)
 	get_tree().quit()

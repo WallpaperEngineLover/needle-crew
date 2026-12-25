@@ -1134,6 +1134,8 @@ func _flush_builds() -> void:
 	if not adds.is_empty() or not removes.is_empty():
 		_flushed_at = Time.get_ticks_msec()
 		mp._rx_builds.rpc(adds, removes)
+		if not adds.is_empty() and not removes.is_empty() and tables_sync != null and is_instance_valid(tables_sync):
+			tables_sync.say_clocks_of(adds)
 	if _is_client():
 		_freeze_client_machines()
 
@@ -1302,12 +1304,15 @@ func on_builds(adds: Array, removes: Array, putting_right := false) -> void:
 		_flush_builds()
 	var gone: Array = []
 	var again: Array = []
+	var moved: Array = []
 	for d in removes:
 		var n: Node3D = _find_building(d) if d is Dictionary else null
 		if n != null and not gone.has(n):
 			gone.append(n)
 			if _comes_back(d, adds):
 				again.append(n)
+			if adds.any(func(a: Variant) -> bool: return a is Dictionary and a.get("type") == d.get("type")):
+				moved.append(n)
 	var tables: Node = tables_sync if tables_sync != null and is_instance_valid(tables_sync) \
 		and not gone.is_empty() and not adds.is_empty() else null
 	var kept := {}
@@ -1319,7 +1324,7 @@ func on_builds(adds: Array, removes: Array, putting_right := false) -> void:
 	var tb := Time.get_ticks_usec()
 	for n in gone:
 		if is_instance_valid(n) and not n.is_queued_for_deletion():
-			_demolish(n, putting_right or again.has(n))
+			_demolish(n, putting_right or moved.has(n))
 	mp.perf("builds.remove", Time.get_ticks_usec() - tb)
 	if not adds.is_empty():
 		await _add_buildings(adds)
@@ -1423,7 +1428,7 @@ func _find_building(d: Dictionary) -> Node3D:
 func _demolish(n: Node3D, quiet := false) -> void:
 	# what comes back out of it (gifts, parts from the depot, needles in its socket) has done so on
 	# the side that took it down, and reaches us as a change of these. Needles in its drawer are
-	# lost: that does not reach us, so each side notes it, unless the machine is only built anew.
+	# lost: that does not reach us, so each side notes it, unless the machine is only moved or built anew.
 	var back := {}
 	for f in ADD_F + ADD_A + ADD_D + ["needle_out"] + (["lost_index", "board_events"] if quiet else []):
 		var v: Variant = GameState.get(f)
@@ -1460,14 +1465,11 @@ func _demolish(n: Node3D, quiet := false) -> void:
 			if not had.has(it):
 				ps.props.remove(it)
 		ps._busy = false
-	for f in back:
-		if GameState.get(f) == back[f]:
-			continue
-		GameState.set(f, back[f])
-		if f == "gifts":
-			GameState.gifts_changed.emit()
-		elif f == "depot_stock" and GameState.has_signal("depot_changed"):
-			GameState.depot_changed.emit()
+	if back.keys().any(func(f: String) -> bool: return GameState.get(f) != back[f]):
+		var said := _capture_state()
+		for f in back:
+			GameState.set(f, back[f])
+		_emit_state_signals(said)
 	GameState.set_block_signals(deaf)
 
 

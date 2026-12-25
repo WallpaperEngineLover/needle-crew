@@ -15,6 +15,9 @@ extends Node
 #          it anew: its tables count as agreed. The guest puts another pulper there, turned, and has the
 #          needles of the socket back: none in the host's. The guest takes that one down with needle 5 in
 #          its drawer: lost_index is 5 on the host.
+#  turn:   the guest turns a pulper with clock 50% and a needle in its socket on its spot, as the game's
+#          move does: the host has both. Then the guest moves it with needle 5 in its drawer: the host
+#          reports nothing lost. The host sets a tag in the frame after a rebuild: the guest has it.
 #  hay:    300 buckets thrown down, how full they are and, where they lie on both sides
 # Out: MP_SYNC/desync_<role>.txt. Pass: the same water, the same valve, 0 buildings differ after
 # stress and after broken (with the time the repair took), 0 buckets missing or more than 0.3 m off,
@@ -325,6 +328,68 @@ func order() -> void:
 	await meet("order done")
 
 
+# The game's move: another node with the same clock and needles, and no word about it.
+func put_elsewhere(from: Vector3, to: Vector3, yaw: float, drawer := PackedInt32Array()) -> void:
+	var ws: Node = mp.world_sync
+	while ws._applying_builds:
+		await get_tree().process_frame
+	var n := pulper_at(from)
+	var c: Object = builds().get("clocks")
+	var needles: Array = c.call("needles_of", n)
+	var clock: float = c.call("clock_of", n)
+	var stock: Variant = GameState.needle_stock.duplicate()
+	ws._demolish(n, true)
+	GameState.needle_stock = stock
+	c.get("_machine").erase(n.get_instance_id())
+	builds().call("add_pulper", to, yaw)
+	n = pulper_at(to)
+	n.set("pending_needles", drawer)
+	if not needles.is_empty():
+		n.set_meta("clock_needles", needles)
+		c.call("add_socket", n, Transform3D(Basis(), Vector3(0, 1, 0)))
+	c.call("set_clock", n, clock)
+	ws._builds_dirty = true
+
+
+func turn() -> void:
+	var at := Vector3(-90, 0, -270)
+	var ws: Node = mp.world_sync
+	if role == "host":
+		builds().call("add_pulper", at, 0.0)
+		var n := pulper_at(at)
+		var c: Object = builds().get("clocks")
+		n.set_meta("clock_needles", [[1, 1]])
+		c.call("add_socket", n, Transform3D(Basis(), Vector3(0, 1, 0)))
+		c.call("set_clock", n, 0.5)
+		ws._builds_dirty = true
+	await sleep(5.0)
+	await meet("turn set")
+	if role == "guest":
+		await put_elsewhere(at, at, 1.5)
+	await sleep(4.0)
+	w("turn: turned on its spot: " + about(at))
+	await meet("turn did")
+	var told := [0]
+	GameState.needle_lost.connect(func(_a = null, _b = null, _c = null, _d = null, _e = null): told[0] += 1)
+	GameState.lost_index = -1
+	var to := at + Vector3(12, 0, 0)
+	if role == "host":
+		pulper_at(at).set("pending_needles", PackedInt32Array([5]))
+	await meet("turn move")
+	if role == "guest":
+		await put_elsewhere(at, to, 1.5, PackedInt32Array([5]))
+	await sleep(4.0)
+	w("turn: moved: %s, said to be lost %d, lost_index %d" % [about(to), told[0], GameState.lost_index])
+	await meet("turn moved")
+	if role == "host":
+		var row: Dictionary = pulper_at(to).to_dict()
+		ws.on_builds([row], [row])
+		builds().get("tags").call("set_tag", pulper_at(to), 4)
+	await sleep(3.0)
+	w("turn: tagged right after a rebuild: " + about(to))
+	await meet("turn done")
+
+
 func _ready() -> void:
 	role = OS.get_environment("MP_SELFTEST")
 	dir = OS.get_environment("MP_SYNC")
@@ -431,6 +496,7 @@ func _ready() -> void:
 	await written()
 	await anew()
 	await order()
+	await turn()
 	w("end")
 	await wait_for(other, "end", 60.0)
 	await sleep(0.5)
