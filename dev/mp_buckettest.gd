@@ -164,7 +164,7 @@ func carried() -> int:
 	return int(f.call("carried_strands")) if f != null and f.has_method("carried_strands") else -1
 
 
-func scoop() -> int:
+func scoop() -> void:
 	await equip_fork()
 	var fl := flank()
 	await stand_at(fl[1])
@@ -175,7 +175,6 @@ func scoop() -> int:
 		if carried() >= 30:
 			break
 	w("%s scooped: fork carries %d strands" % [role, carried()])
-	return carried()
 
 
 func click(action: String, ms: int) -> void:

@@ -1142,12 +1142,18 @@ func _just_threw(pl: Node) -> bool:
 	return threw
 
 
+# Asked before _may_catch, which walks the script chain of every item in the yard.
+func _within(it: Variant, at: Vector3, r: float) -> bool:
+	return is_instance_valid(it) and (it as Node3D).is_inside_tree() \
+		and (it as Node3D).global_position.distance_squared_to(at) <= r * r
+
+
 func _thrown_at(eye: Vector3, look: Vector3, held: Variant) -> int:
 	var best := 0
 	var best_dot := THROW_CONE
 	for id in _by_id:
 		var it: Variant = _by_id[id]
-		if it == held or not _may_catch(id, it):
+		if it == held or not _within(it, eye, THROW_REACH + 3.0) or not _may_catch(id, it):
 			continue
 		var to: Vector3 = (it.call("pour_point") if it.has_method("pour_point") else (it as Node3D).global_position) - eye
 		var dot := to.normalized().dot(look)
@@ -1187,10 +1193,10 @@ func _catch_tick() -> void:
 		var cone := 0.0 if pouring else 0.5
 		for id in _by_id.keys():
 			var it: Variant = _by_id[id]
-			if it == held or not _may_catch(id, it):
+			if it == held or not _within(it, eye, CATCH_REACH) or not _may_catch(id, it):
 				continue
 			var to: Vector3 = (it as Node3D).global_position - eye
-			if to.length() > CATCH_REACH or to.normalized().dot(look) < cone:
+			if to.normalized().dot(look) < cone:
 				continue
 			_catch_into(id, it, now)
 	for it in _vac_fills(pl):
@@ -1229,12 +1235,11 @@ func _vac_fills(pl: Node) -> Array:
 	if vac == null or not is_instance_valid(vac):
 		return out
 	var pouring: bool = vac.has_method("is_pouring") and bool(vac.call("is_pouring"))
-	if pouring:
-		out.append(vac.get("_into"))
 	# from the moment it is aimed at with a loaded vac: a small load is out within one tick of ours
-	if int(pl.get("current_tool")) == _tool("YARD_VAC") and vac.has_method("unload_target") \
-			and (pouring or (vac.has_method("is_loaded") and bool(vac.call("is_loaded")))):
-		out.append(vac.call("unload_target"))
+	var aimed: bool = int(pl.get("current_tool")) == _tool("YARD_VAC") \
+		and vac.has_method("is_loaded") and bool(vac.call("is_loaded"))
+	if pouring or aimed:
+		out.append(vac.get("_into"))
 	var hose: Variant = vac.get("hose")
 	var end: Variant = hose.get("outlet") if hose != null and is_instance_valid(hose) else null
 	if end != null and is_instance_valid(end) and end.has_method("receiver"):
@@ -1694,7 +1699,6 @@ func _move_tick() -> void:
 	var total := keys.size()
 	var start := _move_at % maxi(total, 1)
 	var walked := 0
-	var packets := 0
 	while walked < total:
 		var id: int = keys[(start + walked) % total]
 		walked += 1
@@ -1711,16 +1715,11 @@ func _move_tick() -> void:
 		_moving[id] = true
 		ids.append(id)
 		xfs.append(xf)
-		if ids.size() >= MOVE_BUDGET:
-			mp._rx_prop_move.rpc(ids, xfs)
-			ids = PackedInt64Array()
-			xfs = []
-			packets += 1
-			if packets >= MOVE_PACKETS:
-				break
+		if ids.size() >= MOVE_BUDGET * MOVE_PACKETS:
+			break
 	_move_at = (start + walked) % maxi(total, 1)
-	if ids.size() > 0:
-		mp._rx_prop_move.rpc(ids, xfs)
+	for i in range(0, ids.size(), MOVE_BUDGET):
+		mp._rx_prop_move.rpc(ids.slice(i, i + MOVE_BUDGET), xfs.slice(i, i + MOVE_BUDGET))
 	if not _want.is_empty():
 		var asking := PackedInt64Array()
 		for id in _want:

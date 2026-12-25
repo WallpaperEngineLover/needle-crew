@@ -2330,12 +2330,8 @@ var _belt_clock: Variant = null
 
 func _find_belt_clock() -> Variant:
 	if _belt_clock == null:
-		_belt_clock = false
-		for c in ProjectSettings.get_global_class_list():
-			if String(c.get("class", "")) == "FactoryClock":
-				var s: Variant = load(String(c.get("path", "")))
-				if s is Script and (s as Script).has_script_method("now_tick"):
-					_belt_clock = s
+		var s: Variant = belt_show._cls("FactoryClock")
+		_belt_clock = s if s != null and (s as Script).has_script_method("now_tick") else false
 	return _belt_clock
 
 

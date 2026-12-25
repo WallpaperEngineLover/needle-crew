@@ -114,9 +114,7 @@ func valves() -> Array:
 func compare(tag: String) -> void:
 	put_file(tag, mp.world_sync._scan_builds().keys())
 	var theirs: Variant = await their_file(tag)
-	var mine := {}
-	for k in mp.world_sync._scan_builds():
-		mine[k] = true
+	var mine: Dictionary = mp.world_sync._scan_builds()
 	var only := PackedStringArray()
 	for k in theirs:
 		if not mine.has(k):

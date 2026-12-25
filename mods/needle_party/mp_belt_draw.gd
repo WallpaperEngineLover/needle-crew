@@ -162,24 +162,19 @@ func _process(_d: float) -> void:
 			mp.perf("belt_draw", us)
 
 
-var _native := -1
 var _pool_script: Variant = null
 
 func _is_native() -> bool:
-	if _native < 0:
-		_native = 0 if (BeltRunBatch as Script).has_script_method("pool_wanted") else 1
-		if _native == 1:
-			drawer = "native"
-			event("belt smooth: the game draws its belts itself (native drawer)")
-	return _native == 1
+	if drawer == "" and not (BeltRunBatch as Script).has_script_method("pool_wanted"):
+		drawer = "native"
+		event("belt smooth: the game draws its belts itself (native drawer)")
+	return drawer == "native"
 
 
 func _pool_now() -> Variant:
 	if _pool_script == null:
-		_pool_script = false
-		for c in ProjectSettings.get_global_class_list():
-			if String(c.get("class", "")) == "BeltRecordPool":
-				_pool_script = load(String(c.get("path", "")))
+		var s: Variant = mp.belt_show._cls("BeltRecordPool")
+		_pool_script = s if s != null else false
 	return _pool_script.get("instance") if _pool_script is Script else null
 
 

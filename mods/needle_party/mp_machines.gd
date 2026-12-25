@@ -1015,7 +1015,7 @@ func _send_poses() -> void:
 		var at := (nn as Node3D).global_position
 		# by its pad, a drone working 60 m from it got 2.5-5 poses a second right next to a guest,
 		# and one lost packet made it jump 2 m
-		var flies: Variant = _flying_at(nn as Node)
+		var flies: Variant = _flying_at(nn as Node) if String(_group.get(key, "")) == "hay_drones" else null
 		if _near(at, watchers) or (flies != null and _near(flies, watchers)):
 			near_k.append(key)
 			continue

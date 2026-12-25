@@ -143,7 +143,7 @@ func _lay_on_belt(delta: float) -> void:
 
 # The outlet does this in the physics tick that is off while it waits.
 func _look_around(out: Node3D, land: Vector3, delta: float) -> void:
-	if not LOOK_CALLS.all(func(m: String) -> bool: return out.has_method(m)):
+	if not mp.belt_show._has_all(out, LOOK_CALLS):
 		return
 	out.call("_swing", delta)
 	_look_t -= delta
@@ -207,8 +207,13 @@ func _belt_at(at: Vector3) -> Node3D:
 	var best: Node3D = null
 	var best_d := BELT_AIM_SLACK
 	for p in BeltPath._live:
-		if not is_instance_valid(p) or not (p as Node3D).is_inside_tree() \
-				or not BELT_CALLS.all(func(m: String) -> bool: return p.has_method(m)):
+		if not is_instance_valid(p) or not (p as Node3D).is_inside_tree():
+			continue
+		if "_mid" in p and "_half_len" in p:
+			var span := float(p._half_len) + 2.0 * BELT_AIM_SLACK + Cfg.BELT_WIDTH
+			if at.distance_squared_to(p._mid) > span * span:
+				continue
+		if not mp.belt_show._has_all(p, BELT_CALLS):
 			continue
 		var near: Dictionary = p._nearest(at)
 		var on: Vector3 = p._point_at(float(near["s"]))
@@ -251,19 +256,19 @@ func _make() -> Node3D:
 	var scr: Variant = load(OUTLET)
 	if not (scr is Script) or not (scr as Script).can_instantiate():
 		return null
-	var node: Variant = (scr as Script).new()
-	if not (node is Node3D):
+	var node := (scr as Script).new() as Node3D
+	if node == null:
 		return null
-	(node as Node3D).name = "MPHoseOutlet"
-	(node as Node3D).add_to_group(GROUP)
-	world.add_child(node as Node3D)
-	(node as Node3D).set_process(false)
-	(node as Node3D).set_physics_process(false)
+	node.name = "MPHoseOutlet"
+	node.add_to_group(GROUP)
+	world.add_child(node)
+	node.set_process(false)
+	node.set_physics_process(false)
 	# our own hose must not find it under the crosshair, nor anything stand on it
-	for c in (node as Node3D).find_children("*", "CollisionObject3D", true, false):
+	for c in node.find_children("*", "CollisionObject3D", true, false):
 		(c as CollisionObject3D).collision_layer = 0
 		(c as CollisionObject3D).collision_mask = 0
-	return node as Node3D
+	return node
 
 
 func _point(node: Node3D, d: Dictionary) -> void:

@@ -1198,7 +1198,7 @@ func on_builds_list(keys: PackedStringArray) -> void:
 	for k in _bkeys:
 		if not theirs.has(k) and int(_build_fixed.get(k, 0)) < BUILD_FIX_TRIES:
 			extra.append(k)
-	var missing := PackedStringArray()
+	var missing: Array = []
 	for k in keys:
 		if not _bkeys.has(k) and int(_build_fixed.get(k, 0)) < BUILD_FIX_TRIES:
 			missing.append(k)
@@ -1210,22 +1210,21 @@ func on_builds_list(keys: PackedStringArray) -> void:
 		_build_off = BUILD_BACK_OFF
 		return
 	var pairs := _same_places(extra, missing)
-	var still := _build_tried.filter(func(k: String) -> bool: return theirs.has(k) != _bkeys.has(k))
-	var stuck := _build_tried.size() > BUILD_STRAYS and still.size() * 2 > _build_tried.size()
-	_build_tried.clear()
-	if stuck:
-		for p in pairs:
-			for k in p:
-				_build_fixed[k] = BUILD_FIX_TRIES
-		mp.trace.note("builds: %d are written differently on the host, left alone" % pairs.size())
-		_build_off = BUILD_BACK_OFF
-		return
 	var paired := {}
 	for p in pairs:
 		for k in p:
 			paired[k] = true
+	var still := _build_tried.filter(func(k: String) -> bool: return theirs.has(k) != _bkeys.has(k))
+	var stuck := _build_tried.size() > BUILD_STRAYS and still.size() * 2 > _build_tried.size()
+	_build_tried.clear()
+	if stuck:
+		for k in paired:
+			_build_fixed[k] = BUILD_FIX_TRIES
+		mp.trace.note("builds: %d are written differently on the host, left alone" % pairs.size())
+		_build_off = BUILD_BACK_OFF
+		return
 	var steps: Array = []
-	for k in extra + Array(missing):
+	for k in extra + missing:
 		if not paired.has(k):
 			steps.append([k])
 	steps.append_array(pairs)
@@ -1246,21 +1245,26 @@ func on_builds_list(keys: PackedStringArray) -> void:
 	_build_more = extra.size() + missing.size() > _build_tried.size()
 	if not wants.is_empty():
 		mp._rx_builds_want.rpc_id(1, wants)
-	elif _build_more:
+	else:
+		_ask_for_more()
+
+
+func _ask_for_more() -> void:
+	if _build_more:
 		_build_more = false
 		mp._rx_builds_list_ask.rpc_id(1)
 
 
 # One building that the two lists write differently: extra here and missing here at the same place.
 # Both go in one step, or the yard is taken down before the first one comes back.
-func _same_places(extra: Array, missing: PackedStringArray) -> Array:
+func _same_places(extra: Array, missing: Array) -> Array:
 	var here := {}
 	for k in extra:
 		var place := "|".join((k as String).split("|").slice(0, 2))
 		here.get_or_add(place, []).append(k)
 	var out: Array = []
 	for k in missing:
-		var at: Array = here.get("|".join(k.split("|").slice(0, 2)), [])
+		var at: Array = here.get("|".join((k as String).split("|").slice(0, 2)), [])
 		if not at.is_empty():
 			out.append([at.pop_back(), k])
 	return out
@@ -1303,9 +1307,7 @@ func on_builds(adds: Array, removes: Array) -> void:
 	mp.trace.note("builds end")
 	if _is_client():
 		_freeze_client_machines()
-		if _build_more:
-			_build_more = false
-			mp._rx_builds_list_ask.rpc_id(1)
+		_ask_for_more()
 
 
 func _types_of(dicts: Array) -> String:
@@ -1423,11 +1425,11 @@ func _demolish(n: Node3D) -> void:
 # empties the demo's withheld buildings (they would drop out of the host's
 # save) and frees the enclosed-conveyor shells, so those are parked too.
 const BUILD_EXTRAS := ["demo_withheld"]
-# clear() also resets these two tables. Every building placed by the other
-# player wiped the clocks and paint here, and the empty table then went round to
+# clear() also resets these tables. Every building placed by the other
+# player wiped them here, and the empty table then went round to
 # everybody. An empty stand-in takes the reset while the loader runs (a real
 # reset could also hand needles in a socket back out).
-const CLEARED_TABLES := ["clocks", "machine_paint"]
+const CLEARED_TABLES := ["clocks", "machine_paint", "tags", "routes", "plugs", "groups"]
 const TABLE_ROWS := ["machine_clocks", "machine_paint", "power_tags", "power_plugs",
 	"blueprint_groups", "splitter_routes"]
 
@@ -1506,8 +1508,8 @@ func _any_belt_side(nodes: Array) -> bool:
 	return false
 
 
-# from_array() below starts with clear(), which also empties the yard's power tags, plugs, routes,
-# groups and own colours, and mp_tables then sent the empties to everybody. add_rows() clears nothing.
+# from_array() below, for game builds without add_rows(), starts with clear(): what it empties has
+# to be put aside first, and the yard's own colours are still lost there. add_rows() clears nothing.
 func _add_rows(dicts: Array) -> void:
 	if builds.has_method("add_rows"):
 		var t0 := Time.get_ticks_usec()

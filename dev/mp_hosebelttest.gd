@@ -9,7 +9,6 @@ var o: FileAccess
 var dir := ""
 var role := ""
 const PORT := 7796
-const LOAD := 40
 
 
 func w(s) -> void:
@@ -145,17 +144,12 @@ func look_at_point(target: Vector3) -> void:
 
 func equip() -> void:
 	var p := player()
-	var tools: Dictionary = p.get_script().get_script_constant_map().get("Tool", {})
-	var t := -1
-	for k in tools:
-		if String(k).contains("VAC"):
-			t = int(tools[k])
+	var t: int = Player.Tool.YARD_VAC
 	if not bool(GameState.call("has_tool", "yard_vac")):
 		GameState.call("grant_tool", "yard_vac")
 	var ranks: Variant = Tech.get("ranks")
 	if ranks is Dictionary:
-		for id in ["vac_hose"]:
-			(ranks as Dictionary)[id] = maxi(1, int((ranks as Dictionary).get(id, 0)))
+		ranks["vac_hose"] = maxi(1, int(ranks.get("vac_hose", 0)))
 	for i in 10:
 		p.call("_set_tool", t, true)
 		await frames(15)
@@ -164,13 +158,6 @@ func equip() -> void:
 		await sleep(0.5)
 	w("tool %d now %s vac=%s hose=%s has_vac_hose=%s" % [t, p.get("current_tool"), vac(), hose(),
 		Tech.call("has_vac_hose") if Tech.has_method("has_vac_hose") else "?"])
-
-
-func load_vac() -> void:
-	vac().call("clear")
-	vac().call("debug_fill", LOAD)
-	await frames(5)
-	w("vac loaded: fill=%s" % vac().call("fill"))
 
 
 func put_outlet(site: Vector3, target: Vector3) -> void:
@@ -205,15 +192,11 @@ func rounds() -> void:
 	out = out.normalized() if out.length() > 0.1 else s.global_transform.basis.x
 	var feet := Vector3(mouth.x, 0.0, mouth.z) + out * 2.2
 	await stand_at(feet)
-	var side := out.cross(Vector3.UP)
-	var here := player().global_position
-	here = player().global_position
 	var entry: Vector3 = s.call("belt_entry_point")
 	w("belt entry %s" % entry)
 	await put_outlet(Vector3(9.03, 0.0, -18.5), entry)
 	await sleep(2.0)
 	for i in 3:
-		var before := float(GameState.get("hay_sold"))
 		var n: int = [40, 120, 400][i]
 		vac().call("clear")
 		vac().call("debug_fill", n)
