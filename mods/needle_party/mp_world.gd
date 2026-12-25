@@ -1301,7 +1301,6 @@ func on_builds(adds: Array, removes: Array) -> void:
 	if _builds_dirty:
 		_flush_builds()
 	_applying_builds = true
-	var rebuilds := _is_client() and not removes.is_empty() and not adds.is_empty()
 	mp.trace.note("builds begin: %s added, %s removed" % [_types_of(adds), _types_of(removes)])
 	var tb := Time.get_ticks_usec()
 	for d in removes:
@@ -1320,7 +1319,7 @@ func on_builds(adds: Array, removes: Array) -> void:
 	mp.trace.note("builds end")
 	if _is_client():
 		_freeze_client_machines()
-		if rebuilds:
+		if not removes.is_empty() and not adds.is_empty():
 			_take_tables()
 		_ask_for_more()
 

@@ -162,8 +162,6 @@ func _process(_d: float) -> void:
 			mp.perf("belt_draw", us)
 
 
-var _pool_script: Variant = null
-
 func _is_native() -> bool:
 	if drawer == "" and not (BeltRunBatch as Script).has_script_method("pool_wanted"):
 		drawer = "native"
@@ -172,10 +170,8 @@ func _is_native() -> bool:
 
 
 func _pool_now() -> Variant:
-	if _pool_script == null:
-		var s: Variant = mp.belt_show._cls("BeltRecordPool")
-		_pool_script = s if s != null else false
-	return _pool_script.get("instance") if _pool_script is Script else null
+	var s: Variant = mp.belt_show._cls("BeltRecordPool")
+	return s.get("instance") if s != null else null
 
 
 func _process_inner(now: int) -> void:

@@ -2143,12 +2143,17 @@ func _resolve() -> String:
 	return ""
 
 
+var _classes := {}
+
 func _cls(name: String) -> Variant:
-	for c in ProjectSettings.get_global_class_list():
-		if c is Dictionary and String(c.get("class", "")) == name:
-			var s: Variant = load(String(c.get("path", "")))
-			return s if s is Script else null
-	return null
+	if not _classes.has(name):
+		_classes[name] = null
+		for c in ProjectSettings.get_global_class_list():
+			if c is Dictionary and String(c.get("class", "")) == name:
+				var s: Variant = load(String(c.get("path", "")))
+				_classes[name] = s if s is Script else null
+				break
+	return _classes[name]
 
 
 func _player() -> Node3D:
