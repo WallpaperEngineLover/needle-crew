@@ -4,14 +4,14 @@
 # hand-off and every RPC. Per-world syncing lives in mp_world.gd.
 extends Node
 
-const VERSION := "1.0.10"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.1  # full game (app 5160800); older versions are refused at the hello
+const VERSION := "1.0.11"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.1  # full game (app 5160800); older versions are refused at the hello
 # Raised whenever what travels between PCs changes, also between test builds of one
 # version: two TEST zips of 1.2.19 both said "1.2.19", a guest on the newer one waited for
 # belt messages the older host never sent, and every belt jammed. Host and guest must match.
 # Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
 # older guest's _rx_hello lands on another method and the version check never runs.
-const PROTOCOL := 14
-const WIRE_VERSION := "crew-" + VERSION + "p14"  # keep in step with PROTOCOL
+const PROTOCOL := 15
+const WIRE_VERSION := "crew-" + VERSION + "p15"  # keep in step with PROTOCOL
 # Public servers (the PUBLIC SERVERS tab, mp_ui._build_servers): off for now. The code
 # stays; set this to true to bring the tab and public lobbies back.
 const PUBLIC_SERVERS := true
@@ -103,7 +103,7 @@ func _ready() -> void:
 		# dev only, not shipped: dump the game's script API for a new game build
 		_add_dev("mp_probe.gd")
 	for f in ["mp_world.gd", "mp_avatar.gd", "mp_i18n.gd", "mp_props.gd",
-			"mp_machines.gd", "mp_strands.gd", "mp_contracts.gd", "mp_trace.gd", "mp_boards.gd", "mp_tables.gd"]:
+			"mp_machines.gd", "mp_strands.gd", "mp_contracts.gd", "mp_trace.gd", "mp_boards.gd", "mp_tables.gd", "mp_hose.gd"]:
 		var s: Script = load(base_dir + "/" + f)
 		if s == null or not s.can_instantiate():
 			push_error("[MPMod] %s failed to compile" % f)
@@ -1573,6 +1573,15 @@ func _pass_achievement(api: String, earner: int) -> void:
 		var id := int(pid)
 		if id != 1 and id != earner and str(players[pid].get("state", "")) == "world":
 			_rx_unlock.rpc_id(id, api, earner)
+
+
+# A player's yard vac hose and outlet, for the others to see (mp_hose.gd). {} = put away.
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _rx_vac_hose(d: Dictionary) -> void:
+	_trace("vac_hose")
+	var h: Variant = world_sync.hose_sync if world_sync != null else null
+	if h != null and is_instance_valid(h):
+		h.on_hose(multiplayer.get_remote_sender_id(), d)
 
 
 @rpc("any_peer", "call_remote", "reliable", 0)

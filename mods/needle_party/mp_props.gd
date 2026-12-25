@@ -1104,17 +1104,16 @@ func _catch_tick() -> void:
 		var cone := 0.0 if pouring else 0.5
 		for id in _by_id.keys():
 			var it: Variant = _by_id[id]
-			if it == null or not is_instance_valid(it) or not _is_a(it, "HayContainer") or it == held:
-				continue
-			if bool(_held.get(id, false)) or it.is_held() or it.get("docked_in") != null \
-			or not (it as Node3D).is_inside_tree() or _is_rider(it as RigidBody3D):
+			if it == held or not _may_catch(id, it):
 				continue
 			var to: Vector3 = (it as Node3D).global_position - eye
 			if to.length() > CATCH_REACH or to.normalized().dot(look) < cone:
 				continue
-			_poured[id] = now
-			if not _mine(id) and now - int(_taken_at.get(id, -100000)) >= CATCH_RETAKE_MS:
-				_take_container(id, it)
+			_catch_into(id, it, now)
+	for it in _vac_fills(pl):
+		var id := int((it as Node).get_meta("mp_id", 0))
+		if id != 0 and _may_catch(id, it):
+			_catch_into(id, it, now)
 	for id in _poured.keys():
 		if now - int(_poured[id]) < CATCH_GIVE_BACK_MS:
 			continue
@@ -1123,6 +1122,41 @@ func _catch_tick() -> void:
 		if not mp.is_host and _mine(id) and it != null and is_instance_valid(it) \
 		and not it.is_held() and (it as Node3D).is_inside_tree():
 			_give_to_host(id, it as RigidBody3D)
+
+
+func _may_catch(id: int, it: Variant) -> bool:
+	return it != null and is_instance_valid(it) and _is_a(it, "HayContainer") and not bool(_held.get(id, false)) \
+		and not it.is_held() and it.get("docked_in") == null and (it as Node3D).is_inside_tree() \
+		and not _is_rider(it as RigidBody3D)
+
+
+func _catch_into(id: int, it: Node, now: int) -> void:
+	_poured[id] = now
+	if not _mine(id) and now - int(_taken_at.get(id, -100000)) >= CATCH_RETAKE_MS:
+		_take_container(id, it)
+
+
+# (1.0.11, issue #9) What our yard vac is filling: straight from its mouth, or at the far end of
+# its hose. It counts the hay into the container itself, also into a copy that is not ours.
+func _vac_fills(pl: Node) -> Array:
+	var out: Array = []
+	var vac: Variant = pl.get("yard_vac")
+	if vac == null or not is_instance_valid(vac):
+		return out
+	var pouring: bool = vac.has_method("is_pouring") and bool(vac.call("is_pouring"))
+	if pouring:
+		out.append(vac.get("_into"))
+	# from the moment it is aimed at with a loaded vac: a small load is out within one tick of ours
+	if int(pl.get("current_tool")) == _tool("YARD_VAC") and vac.has_method("unload_target") \
+			and (pouring or (vac.has_method("is_loaded") and bool(vac.call("is_loaded")))):
+		out.append(vac.call("unload_target"))
+	var hose: Variant = vac.get("hose")
+	var end: Variant = hose.get("outlet") if hose != null and is_instance_valid(hose) else null
+	if end != null and is_instance_valid(end) and end.has_method("receiver"):
+		var parcels: Variant = hose.get("_parcels")
+		if pouring or int(end.get("held")) > 0 or (parcels is Array and not (parcels as Array).is_empty()):
+			out.append(end.call("receiver"))
+	return out.filter(func(n: Variant) -> bool: return n is Node and is_instance_valid(n))
 
 
 func _take_container(id: int, it: Node) -> void:

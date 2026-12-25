@@ -1,5 +1,13 @@
 # Changelog (NEEDLE CREW)
 
+## 1.0.11 (not released yet)
+- New: the yard vac's hose and the outlet at its end are now seen by everybody, with the hay it
+  throws (issue #9). They were drawn only for the player who put them down. Every player needs
+  this version (protocol 15).
+- Fixed: hay a player blew into another player's bucket or wheelbarrow, by the vac's hose or
+  straight from the vac, was lost: it was only counted on their own side. The container is now
+  handed over first, as it already was for pouring by hand.
+
 ## 1.0.10 (15 December 2026)
 - Fixed: a needle a guest took from a scanner's drawer came back in the drawer (a fault of the
   1.0.9 test version, never released).

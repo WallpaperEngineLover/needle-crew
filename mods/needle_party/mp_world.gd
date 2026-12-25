@@ -99,6 +99,7 @@ var strands_sync: Node  # loose straw on the ground
 var contracts_sync: Node  # the delivery truck and its contract
 var boards_sync: Node  # what is drawn on the paint boards
 var tables_sync: Node  # paint, power tags, routes, clocks, plugs, groups
+var hose_sync: Node  # the yard vac's hose and outlet, to look at
 var _pose_t := 0.0
 
 var _hay_base := PackedFloat32Array()
@@ -166,6 +167,7 @@ func _ready() -> void:
 	contracts_sync = _module("mp_contracts.gd", "MPContracts")
 	boards_sync = _module("mp_boards.gd", "MPBoards")
 	tables_sync = _module("mp_tables.gd", "MPTables")
+	hose_sync = _module("mp_hose.gd", "MPHose")
 	if field != null:
 		field.cells_redrawn.connect(_on_cells_redrawn)
 	if builds != null:
@@ -203,6 +205,8 @@ func shutdown() -> void:
 		contracts_sync.shutdown()
 	if boards_sync != null and is_instance_valid(boards_sync):
 		boards_sync.shutdown()
+	if hose_sync != null and is_instance_valid(hose_sync):
+		hose_sync.shutdown()
 	clear_avatars()
 	if is_instance_valid(_me):
 		_me.queue_free()
