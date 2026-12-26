@@ -18,6 +18,8 @@ Every player needs this version (protocol 29).
   longer stops it in the air, and a correction fades in instead of a jump.
 - Fixed: hay that lands on a belt stopped in the air for a guest and then jumped about 0.6 m onto the belt. It
   flies on until it lies there.
+- Fixed: in a session a brick or some hay a machine threw out could vanish, in a big yard about one a minute. The
+  game was just taking another item away and could not put the new one into the yard. It is put there a frame later.
 - Fixed: what a guest carried or had thrown when it left the session jumped back for the others, by up to
   9 m, and hung in the air for a moment. It falls from where it was.
 - Fixed: joining a friend out of your own yard threw away what you did there since the last save, also when

@@ -451,7 +451,23 @@ func host_take(item: Variant) -> bool:
 
 # ------------------------------------------------------------------ local events
 
+# The game waits for the factory's step in the middle of taking an item out of the yard. What a machine throws
+# out in that step does not get into the tree, only on the game's list.
+func _put_in_yard(item: Variant) -> void:
+	if is_instance_valid(item) and is_instance_valid(props) and item.get_parent() == null and props.items.has(item):
+		# its _ready comes only now and undoes the throw's collision check and an ingot's glow
+		var fast: bool = item.continuous_cd
+		props.add_child(item)
+		item.continuous_cd = fast
+		if "_glowing" in item:
+			item._glowing = false
+			item._apply_heat()
+		mp.trace.note("item put into the yard late: %s" % item.item_id)
+
+
 func _on_added(item: Node) -> void:
+	if item.get_parent() == null:
+		_put_in_yard.call_deferred(item)
 	if leaving or _busy or not _ready_map or item.has_meta("mp_id"):
 		return
 	# the game can add an item to its list that could not get into the tree yet
