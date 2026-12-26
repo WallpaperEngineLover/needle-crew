@@ -2,35 +2,28 @@ extends Node
 
 # The full game keeps several yard-wide tables next to the buildings:
 #   machine_paint  colours painted on machines
-#   tags           power tags (names, colours, which machine is in which,
-#                  start order)
+#   tags           power tags (names, colours, which machine is in which, start order)
 #   routes         named splitter routes
 #   clocks         machine clocks
 #   plugs          which machine is pinned/unplugged from which pole
 #   groups         blueprint groups
-# None of them is in a building's own data, so the building sync never carried
-# them: a guest joined to unpainted machines, no tags and no routes, and an
-# edit on either side stayed on that side. Each table can write itself out
-# (to_dict) and read itself back (from_dict + resolve), and it records
-# machines by where they stand, so the same data works on every PC.
+# None of them is in a building's own data. Each can write itself out (to_dict) and read itself
+# back (from_dict + resolve), and it records machines by where they stand, so the same data
+# works on every PC.
 #
-# Every TICK each player looks for a table that changed. A guest sends it to
-# the host; the host applies it and passes it on to everyone, so the host is
-# the referee when two players edit at the same moment. A guest that joins
-# gets every table from the host.
+# Every TICK each player looks for a table that changed. A guest sends it to the host, the host
+# applies it and passes it on to everyone. A guest that joins gets every table from the host.
 
 const TABLES := ["machine_paint", "tags", "routes", "clocks", "plugs", "groups",
 	# GameState settings either player can change: the depot's per-item limits
 	# and the items it refuses
 	"gs:depot_limits", "gs:depot_refused",
-	# (1.2.21) game update 13 Nov 2026: the depot's per-item "no drones" switch
+	# newer game builds: the depot's per-item "no drones" switch
 	"gs:depot_no_drones",
-	# game 15.x: the same settings, but each depot keeps its own (Depot.limits,
-	# Depot.refused). Only one of the two pairs exists in a given game build;
-	# the other reads as null and is skipped.
+	# newer game builds: each depot keeps its own (Depot.limits, Depot.refused); the pair a
+	# build lacks reads as null and is skipped
 	"depots",
-	# the hay market (Buyers: prices that fall as hay is sold and recover over
-	# time). It ran on every PC, so prices drifted apart. Host -> guests only.
+	# the hay market (Buyers: prices that fall as hay is sold and recover over time)
 	"market"]
 const HOST_ONLY := ["market"]
 const MARKET_PATH := "res://scripts/world/buyers.gd"
@@ -41,7 +34,6 @@ var _market: Script = null
 var _market_tried := false
 
 var mp: Node
-var world: Node
 var builds: Object
 var _hash := {}      # table -> hash of what we last sent or applied
 var _waiting := {}   # table -> [sender, data] that came while buildings were loading
@@ -50,35 +42,29 @@ var _own_sent := {}  # guest: table -> [hash, msec]: sent, and the host has not 
 var _held_back := {} # guest: table -> what the host said in the meantime
 const OWN_MS := 2000
 var _t := 0.0
-var _applying := false
 const FrameSlots = preload("mp_frame_slots.gd")
 var _slot := FrameSlots.new()
 
 
 func start(mp_node: Node, world_node: Node) -> void:
 	mp = mp_node
-	world = world_node
-	builds = world.get("builds")
+	builds = world_node.get("builds")
 	_rebaseline()
 	_note_market()
 
 
 func _table(name: String) -> Object:
-	if builds == null or not is_instance_valid(builds):
-		return null
-	var t: Variant = builds.get(name)
-	if t is Object and (t as Object).has_method("to_dict") and (t as Object).has_method("from_dict"):
-		return t
-	return null
+	var t: Variant = builds.get(name) if is_instance_valid(builds) else null
+	return t if is_instance_valid(t) and t.has_method("to_dict") and t.has_method("from_dict") else null
 
 
 func _dict_of(name: String) -> Variant:
 	if name.begins_with("gs:"):
 		var v: Variant = GameState.get(name.substr(3))
 		if v is Dictionary:
-			return (v as Dictionary).duplicate(true)
+			return v.duplicate(true)
 		if v is Array:
-			return {"list": (v as Array).duplicate(true)}
+			return {"list": v.duplicate(true)}
 		return null
 	if name == "market":
 		var m := _market_script()
@@ -95,38 +81,38 @@ func _dict_of(name: String) -> Variant:
 	return d if d is Dictionary else null
 
 
-# Buyers keeps its state in static variables: its static to_dict/from_dict
-# are called on the script itself.
-# (1.0.4) Guest: the stand's price board is written by the stand after a sale, and sales run on
-# the host only, so a guest's board said SELL SOMETHING for good. It is written again when we
-# first get the market and when a kind is sold for the first time ("ever"); after every host
-# sale mp_machines (_grow_guest_sack) writes it too. Not on every market tick: the sold counts
-# fall by themselves, and each refresh writes the chalk anew.
+# Guest: the stand writes its price board after a sale, and sales run on the host only. It is
+# written again when we first get the market and when a kind is sold for the first time
+# ("ever"); after a host sale mp_machines (_grow_guest_sack) does it. Not on every market tick:
+# each refresh writes the chalk anew.
 var _board_sig := ""
 
 func _refresh_stand_board(data: Dictionary) -> void:
-	if mp.is_host or builds == null or not is_instance_valid(builds):
+	if mp.is_host or not is_instance_valid(builds):
 		return
 	var sig := "%s|%s" % [str(data.get("ever", [])), str(data.get("flat_ever", []))]
 	if sig == _board_sig:
 		return
 	_board_sig = sig
 	var st: Variant = builds.get("stand")
-	if st is Node and is_instance_valid(st) and (st as Node).has_method("_refresh_price_board"):
-		(st as Node).call("_refresh_price_board")
+	if is_instance_valid(st) and st.has_method("_refresh_price_board"):
+		st.call("_refresh_price_board")
 
 
+# One of the game's scripts, null when this build lacks it or one of the methods.
+func _script_with(path: String, methods: Array) -> Script:
+	var s: Script = load(path) if ResourceLoader.exists(path) else null
+	if s == null:
+		return null
+	var names := s.get_script_method_list().map(func(m: Dictionary) -> String: return m["name"])
+	return s if methods.all(func(m: String) -> bool: return names.has(m)) else null
+
+
+# Buyers keeps its state in static variables: its to_dict/from_dict are called on the script itself.
 func _market_script() -> Script:
 	if not _market_tried:
 		_market_tried = true
-		if ResourceLoader.exists(MARKET_PATH):
-			var s: Script = load(MARKET_PATH)
-			if s != null:
-				var names := {}
-				for m in s.get_script_method_list():
-					names[m["name"]] = true
-				if names.has("to_dict") and names.has("from_dict"):
-					_market = s
+		_market = _script_with(MARKET_PATH, ["to_dict", "from_dict"])
 	return _market
 
 
@@ -135,10 +121,10 @@ func _apply_special(name: String, data: Dictionary) -> bool:
 		var f := name.substr(3)
 		var cur: Variant = GameState.get(f)
 		if cur is Dictionary:
-			(cur as Dictionary).clear()
-			(cur as Dictionary).merge(data, true)
+			cur.clear()
+			cur.merge(data, true)
 		elif cur is Array and data.get("list") is Array:
-			(cur as Array).assign(data["list"])
+			cur.assign(data["list"])
 		else:
 			return true
 		if GameState.has_signal("depot_changed"):
@@ -159,7 +145,7 @@ func _apply_special(name: String, data: Dictionary) -> bool:
 	return false
 
 
-# ------------------------------------------------------------ depots (game 15.x)
+# ------------------------------------------------------------ depots
 # Each depot's item limits and refused items, by where the depot stands:
 #   {"x,y,z": {"l": {item: n}, "r": [item, ...]}}
 # Sorted, so the same settings give the same hash on every PC. A depot the
@@ -170,17 +156,17 @@ var _depot_wait := {}
 
 func _depot_nodes() -> Dictionary:
 	var out := {}
-	if builds == null or not is_instance_valid(builds):
+	if not is_instance_valid(builds):
 		return out
 	for list in DEPOT_LISTS:
 		var arr: Variant = builds.get(list)
 		if not (arr is Array):
 			continue
 		for n in arr:
-			if n is Node and is_instance_valid(n) and n.is_inside_tree() and n.has_method("set_limit") \
+			if is_instance_valid(n) and n is Node3D and n.is_inside_tree() and n.has_method("set_limit") \
 			and n.has_method("set_refused") and n.get("limits") is Dictionary and n.get("refused") is Dictionary:
 				# snapped, and +0.0 so -0.0 and 0.0 give the same key on every PC
-				var p: Vector3 = (n as Node3D).global_position
+				var p: Vector3 = n.global_position
 				out["%.1f,%.1f,%.1f" % [snappedf(p.x, 0.1) + 0.0, snappedf(p.y, 0.1) + 0.0, snappedf(p.z, 0.1) + 0.0]] = n
 	return out
 
@@ -212,7 +198,7 @@ func _depots_dict() -> Variant:
 	var all := {}
 	for k in nodes:
 		var rules := _depot_rules(nodes[k])
-		if not (rules["l"] as Dictionary).is_empty() or not (rules["r"] as Array).is_empty():
+		if not rules["l"].is_empty() or not rules["r"].is_empty():
 			all[k] = rules
 	for k in _depot_wait:
 		if not nodes.has(k):
@@ -225,20 +211,13 @@ func _depots_dict() -> Variant:
 	return out
 
 
-# Does this game build keep limits on the depots at all? (game 15.x)
+# Does this game build keep limits on the depots at all?
 var _depots_known: Variant = null
 
 func _depots_exist() -> bool:
 	if _depots_known == null:
-		var s: Variant = load("res://scripts/build/depot.gd") if ResourceLoader.exists("res://scripts/build/depot.gd") else null
-		var has := false
-		if s is Script:
-			for m in (s as Script).get_script_method_list():
-				if m["name"] == "set_limit":
-					has = true
-					break
-		_depots_known = has
-	return bool(_depots_known)
+		_depots_known = _script_with("res://scripts/build/depot.gd", ["set_limit"]) != null
+	return _depots_known
 
 
 func _apply_depots(data: Dictionary) -> void:
@@ -258,17 +237,17 @@ func _set_depot(n: Node, want: Dictionary) -> void:
 	var have := _depot_rules(n)
 	var wl: Dictionary = want.get("l", {}) if want.get("l") is Dictionary else {}
 	var wr: Array = want.get("r", []) if want.get("r") is Array else []
-	for id in (have["l"] as Dictionary):
+	for id in have["l"]:
 		if not wl.has(id):
 			n.call("set_limit", id, -1)  # -1: no limit (the game's own way to clear one)
 	for id in wl:
-		if int((have["l"] as Dictionary).get(id, -2)) != int(wl[id]):
+		if int(have["l"].get(id, -2)) != int(wl[id]):
 			n.call("set_limit", id, int(wl[id]))
-	for id in (have["r"] as Array):
+	for id in have["r"]:
 		if not wr.has(id):
 			n.call("set_refused", id, false)
 	for id in wr:
-		if not (have["r"] as Array).has(id):
+		if not have["r"].has(id):
 			n.call("set_refused", id, true)
 
 
@@ -296,12 +275,11 @@ func _rebaseline() -> void:
 func _process(delta: float) -> void:
 	var t0 := Time.get_ticks_usec()
 	_process_inner(delta)
-	if mp != null and is_instance_valid(mp):
-		mp.perf("tables", Time.get_ticks_usec() - t0)
+	mp.perf("tables", Time.get_ticks_usec() - t0)
 
 
 func _process_inner(delta: float) -> void:
-	if mp == null or not mp.active() or not mp.linked():
+	if not mp.active() or not mp.linked():
 		return
 	_market_t += delta
 	_t += delta
@@ -331,15 +309,14 @@ func send_changes() -> void:
 		if _from_host.has(name):
 			continue
 		if HOST_ONLY.has(name):
-			# the market moves every few seconds on its own: only the host
-			# sends it, and only every MARKET_TICK
+			# the market moves every few seconds on its own
 			if not mp.is_host or _market_t < MARKET_TICK:
 				continue
 			_market_t = 0.0
 		var d: Variant = _dict_of(name)
 		if d == null:
 			continue
-		var h: int = (d as Dictionary).hash()
+		var h: int = d.hash()
 		if int(_hash.get(name, 0)) == h:
 			continue
 		_hash[name] = h
@@ -361,10 +338,10 @@ func _note_table(what: String, name: String, data: Variant) -> void:
 		mp.trace.note("table %s %s: %s" % [name, what, str(data).substr(0, 160)])
 
 
-# Guest. Dragging a slider sends a few values in a row, and the host says each of them
-# back. An older one coming back overwrote what the player had just set, and the slider
-# jumped under their hand. Wait for our last word to come back; if something else comes
-# instead, somebody else changed it too, and after a moment the host's word counts.
+# Guest: dragging a slider sends a few values in a row, and the host says each of them back. An
+# older one must not overwrite what the player has just set: wait for our last word to come
+# back. If something else comes instead, somebody else changed it too, and after OWN_MS the
+# host's word counts.
 func _release_held_back() -> void:
 	for name in _own_sent.keys():
 		if Time.get_ticks_msec() - int(_own_sent[name][1]) < OWN_MS:
@@ -396,11 +373,11 @@ func _on_spots(rows: Variant, spots: Array, ends := 1) -> Array:
 	return out
 
 
-func _on_spot(row: Variant, spots: Array) -> bool:
+func _on_spot(row: Variant, spots: Array, reach := SAME_SPOT) -> bool:
 	var at: Variant = row[0] if row is Array and not row.is_empty() else row
 	if at is Vector3:
 		for s in spots:
-			if (s as Vector3).distance_to(at) < SAME_SPOT:
+			if s.distance_to(at) < reach:
 				return true
 	return false
 
@@ -426,7 +403,7 @@ func before_rebuild(nodes: Array, again: Array) -> Dictionary:
 			var rows: Variant = t.get(part) if t != null else null
 			if rows is Dictionary:
 				for n in nodes:
-					(rows as Dictionary).erase(n.get_instance_id())
+					rows.erase(n.get_instance_id())
 	return kept
 
 
@@ -458,7 +435,7 @@ func after_rebuild(kept: Dictionary) -> void:
 		c.call("resolve")
 	if kept["depots"] is Dictionary and kept["depots"] != _dict_of("depots"):
 		_apply_depots(kept["depots"])
-	if not (kept["groups"] as Array).is_empty():
+	if not kept["groups"].is_empty():
 		var g := _table("groups")
 		var all: Array = builds.every_placed()
 		for row in kept["groups"]:
@@ -472,7 +449,7 @@ func after_rebuild(kept: Dictionary) -> void:
 
 
 func _rows(d: Variant, key: String) -> Variant:
-	return (d as Dictionary).get(key) if d is Dictionary else null
+	return d.get(key) if d is Dictionary else null
 
 
 func _expect(name: String, method: String, rows: Array) -> void:
@@ -485,7 +462,7 @@ func _expect(name: String, method: String, rows: Array) -> void:
 func _agree(name: String) -> void:
 	var d: Variant = _dict_of(name)
 	if d != null:
-		_hash[name] = (d as Dictionary).hash()
+		_hash[name] = d.hash()
 		if name == "clocks":
 			_clock_agreed = _clock_rows(d)
 
@@ -499,7 +476,7 @@ func _standing_clocks(d: Dictionary) -> Dictionary:
 	var spots: Array = []
 	for m in _machines():
 		if m is Node3D and m.is_inside_tree() and bool(c.call("clockable", m)):
-			spots.append((m as Node3D).global_position)
+			spots.append(m.global_position)
 	var out := d.duplicate()
 	out["rows"] = _on_spots(d["rows"], spots)
 	return out
@@ -526,20 +503,15 @@ func on_tables_want(pid: int) -> void:
 
 
 func _buildings_loading() -> bool:
-	var ws: Variant = mp.world_sync if mp != null else null
-	return ws != null and is_instance_valid(ws) and bool(ws.get("_applying_builds"))
+	return mp.world_sync._applying_builds
 
 
-# Guest: the market moves on the host, so a sale here only lowered our own prices
-# until the next update put them back, and everybody could keep selling at the
-# old price. What we sold since we last looked goes to the host. Sold counts only
-# ever fall by themselves, so a rise is a sale.
+# Guest: the market moves on the host, so what we sold since we last looked goes there. Sold
+# counts only ever fall by themselves, so a rise is a sale.
 const MARKET_EPS := 0.000001
-# (1.0.5) A hay sale our stand made is taken back (mp_machines _on_guest_stand_sold), and the
-# market's count of it with it: noted at once and a frame later. Now and then the game counts the
-# sale on the market later than that, and it went to the host as a sale (once per test run: prices
-# moved a little, never money). For MARKET_HOLD_MS after such a sale a rise here is only noted.
-# An item sold at our stand in that time ends the hold, so that sale still counts.
+# A hay sale our stand made is taken back (mp_machines _on_guest_stand_sold), but the game may
+# count it on the market later than that. For MARKET_HOLD_MS after such a sale a rise here is
+# only noted, not sent. An item sold at our stand in that time ends the hold.
 const MARKET_HOLD_MS := 2500
 var _market_hold_until := 0
 var market_held := 0  # rises noted, not sent, while held (tests)
@@ -555,13 +527,8 @@ func release_market_hold() -> void:
 
 # the market's to_dict, or {} when there is no market or it has no "sold" table
 func _market_dict() -> Dictionary:
-	var m := _market_script()
-	if m == null:
-		return {}
-	var d: Variant = m.call("to_dict")
-	if not (d is Dictionary) or not ((d as Dictionary).get("sold") is Dictionary):
-		return {}
-	return d
+	var d: Variant = _dict_of("market")
+	return d if d is Dictionary and d.get("sold") is Dictionary else {}
 
 
 func _send_market_sales() -> void:
@@ -590,7 +557,7 @@ func _send_market_sales() -> void:
 func _note_market() -> void:
 	var d := _market_dict()
 	if not d.is_empty():
-		_market_seen = (d["sold"] as Dictionary).duplicate()
+		_market_seen = d["sold"].duplicate()
 
 
 # Host: a guest's sale counts on the real market; everyone hears on the next update.
@@ -605,8 +572,8 @@ func on_market_sale(sold: Dictionary, ever: Array, flat_ever: Array) -> void:
 		var list: Variant = d.get(pair[0])
 		if list is Array:
 			for id in pair[1]:
-				if not (list as Array).has(id):
-					(list as Array).append(id)
+				if not list.has(id):
+					list.append(id)
 	_market_script().call("from_dict", d)
 	if GameState.has_signal("buyers_changed"):
 		GameState.buyers_changed.emit()
@@ -624,7 +591,7 @@ func on_table(sender: int, name: String, data: Dictionary) -> void:
 		_waiting[name] = [sender, data]
 		return
 	if not mp.is_host and _own_sent.has(name):
-		if (data as Dictionary).hash() == int(_own_sent[name][0]):
+		if data.hash() == int(_own_sent[name][0]):
 			_own_sent.erase(name)
 			_held_back.erase(name)
 		else:
@@ -633,21 +600,17 @@ func on_table(sender: int, name: String, data: Dictionary) -> void:
 	var known := int(_hash.get(name, 0))
 	if _from_host.erase(name):
 		var ours_now: Variant = _dict_of(name)
-		known = (ours_now as Dictionary).hash() if ours_now is Dictionary else 0
+		known = ours_now.hash() if ours_now is Dictionary else 0
 		_hash[name] = known
-	if (data as Dictionary).hash() == known:
+	if data.hash() == known:
 		return
 	_note_table("from %d" % sender, name, data)
 	if _apply_special(name, data):
-		var after: Variant = _dict_of(name)
-		_hash[name] = (after as Dictionary).hash() if after is Dictionary else data.hash()
-		if mp.is_host and sender != 1:
-			mp._rx_table.rpc(name, after if after is Dictionary else data)
+		_settle(sender, name, data)
 		return
 	var t := _table(name)
 	if t == null:
 		return
-	_applying = true
 	# start from empty so removed entries go too; never for clocks, whose
 	# reset can hand inserted needles back out (that would duplicate them)
 	if name != "clocks" and t.has_method("reset"):
@@ -665,17 +628,25 @@ func on_table(sender: int, name: String, data: Dictionary) -> void:
 			t.call("reapply", m)
 	if t.has_signal("changed"):
 		t.emit_signal("changed")
-	_applying = false
-	# what the table holds now, after the game's own tidying, is the agreed
-	# state: remember it so it is not sent straight back
+	_settle(sender, name, data)
+
+
+# What the table holds now, after the game's own tidying, is the agreed state: remember it so it
+# is not sent straight back. The host passes a guest's edit on to everybody, that guest included.
+func _settle(sender: int, name: String, data: Dictionary) -> void:
 	var now: Variant = _dict_of(name)
-	_hash[name] = (now as Dictionary).hash() if now is Dictionary else data.hash()
+	_hash[name] = now.hash() if now is Dictionary else data.hash()
 	if name == "clocks" and now is Dictionary:
 		_clock_agreed = _clock_rows(now)
 	if mp.is_host and sender != 1:
-		# pass a guest's edit on to everybody, the guest included (harmless:
-		# same hash) so nobody keeps an old copy
 		mp._rx_table.rpc(name, now if now is Dictionary else data)
+
+
+# Clocks are read in without a reset (see on_table), and from_dict only touches the machines it
+# has rows for, so one set back to 100% elsewhere would keep its old clock here. Rows are
+# [where the machine stands, clock, needles, ...]. Only a row that both sides had (the last
+# table sent or taken here) and that is now gone counts as "set back to 100%". Never touches
+# needles: a machine without a row has none.
 
 
 # Clocks are read in without a reset (see on_table). A machine set back to 100% somewhere
@@ -691,9 +662,9 @@ var _clock_agreed: Array = []  # where the rows of the last agreed clocks table 
 
 func _clock_rows(d: Variant) -> Array:
 	var out: Array = []
-	if d is Dictionary and (d as Dictionary).get("rows") is Array:
+	if d is Dictionary and d.get("rows") is Array:
 		for row in d["rows"]:
-			if row is Array and not (row as Array).is_empty() and row[0] is Vector3:
+			if row is Array and not row.is_empty() and row[0] is Vector3:
 				out.append(row[0])
 	return out
 
@@ -704,33 +675,17 @@ func _clock_gone(data: Dictionary) -> Array:
 	if not (rows is Array):
 		return []
 	var named := _clock_rows(data)
-	if named.size() != (rows as Array).size():
+	if named.size() != rows.size():
 		return []  # rows of a shape we do not know: take nothing away
-	var gone: Array = []
-	for at in _clock_agreed:
-		var still := false
-		for p in named:
-			if (p as Vector3).distance_to(at) < CLOCK_AT:
-				still = true
-				break
-		if not still:
-			gone.append(at)
-	return gone
+	return _clock_agreed.filter(func(at: Vector3) -> bool: return not _on_spot(at, named, CLOCK_AT))
 
 
 func _match_clocks(t: Object, gone: Array) -> void:
 	if gone.is_empty() or not t.has_method("clockable") or not t.has_method("clock_of") or not t.has_method("set_clock"):
 		return
 	for m in _machines():
-		if not (m is Node3D) or not m.is_inside_tree():
-			continue
-		var p: Vector3 = (m as Node3D).global_position
-		var hit := false
-		for at in gone:
-			if (at as Vector3).distance_to(p) < CLOCK_AT:
-				hit = true
-				break
-		if not hit or not bool(t.call("clockable", m)):
+		if not (m is Node3D) or not m.is_inside_tree() or not _on_spot(m.global_position, gone, CLOCK_AT) \
+		or not bool(t.call("clockable", m)):
 			continue
 		if absf(float(t.call("clock_of", m)) - 1.0) > CLOCK_EPS:
 			mp.trace.note("clock back to 100%% on %s (set back on the other side)" % m.name)
@@ -739,14 +694,10 @@ func _match_clocks(t: Object, gone: Array) -> void:
 
 func _machines() -> Array:
 	var out: Array = []
-	var ws: Node = mp.world_sync
-	if ws == null:
-		return out
-	var groups: Array = ws.get_script().get_script_constant_map().get("BUILD_ARRAYS", [])
-	for group in groups:
+	for group in mp.world_sync.BUILD_ARRAYS:
 		var arr: Variant = builds.get(group)
 		if arr is Array:
 			for n in arr:
-				if n is Node and is_instance_valid(n):
+				if is_instance_valid(n) and n is Node:
 					out.append(n)
 	return out

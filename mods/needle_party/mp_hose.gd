@@ -1,10 +1,9 @@
 extends Node
 
-# The yard vac's hose (issue #9). The outlet a player puts down, the hose to it and the hay it
-# throws are drawn by that player's own vac only: no item, no building, so nothing of it ever
-# reached the others. Each side now says where its outlet stands and points, and the others show
-# a copy: only for looking at, it carries no hay and stops nobody. The hay itself needs nothing
-# here: what comes out is items and straws, which mp_props and mp_strands already share.
+# The yard vac's hose. The outlet a player puts down, the hose to it and the hay it throws are
+# drawn by that player's own vac only. Each side says where its outlet stands and points, and
+# the others show a copy: only for looking at, it carries no hay and stops nobody. The hay
+# itself is items and straws, which mp_props and mp_strands share.
 
 const OUTLET := "res://scripts/tools/hose_outlet.gd"
 const ROPE := "res://scripts/vfx/hose_rope.gd"
@@ -54,7 +53,7 @@ func _exit_tree() -> void:
 
 
 func _process(delta: float) -> void:
-	if mp == null or not mp.active() or not mp.linked():
+	if not mp.active() or not mp.linked():
 		if not _shown.is_empty():
 			shutdown()
 		return
@@ -80,16 +79,16 @@ func _physics_process(delta: float) -> void:
 # ---------------------------------------------------------------- ours
 
 func _our_hose() -> Variant:
-	var player: Variant = world.get("player") if world != null and is_instance_valid(world) else null
-	var vac: Variant = player.get("yard_vac") if player != null and is_instance_valid(player) else null
-	var hose: Variant = vac.get("hose") if vac != null and is_instance_valid(vac) else null
-	return hose if hose != null and is_instance_valid(hose) else null
+	var player: Variant = world.get("player") if is_instance_valid(world) else null
+	var vac: Variant = player.get("yard_vac") if is_instance_valid(player) else null
+	var hose: Variant = vac.get("hose") if is_instance_valid(vac) else null
+	return hose if is_instance_valid(hose) else null
 
 
 func _our_outlet() -> Variant:
 	var hose: Variant = _our_hose()
 	var out: Variant = hose.get("outlet") if hose != null else null
-	return out if is_instance_valid(out) and out is Node3D and (out as Node3D).is_inside_tree() else null
+	return out if is_instance_valid(out) and out is Node3D and out.is_inside_tree() else null
 
 
 func _ours() -> Dictionary:
@@ -99,11 +98,11 @@ func _ours() -> Dictionary:
 		return {}
 	var land: Variant = out.get("land")
 	var vfx: Variant = out.get("vfx")
-	var left: Variant = vfx.get("_spout_left") if vfx != null and is_instance_valid(vfx) else null
+	var left: Variant = vfx.get("_spout_left") if is_instance_valid(vfx) else null
 	var into: Variant = out.call("receiver")
 	var room: bool = into == null or not out.has_method("_room_in") or int(out.call("_room_in", into)) > 0
-	return {"at": (out as Node3D).global_position, "yaw": (out as Node3D).global_rotation.y,
-		"land": land if land is Vector3 else (out as Node3D).global_position,
+	return {"at": out.global_position, "yaw": out.global_rotation.y,
+		"land": land if land is Vector3 else out.global_position,
 		"on": int(hose.get("state")) == CONNECTED,
 		"flow": (int(out.get("held")) > 0 and room and out != _held_back) or (left is float and float(left) > 0.0)}
 
@@ -124,12 +123,12 @@ func _say() -> void:
 # bounced off, in a game alone too. So ours are set down on the deck at rest, and the outlet waits
 # while there is no room, as it does over a full bucket.
 func _lay_on_belt(delta: float) -> void:
-	var out: Variant = _our_outlet() if mp != null and mp.active() else null
+	var out: Variant = _our_outlet() if mp.active() else null
 	var landing: Variant = out.get("_landing") if out != null else null
 	var land: Variant = out.get("land") if out != null else null
 	var belt: Node3D = null
 	if landing is Array and land is Vector3 and not bool(out.call("is_flying")) \
-			and ((landing as Array).size() > 0 or int(out.get("held")) > 0) and out.call("receiver") == null:
+			and (landing.size() > 0 or int(out.get("held")) > 0) and out.call("receiver") == null:
 		belt = _belt_at(land)
 	var wait := false
 	if belt != null:
@@ -156,16 +155,16 @@ func _look_around(out: Node3D, land: Vector3, delta: float) -> void:
 
 func _hold(out: Variant) -> void:
 	if is_instance_valid(_held_back) and _held_back != out:
-		(_held_back as Node).set_physics_process(true)
+		_held_back.set_physics_process(true)
 	_held_back = out
 	if out != null:
-		(out as Node).set_physics_process(false)
+		out.set_physics_process(false)
 
 
 func _set_down(landing: Array, land: Vector3, belt: Node3D) -> void:
 	for e in landing:
-		var rb: Variant = e[0] if e is Array and not (e as Array).is_empty() else null
-		if not is_instance_valid(rb) or not (rb is RigidBody3D) or not (rb as RigidBody3D).is_inside_tree() \
+		var rb: Variant = e[0] if e is Array and not e.is_empty() else null
+		if not is_instance_valid(rb) or not (rb is RigidBody3D) or not rb.is_inside_tree() \
 				or rb.has_meta("mp_laid") or rb.freeze:
 			continue
 		if not rb.has_meta("mp_thrown"):
@@ -211,7 +210,7 @@ func _belt_at(at: Vector3) -> Node3D:
 	var best: Node3D = null
 	var best_d := BELT_AIM_SLACK
 	for p in BeltPath._live:
-		if not is_instance_valid(p) or not (p as Node3D).is_inside_tree():
+		if not is_instance_valid(p) or not p.is_inside_tree():
 			continue
 		if "_mid" in p and "_half_len" in p:
 			var span := float(p._half_len) + 2.0 * BELT_AIM_SLACK + Cfg.BELT_WIDTH
@@ -238,7 +237,7 @@ func on_hose(id: int, d: Dictionary) -> void:
 		_drop(id)
 		return
 	if not (d.get("at") is Vector3 and d.get("land") is Vector3 and d.get("yaw") is float) \
-			or not (d["at"] as Vector3).is_finite() or not (d["land"] as Vector3).is_finite() or not is_finite(d["yaw"]):
+			or not d["at"].is_finite() or not d["land"].is_finite() or not is_finite(d["yaw"]):
 		return
 	var e: Dictionary = _shown.get(id, {})
 	if e.is_empty() or not is_instance_valid(e.get("node")):
@@ -255,10 +254,10 @@ func on_hose(id: int, d: Dictionary) -> void:
 
 
 func _make() -> Node3D:
-	if world == null or not is_instance_valid(world) or not ResourceLoader.exists(OUTLET):
+	if not is_instance_valid(world) or not ResourceLoader.exists(OUTLET):
 		return null
 	var scr: Variant = load(OUTLET)
-	if not (scr is Script) or not (scr as Script).can_instantiate():
+	if not (scr is Script) or not scr.can_instantiate():
 		return null
 	var node := (scr as Script).new() as Node3D
 	if node == null:
@@ -270,8 +269,8 @@ func _make() -> Node3D:
 	node.set_physics_process(false)
 	# our own hose must not find it under the crosshair, nor anything stand on it
 	for c in node.find_children("*", "CollisionObject3D", true, false):
-		(c as CollisionObject3D).collision_layer = 0
-		(c as CollisionObject3D).collision_mask = 0
+		c.collision_layer = 0
+		c.collision_mask = 0
 	return node
 
 
@@ -289,30 +288,30 @@ func _spray(e: Dictionary) -> void:
 	if not bool(d.get("flow", false)) or not is_instance_valid(node):
 		return
 	var vfx: Variant = node.get("vfx")
-	if vfx != null and is_instance_valid(vfx) and vfx.has_method("stream") and node.has_method("mouth_position") and node.has_method("launch"):
-		vfx.call("stream", node.call("mouth_position"), node.call("launch"), (d["land"] as Vector3).y, SPRAY)
+	if is_instance_valid(vfx) and vfx.has_method("stream") and node.has_method("mouth_position") and node.has_method("launch"):
+		vfx.call("stream", node.call("mouth_position"), node.call("launch"), d["land"].y, SPRAY)
 
 
 func _lay_rope(id: int, e: Dictionary, delta: float) -> void:
 	var node: Variant = e["node"]
 	var ws: Node = mp.world_sync
-	var av: Variant = ws.avatars.get(id) if ws != null and is_instance_valid(ws) else null
-	var on: bool = bool((e["data"] as Dictionary).get("on", false)) and is_instance_valid(node) \
-		and av != null and is_instance_valid(av) and (av as Node3D).is_inside_tree()
+	var av: Variant = ws.avatars.get(id) if is_instance_valid(ws) else null
+	var on: bool = bool(e["data"].get("on", false)) and is_instance_valid(node) \
+		and is_instance_valid(av) and av.is_inside_tree()
 	var rope: Variant = e["rope"]
 	if not on:
-		if rope != null and is_instance_valid(rope):
-			(rope as Node).queue_free()
+		if is_instance_valid(rope):
+			rope.queue_free()
 		e["rope"] = null
 		return
 	var from: Vector3 = av.hand_xform().origin
 	var to: Vector3 = node.call("socket_position")
-	var fresh: bool = rope == null or not is_instance_valid(rope)
+	var fresh: bool = not is_instance_valid(rope)
 	if fresh:
 		if not ResourceLoader.exists(ROPE):
 			return
 		rope = (load(ROPE) as Script).new()
-		(rope as Node).name = "MPHoseRope"
+		rope.name = "MPHoseRope"
 		world.add_child(rope)
 		e["rope"] = rope
 	if Tech.has_method("vac_hose_length"):
@@ -333,5 +332,5 @@ func _drop(id: int) -> void:
 	_shown.erase(id)
 	for k in ["node", "rope"]:
 		var n: Variant = e.get(k)
-		if n != null and is_instance_valid(n):
-			(n as Node).queue_free()
+		if is_instance_valid(n):
+			n.queue_free()

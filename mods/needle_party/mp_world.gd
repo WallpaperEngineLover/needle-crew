@@ -35,12 +35,11 @@ const CLIENT_FROZEN := ["piston_rakes", "robotic_arms", "hay_drones", "scanners"
 	"pelletizers", "tube_launchers", "dump_hatches", "needle_radars",
 	"generators", "boreholes", "splitters", "joiners", "hay_lifts", "hay_stairs",
 	"cabinets",
-	# full game: machines the demo does not have
+	# not in the demo
 	"hay_excavators", "skyline_cranes", "pipe_pumps"]
 
-# Full game lists that hold a mix of machines and plain fittings (jump pads,
-# lamps, signs, ladders). Only the entries the factory clock runs as machines
-# are frozen on a guest; the rest have to keep working for the guest's player.
+# Lists that mix machines with plain fittings (jump pads, lamps, signs, ladders). Only what the
+# factory clock runs as a machine is frozen; the rest has to keep working for the guest's player.
 const CLIENT_FROZEN_IF_MACHINE := ["extras", "belt_gates", "switch_boxes",
 	"fixtures", "belt_poles"]
 
@@ -55,39 +54,27 @@ const BUILD_ARRAYS := ["conveyors", "corners", "water_mains", "water_splitters",
 	"pelletizers", "generators", "boreholes", "tube_launchers", "dump_hatches",
 	"hay_stairs", "hay_lifts", "splitters", "joiners", "cabinets", "needle_radars",
 	"paint_boards", "work_lamps", "hay_drones", "piston_rakes", "power_poles",
-	# full game: lists the demo does not have (or keeps empty). They must be
-	# parked in _add_buildings too, or from_array()'s clear() wipes them.
-	# Lists a build does not have are skipped.
+	# not in the demo
 	"belt_gates", "switch_boxes", "hay_excavators", "skyline_cranes",
 	"belt_poles", "fixtures", "pipe_pumps", "extras"]
 const BUILD_SHAPE_KEYS := ["span", "rise", "kind", "sections", "rows", "side"]
 
-# Settings the game keeps in a save's meta and reads back when it loads one,
-# as { the name on Cfg: the name in the meta }. The guest builds its yard out
-# of our payload with the game's own loader, so anything missing here reaches
-# it as a default: shed_long_bays decides how long the warehouse is and where
-# the sell stand goes, and leaving it out put the two players' stands eleven
-# metres apart. shed_grid also controls the warehouse layout; a default on
-# the guest offsets the shop and the conveyors attached to it (upstream #22/#23).
-# Sent only when the game has it, so older builds are untouched.
+# Settings the game keeps in a save's meta, as { the name on Cfg: the name in the meta }. Without
+# them the guest's loader takes the defaults, and its warehouse, stand and shop end up elsewhere.
 const CFG_META := {"shed_long_bays": "shed_bays", "shed_grid": "shed_grid"}
-# save meta key -> SaveManager variable (a missing one, like cozy before 15.x, is skipped)
+# save meta key -> SaveManager variable
 const SAVE_META := {"sandbox": "current_sandbox", "cozy": "current_cozy"}
 
 const ADD_F := ["money", "debt", "hay_total", "hay_dug", "hay_returned", "hay_sold",
 	"money_earned", "stacks_ordered", "needles_found", "pile_needles_found"]
 const ADD_A := ["needles_by_type", "needle_stock"]
 const OR_A := ["needle_taken", "discovered"]
-# counters kept per item kind in a dictionary (the depot's stock): sent as
-# changes like money, so a guest taking 3 out is "-3" on the host, never a
-# stock the host then puts back (which would have let the items be taken twice)
+# counters per item kind, sent as changes like money: a whole stock from a guest would overwrite
+# the host's, and items could be taken twice
 const ADD_D := ["depot_stock", "gifts"]
 const HOST_ABS := ["run_secs", "lot_tier", "hay_initial", "money_peak", "pile_cleared",
 	"first_needle_secs", "first_clear_secs",
-	# (1.2.21) game update 13 Nov 2026: an old save is sent round the metal detector
-	# mission first; where it goes back to afterwards follows the host
 	"mission_detour_to",
-	# 1.1.2: the yard's story and records follow the host as well
 	"has_hatch", "key_taken", "hatch_open", "completed", "case_goal", "endings"]
 # records anyone can set: the best of everybody's, both ways. The sale and how many
 # strands it was are one record.
@@ -132,36 +119,33 @@ const NEEDLE_PUT_CHECK_MS := 150
 var _holder := {}  # host: needle index -> peer holding it
 var _last_at := {}  # peer -> where its last pose put it (outlives the avatar)
 var _hay_sum_t := 0.0
-var _hay_scan_at := 0
+var _hay_scan_at := 0  # where the rolling pile scan is
 const FrameSlots = preload("mp_frame_slots.gd")
 var _hay_sum_slot := FrameSlots.new()
 var _pose_last: Array = []   # what our last pose packet said
 var _pose_still := false     # ... and it said the same as the one before
-var _pose_sent_at := 0  # where the rolling pile scan is
+var _pose_sent_at := 0
 var _tech_queue := {}  # tech id -> rank changed this frame, sent at the end of it
 var _tech_paid := {}   # tech id -> true if that change was bought, not granted
-var tech_refunds := 0  # host: ranks bought twice and paid back (for the log and the test)
 var _needle_t := 0.0
 var _frozen := false  # stop sending (pile swap in progress, waiting for a reload)
 
 
-# (2026-11-14) One part of the world sync. A part that does not load (a game build it does not
-# fit: the demo's 1.2.18 log had mp_props and mp_contracts failing) is left out, and the others
-# still start: before, add_child(null) and start() on nothing ended _ready there, and every part
-# after it (belts, machines ...) never ran. The callers all check for null already.
+# One part of the world sync. One that does not load in this game build is left out (null) and the
+# others still start.
 func _module(file: String, node_name: String) -> Node:
 	var scr: Variant = load(mp.base_dir + "/" + file)
-	if not (scr is Script) or not (scr as Script).can_instantiate():
+	if not (scr is Script) or not scr.can_instantiate():
 		push_warning("[MPMod] %s did not load in this game build: that part of the sync is off" % file)
 		return null
-	var m: Variant = (scr as Script).new()
+	var m: Variant = scr.new()
 	if not (m is Node):
 		return null
-	(m as Node).name = node_name
-	add_child(m as Node)
-	if (m as Node).has_method("start"):
-		(m as Node).call("start", mp, world)
-	return m as Node
+	m.name = node_name
+	add_child(m)
+	if m.has_method("start"):
+		m.call("start", mp, world)
+	return m
 
 
 func _ready() -> void:
@@ -195,7 +179,7 @@ func _ready() -> void:
 
 
 func shutdown() -> void:
-	if _key_ghost != null and is_instance_valid(_key_ghost):
+	if is_instance_valid(_key_ghost):
 		_key_ghost.queue_free()
 	_key_ghost = null
 	if Tech.tech_changed.is_connected(_on_tech_changed):
@@ -206,22 +190,10 @@ func shutdown() -> void:
 		GameState.needle_found.disconnect(_on_needle_found)
 	if GameState.purchased.is_connected(_on_purchased):
 		GameState.purchased.disconnect(_on_purchased)
-	if props_sync != null and is_instance_valid(props_sync):
-		props_sync.shutdown()
-	if belts_sync != null and is_instance_valid(belts_sync):
-		belts_sync.shutdown()
-	if machines_sync != null and is_instance_valid(machines_sync):
-		machines_sync.shutdown()
-	if strands_sync != null and is_instance_valid(strands_sync):
-		strands_sync.shutdown()
-	if contracts_sync != null and is_instance_valid(contracts_sync):
-		contracts_sync.shutdown()
-	if boards_sync != null and is_instance_valid(boards_sync):
-		boards_sync.shutdown()
-	if hose_sync != null and is_instance_valid(hose_sync):
-		hose_sync.shutdown()
-	if doors_sync != null and is_instance_valid(doors_sync):
-		doors_sync.shutdown()
+	for part: Node in [props_sync, belts_sync, machines_sync, strands_sync, contracts_sync, boards_sync,
+			hose_sync, doors_sync]:
+		if part != null:
+			part.shutdown()
 	clear_avatars()
 	if is_instance_valid(_me):
 		_me.queue_free()
@@ -249,18 +221,10 @@ func rebaseline() -> void:
 	_frozen = false
 
 
-# Put the local player where a new game starts (the save carries the host's
-# spot). Each client gets a small sideways offset so nobody spawns inside
-# someone else.
-#
-# (1.1.6) This used to put every guest at the new-game spawn point facing the
-# middle of the yard. In a played yard the hay pile has often grown over that
-# spot, so guests landed in the hay, facing the pile, and felt stuck. The
-# world the host sends already puts us beside the host (build_payload); keep
-# that, step aside per guest so nobody stands inside anybody, and face the
-# way the host faces. The old spawn point is only the fallback.
+# The world the host sends puts us beside the host (build_payload): keep that, one step aside per
+# guest. The new-game spawn point is only the fallback, the pile often grows over it.
 func place_at_spawn() -> void:
-	if player == null or not is_instance_valid(player):
+	if not is_instance_valid(player):
 		return
 	var slot: int = maxi(1, mp.players.keys().find(multiplayer.get_unique_id()))
 	var from: Vector3 = player.global_position
@@ -272,9 +236,7 @@ func place_at_spawn() -> void:
 	var side := Vector3(cos(yaw), 0.0, -sin(yaw))  # the host's right
 	var sp := from + side * (0.9 * float(slot - 1))
 	var at: Vector3 = world._seat(sp) if world.has_method("_seat") else sp
-	# (1.1.7) "beside the host" can be on a belt (it carries you off: the
-	# player who moved on their own), inside a machine or a wall (stuck). Look
-	# for a free spot with real floor that is not a belt, in rings around it.
+	# beside the host can be on a belt or inside a machine or a wall
 	if near_host:
 		var safe: Variant = _safe_spot(sp, slot)
 		if safe != null:
@@ -292,18 +254,16 @@ func place_at_spawn() -> void:
 const SPAWN_RINGS := [0.0, 1.5, 2.5, 3.5, 5.0]
 const SPAWN_DIRS := 8
 
+# A free spot with real floor that is not a belt, in rings around center.
 func _safe_spot(center: Vector3, slot: int, depth := 3.0) -> Variant:
-	var space := (player as Node3D).get_world_3d().direct_space_state
-	var radius := 0.34
-	var height := 1.78
+	var space: PhysicsDirectSpaceState3D = player.get_world_3d().direct_space_state
 	var consts: Dictionary = player.get_script().get_script_constant_map()
-	radius = float(consts.get("CAP_RADIUS", radius))
-	height = float(consts.get("STAND_HEIGHT", height))
+	var height := float(consts.get("STAND_HEIGHT", 1.78))
 	var shape := CapsuleShape3D.new()
-	shape.radius = radius
+	shape.radius = float(consts.get("CAP_RADIUS", 0.34))
 	shape.height = height
 	var mask: int = int(player.get("collision_mask"))
-	var me: RID = (player as CollisionObject3D).get_rid()
+	var me: RID = player.get_rid()
 	for r in SPAWN_RINGS:
 		for k in (1 if r == 0.0 else SPAWN_DIRS):
 			# each guest starts its ring at another angle, so two never pick
@@ -312,7 +272,7 @@ func _safe_spot(center: Vector3, slot: int, depth := 3.0) -> Variant:
 			var c: Vector3 = center + Vector3(cos(ang), 0.0, sin(ang)) * r
 			var ray := PhysicsRayQueryParameters3D.create(c + Vector3.UP * 1.5, c + Vector3.DOWN * depth, mask, [me])
 			var hit := space.intersect_ray(ray)
-			if hit.is_empty() or (hit["normal"] as Vector3).y < 0.7:
+			if hit.is_empty() or hit["normal"].y < 0.7:
 				continue  # no floor, or a slope
 			if _is_belt(hit.get("collider")):
 				continue
@@ -331,23 +291,23 @@ func _safe_spot(center: Vector3, slot: int, depth := 3.0) -> Variant:
 func _is_belt(n: Variant) -> bool:
 	var node: Variant = n
 	for i in 5:
-		if node == null or not (node is Node) or not is_instance_valid(node):
+		if not is_instance_valid(node) or not (node is Node):
 			return false
 		if node is BeltPath:
 			return true
-		var s: Variant = (node as Node).get_script()
+		var s: Variant = node.get_script()
 		if s is Script:
-			var f := (s as Script).resource_path.get_file()
+			var f: String = s.resource_path.get_file()
 			if f.contains("conveyor") or f.contains("belt") or f.contains("splitter") or f.contains("joiner"):
 				return true
-		node = (node as Node).get_parent()
+		node = node.get_parent()
 	return false
 
 
 func apply_session_rules() -> void:
 	mp._mp_guard_online_services()
 	mp.hold_profile()
-	if props_sync != null and is_instance_valid(props_sync):
+	if props_sync != null:
 		props_sync.session_started()
 	if not mp.is_host:
 		_leave_missions_to_host()
@@ -362,12 +322,9 @@ func apply_session_rules() -> void:
 		_freeze_client_machines()
 
 
-# Missions run on every player so the quest board keeps up, but only the host
-# pays for them: a guest that finished one first paid it here, the payment
-# reached the host as more money, and the host paid it again when it got
-# there. Marking every step as paid and rewarded on the guest makes its
-# director skip the money, the free building and the card; the host's payout
-# arrives with the shared money like anything else.
+# Missions run on every player so the quest board keeps up, but only the host pays for them, or they
+# are paid twice. With every step marked as paid a guest's director skips the money, the free
+# building and the card.
 var _missions_real := {}    # guest: the host's own marks and mission when its world came, for our backup
 var _missions_from := 0
 
@@ -394,38 +351,32 @@ func _real_missions(state: Dictionary) -> void:
 var _refreeze_t := 0.0
 
 
-# (2026-11-13) The other player took a building down (or a resync rebuilt the yard) while our
-# dismantle tool was pointing at it. The game's tool kept the old node in its hover/mark lists
-# and asked it for its belt ports every frame: "Condition !is_inside_tree()" with a full
-# backtrace each time (827 in 17 logs, a hitch each). Nodes that left the scene are dropped
-# from those lists (checked every frame, a few property reads); the tool picks its target
-# again on the next frame.
+# The dismantle tool keeps a building the other player took down in its hover and mark lists and asks
+# it for its belt ports every frame: an engine error with a backtrace, a hitch each. So whatever left
+# the scene is dropped from them; the tool picks its target again on the next frame.
 const TOOL_NODE_VARS := ["_hover", "_wreck"]
 const TOOL_LIST_VARS := ["_hover_group", "_wreck_group", "_marked"]
 
 func _tidy_build_tool() -> void:
-	var pl: Variant = world.get("player") if world != null and is_instance_valid(world) else null
-	if pl == null or not is_instance_valid(pl) or not ("build" in pl):
+	var pl: Variant = world.get("player") if is_instance_valid(world) else null
+	if not is_instance_valid(pl) or not ("build" in pl):
 		return
 	var bt: Variant = pl.get("build")
 	if not (bt is Object) or not is_instance_valid(bt):
 		return
 	for v in TOOL_NODE_VARS:
-		if not (v in bt):
-			continue
-		var n: Variant = (bt as Object).get(v)
-		if n != null and (not is_instance_valid(n) or not (n as Node).is_inside_tree()):
-			(bt as Object).set(v, null)
+		var n: Variant = bt.get(v)
+		if n != null and (not is_instance_valid(n) or not n.is_inside_tree()):
+			bt.set(v, null)
 	for v in TOOL_LIST_VARS:
-		if not (v in bt):
-			continue
-		var arr: Variant = (bt as Object).get(v)
+		var arr: Variant = bt.get(v)
 		if not (arr is Array):
 			continue
-		for i in range((arr as Array).size() - 1, -1, -1):
-			var m: Variant = (arr as Array)[i]
-			if m == null or not is_instance_valid(m) or not (m as Node).is_inside_tree():
-				(arr as Array).remove_at(i)
+		for i in range(arr.size() - 1, -1, -1):
+			var m: Variant = arr[i]
+			if not is_instance_valid(m) or not m.is_inside_tree():
+				arr.remove_at(i)
+
 
 func _is_client() -> bool:
 	return mp.active() and not mp.is_host
@@ -435,8 +386,7 @@ func _is_client() -> bool:
 func _process(delta: float) -> void:
 	var t0 := Time.get_ticks_usec()
 	_process_inner(delta)
-	if mp != null and is_instance_valid(mp):
-		mp.perf("world", Time.get_ticks_usec() - t0)
+	mp.perf("world", Time.get_ticks_usec() - t0)
 
 
 func _process_inner(delta: float) -> void:
@@ -455,7 +405,7 @@ func _process_inner(delta: float) -> void:
 	_hay_t += delta
 	if _hay_t >= HAY_TICK:
 		_hay_t = 0.0
-		_hay_tick(true)  # a slice of the safety-net scan every tick (see _hay_tick)
+		_hay_tick(true)
 	_build_t += delta
 	if _build_t >= BUILD_TICK:
 		_build_t = 0.0
@@ -485,7 +435,7 @@ func _process_inner(delta: float) -> void:
 # ---------------------------------------------------------------- avatars
 
 func _send_pose() -> void:
-	if player == null or not is_instance_valid(player):
+	if not is_instance_valid(player):
 		return
 	var pitch := 0.0
 	var p: Variant = player.get("_pitch")
@@ -495,43 +445,30 @@ func _send_pose() -> void:
 	if player.has_method("crouch_amount"):
 		crouch = float(player.crouch_amount())
 	var moving: float = (player.velocity * Vector3(1, 0, 1)).length() if "velocity" in player else 0.0
-	# (1.1.4, idea from xRangerDE's Multiplayer Enhanced, MIT) a player standing
-	# still sent the same pose 20 times a second; now unchanged poses are
-	# skipped and a keep-alive goes out every POSE_KEEPALIVE_MS
+	# unchanged poses are skipped but for a keep-alive (idea from xRangerDE's Multiplayer Enhanced, MIT)
 	var now := Time.get_ticks_msec()
 	var pose := [player.global_position, player.rotation.y, pitch,
 		int(player.get("current_tool")), crouch, moving, _hands()]
 	var still: bool = _pose_last.size() == pose.size() \
-	and (pose[0] as Vector3).distance_squared_to(_pose_last[0]) < 0.000001 \
+	and pose[0].distance_squared_to(_pose_last[0]) < 0.000001 \
 	and absf(float(pose[1]) - float(_pose_last[1])) < 0.001 \
 	and absf(float(pose[2]) - float(_pose_last[2])) < 0.001 \
 	and pose[3] == _pose_last[3] and absf(float(pose[4]) - float(_pose_last[4])) < 0.01 \
 	and absf(float(pose[5]) - float(_pose_last[5])) < 0.01 and pose[6] == _pose_last[6]
 	# the first unchanged one goes out as well: the others carry a farmer on along his last two poses,
 	# and after a landing he sank more than a metre into the ground until the keep-alive
-	if still and _pose_still and now - _pose_sent_at < POSE_KEEPALIVE_MS:
-		_poll_emote()
-		return
-	_pose_still = still
-	_pose_last = pose
-	_pose_sent_at = now
-	mp._rx_pose.rpc(now, pose[0], pose[1], pitch, pose[3], crouch, moving, pose[6])
+	if not still or not _pose_still or now - _pose_sent_at >= POSE_KEEPALIVE_MS:
+		_pose_still = still
+		_pose_last = pose
+		_pose_sent_at = now
+		mp._rx_pose.rpc(now, pose[0], pose[1], pitch, pose[3], crouch, moving, pose[6])
 	_poll_emote()
 
 
 # ---------------------------------------------------------------- sell stand and supply shop
-# Moving the sell stand changes Cfg.stand_spot, which is not a building, so a
-# moved stand stayed where it was for everyone else. Whoever moves it sends
-# the spot; the others take theirs down and put it up there with the game's own
-# calls, and the host passes it on.
-# (1.2.21) The game update of 13 Nov 2026 added the supply shop, moved the same
-# way through Cfg.shop_spot; it travels the same way (_rx_shop). The spot is
-# {"x", "y", "z", "yaw"} or {"gone": true}. Before 1.2.21 the receiving side
-# looked for a Vector3 in it, found none, and only ever changed Cfg: a moved or
-# taken-down stand showed on the other PC after the next load only.
-# (Turning a belt round needs nothing extra: the game reports it as a building
-# change and the building sync carries it, tested both ways. A separate belt
-# message tried in 1.2.0 development made a second belt for a moment.)
+# Neither is a building; where they stand is Cfg.stand_spot and Cfg.shop_spot, {"x", "y", "z", "yaw"}
+# or {"gone": true}. Whoever moves one sends the spot, the others take theirs down and put it up
+# there with the game's own calls, and the host passes it on.
 const WATCH_TICK := 0.5
 const SPOTS := {"stand": "stand_spot", "shop": "shop_spot"}
 var _watch_t := 0.0
@@ -550,18 +487,17 @@ func _watch_tick(delta: float) -> void:
 			continue
 		var seen: Variant = _spot_seen.get(kind)
 		if seen != null and spot != seen and not _applying_watch \
-				and not (spot as Dictionary).is_empty():
-			_send_spot(kind, spot, 1 if not mp.is_host else 0)
-		_spot_seen[kind] = (spot as Dictionary).duplicate(true)
+				and not spot.is_empty():
+			_send_spot(kind, spot)
+		_spot_seen[kind] = spot.duplicate(true)
 
 
-# to = 0: everyone (the host), 1: the host (a guest)
-func _send_spot(kind: String, spot: Dictionary, to: int) -> void:
+func _send_spot(kind: String, spot: Dictionary) -> void:
 	var rpc_fn: Callable = mp._rx_stand if kind == "stand" else mp._rx_shop
-	if to == 0:
+	if mp.is_host:
 		rpc_fn.rpc(spot)
 	else:
-		rpc_fn.rpc_id(to, spot)
+		rpc_fn.rpc_id(1, spot)
 
 
 func on_stand(sender: int, spot: Dictionary) -> void:
@@ -583,7 +519,7 @@ func _on_spot(kind: String, sender: int, spot: Dictionary) -> void:
 	_spot_seen[kind] = spot.duplicate(true)
 	_applying_watch = false
 	if mp.is_host and sender != 1:
-		_send_spot(kind, spot, 0)
+		_send_spot(kind, spot)
 
 
 # Taken down and put up again through the game's own handlers, the same ones its
@@ -607,7 +543,7 @@ func _put_spot(kind: String, spot: Dictionary) -> void:
 	var standing := node is Node3D and is_instance_valid(node)
 	if standing and not gone:
 		var n := node as Node3D
-		if n.global_position.distance_to(at as Vector3) < 0.01 \
+		if n.global_position.distance_to(at) < 0.01 \
 				and absf(angle_difference(n.global_rotation.y, yaw)) < 0.001:
 			return   # already there
 	if standing:
@@ -624,12 +560,8 @@ func _put_spot(kind: String, spot: Dictionary) -> void:
 
 
 # ---------------------------------------------------------------- day and night
-# Each game ran its own day cycle from the moment it loaded, so after a while
-# (and after one side sat in a paused menu) it was night for one player and
-# day for the other. The host's clock is the real one: it sends the hour and
-# moon phase every DAY_TICK, and a guest only steps its clock when it is off by
-# more than DAY_SLACK hours (a full day is 30 real minutes, so 0.05 h is about
-# 4 seconds), so the sky never visibly jumps for small differences.
+# The host's clock counts: it sends the hour and moon phase every DAY_TICK. A guest only steps its
+# clock when it is off by more than DAY_SLACK hours (about 4 real seconds), so the sky does not jump.
 const DAY_TICK := 5.0
 const DAY_SLACK := 0.05
 const DAY_SCRIPT := "day_cycle.gd"
@@ -639,9 +571,8 @@ var _day_look_t := 0.0
 
 
 func _day_cycle() -> Node:
-	if _day != null and is_instance_valid(_day):
+	if is_instance_valid(_day):
 		return _day
-	_day = null
 	if Time.get_ticks_msec() < _day_look_t:
 		return null
 	_day_look_t = Time.get_ticks_msec() + 10000  # look again at most every 10 s
@@ -699,19 +630,16 @@ func on_day(hour: float, phase: float) -> void:
 
 
 # ---------------------------------------------------------------- emotes
-# The game plays emotes on the first-person arms (Player/Head/Camera/
-# SprintHands, emote_id()/play_emote()). Those arms only exist for the local
-# camera, so the others get the emote as a pop-up icon and name over our
-# farmer's head. Sent once when it starts, reliable.
+# The game plays emotes on the first-person arms (SprintHands), which nobody else sees. The others get
+# an icon and the name over our farmer's head, sent once when it starts.
 var _emote_hands: Node = null
 var _emote_look_t := 0.0
 var _emote_last := ""
-var _emotes_script: Script = null
 const EMOTES_PATH := "res://scripts/player/emotes.gd"
 
 
 func _poll_emote() -> void:
-	if _emote_hands == null or not is_instance_valid(_emote_hands):
+	if not is_instance_valid(_emote_hands):
 		_emote_hands = null
 		_emote_look_t -= 0.1
 		if _emote_look_t > 0.0:
@@ -732,16 +660,16 @@ func _poll_emote() -> void:
 var _emotes: Object = null  # an instance of the game's Emotes helper
 
 func _emote_info(id: String) -> Dictionary:
-	if _emotes == null and _emotes_script == null and ResourceLoader.exists(EMOTES_PATH):
-		_emotes_script = load(EMOTES_PATH)
-		if _emotes_script != null and _emotes_script.can_instantiate():
-			_emotes = _emotes_script.new()
+	if _emotes == null and ResourceLoader.exists(EMOTES_PATH):
+		var scr: Script = load(EMOTES_PATH)
+		if scr != null and scr.can_instantiate():
+			_emotes = scr.new()
 	var out := {"name": id.capitalize(), "icon": null, "secs": 3.0}
 	if _emotes == null:
 		return out
 	var e: Variant = _emotes.call("get_emote", id) if _emotes.has_method("get_emote") else null
 	if e is Dictionary:
-		out["name"] = str((e as Dictionary).get("name", out["name"]))
+		out["name"] = str(e.get("name", out["name"]))
 		if _emotes.has_method("length_of"):
 			var secs: Variant = _emotes.call("length_of", e)
 			if typeof(secs) in [TYPE_FLOAT, TYPE_INT]:
@@ -755,7 +683,7 @@ func _emote_info(id: String) -> Dictionary:
 
 func on_emote(id: int, emote: String) -> void:
 	var a: Node = avatars.get(id)
-	if a == null or not is_instance_valid(a) or not (a is Node3D):
+	if not is_instance_valid(a) or not (a is Node3D):
 		return
 	var old := a.get_node_or_null("MPEmote")
 	if old != null:
@@ -771,8 +699,7 @@ func on_emote(id: int, emote: String) -> void:
 		s.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		s.no_depth_test = true
 		s.render_priority = 10
-		s.pixel_size = 0.55 / maxf(1.0, float((info["icon"] as Texture2D).get_width()))
-		s.modulate = Color(1, 1, 1, 1)
+		s.pixel_size = 0.55 / maxf(1.0, float(info["icon"].get_width()))
 		bubble.add_child(s)
 	var l := Label3D.new()
 	l.text = str(info["name"])
@@ -781,7 +708,7 @@ func on_emote(id: int, emote: String) -> void:
 	l.render_priority = 11
 	l.font_size = 40
 	l.outline_size = 10
-	l.modulate = Color(0.95, 0.92, 0.86)          # NEEDLE PARTY off-white
+	l.modulate = Color(0.95, 0.92, 0.86)
 	l.outline_modulate = Color(0.11, 0.095, 0.08)
 	l.pixel_size = 0.004
 	l.position = Vector3(0, -0.42 if info["icon"] != null else 0.0, 0)
@@ -800,12 +727,11 @@ func on_emote(id: int, emote: String) -> void:
 	tw.tween_callback(bubble.queue_free)
 
 
-# What is in our bare hands, in one number: how many straws in the low four
-# bits, and the type of needle plus one above that (0 for none). The full game
-# has 24 needle types, so the needle part is read back without a 4-bit mask.
+# What is in our bare hands, in one number: how many straws in the low four bits, and the type of
+# needle plus one above that (0 for none; there are more than 15 types).
 func _hands() -> int:
 	var hand: Variant = player.get("hand")
-	if hand == null or not is_instance_valid(hand):
+	if not is_instance_valid(hand):
 		return 0
 	var straws: int = clampi(int(hand.count()), 0, 15)
 	var needle := 0
@@ -819,7 +745,7 @@ func _hands() -> int:
 func on_pose(id: int, pos: Vector3, yaw: float, pitch: float, tool: int, crouch: float, moving: float, hands: int = 0, stamp: int = -1) -> void:
 	_last_at[id] = pos
 	var a: Node = avatars.get(id)
-	if a == null or not is_instance_valid(a):
+	if not is_instance_valid(a):
 		a = _avatar_script.new()
 		a.setup(mp.player_name(id), mp.player_color(id))
 		world.add_child(a)
@@ -830,17 +756,17 @@ func on_pose(id: int, pos: Vector3, yaw: float, pitch: float, tool: int, crouch:
 		a.push_snapshot(stamp, pos, yaw, pitch)
 	if a.has_method("set_hands"):
 		a.set_hands(hands & 15, (hands >> 4) - 1)
-	if strands_sync != null and is_instance_valid(strands_sync):
+	if strands_sync != null:
 		# one straw is a straw; from two up the farmer holds a small ball of hay
 		var straws: int = hands & 15
 		strands_sync.set_hand(id, 0 if straws >= 2 else straws)
 
 
 func remove_avatar(id: int) -> void:
-	if strands_sync != null and is_instance_valid(strands_sync):
+	if strands_sync != null:
 		strands_sync.drop_hand(id)
 	var a: Node = avatars.get(id)
-	if a != null and is_instance_valid(a):
+	if is_instance_valid(a):
 		a.queue_free()
 	avatars.erase(id)
 
@@ -854,19 +780,17 @@ func forget_peer(id: int) -> void:
 	if mp.is_host:
 		_drop_needles_of(id)
 	_last_at.erase(id)
-	if props_sync != null and is_instance_valid(props_sync):
+	if props_sync != null:
 		props_sync.peer_gone(id)
-	if strands_sync != null and is_instance_valid(strands_sync):
+	if strands_sync != null:
 		strands_sync.peer_gone(id)
 	_peer_ack.erase(id)
 	_told.erase(id)
 
 
 func sell_stand() -> Node:
-	var s: Variant = builds.get("stand") if builds != null and is_instance_valid(builds) else null
-	if s is Node3D and is_instance_valid(s) and (s as Node3D).is_inside_tree():
-		return s
-	return null
+	var s: Variant = builds.get("stand") if is_instance_valid(builds) else null
+	return s if is_instance_valid(s) and s is Node3D and s.is_inside_tree() else null
 
 
 func at_sell_stand(at: Vector3, reach := 0.3) -> bool:
@@ -882,7 +806,7 @@ func at_sell_stand(at: Vector3, reach := 0.3) -> bool:
 func stand_hay_taken() -> float:
 	var s := sell_stand()
 	var paid: float = float(machines_sync.guest_hay_paid_out) \
-		if machines_sync != null and is_instance_valid(machines_sync) else 0.0
+		if machines_sync != null else 0.0
 	return paid + (float(s.get("_pending_hay")) if s != null else 0.0)
 
 
@@ -897,8 +821,8 @@ func watcher_spots() -> Array:
 	var out: Array = []
 	for id in avatars:
 		var a: Variant = avatars[id]
-		if a != null and is_instance_valid(a) and (a as Node3D).is_inside_tree():
-			out.append((a as Node3D).global_position)
+		if is_instance_valid(a) and a.is_inside_tree():
+			out.append(a.global_position)
 	return out
 
 
@@ -934,16 +858,12 @@ func _hay_tick(full: bool) -> void:
 	var idx := PackedInt32Array()
 	var vals := PackedFloat32Array()
 	if full:
-		# (1.1.4) the safety-net pass over the whole pile used to run in one
-		# frame every HAY_FULL_SCAN seconds; now each tick checks the next
-		# slice, so the pile is still covered every HAY_FULL_SCAN seconds
+		# a safety net: each tick checks the next slice, the whole pile every HAY_FULL_SCAN seconds
 		var n := h.size()
 		var slice := maxi(1, int(ceil(float(n) * HAY_TICK / HAY_FULL_SCAN)))
 		var a := _hay_scan_at
 		var b := mini(n, a + slice)
-		# compare the slice in one go first (native code); only a slice that
-		# really changed gets the per-vertex loop (idea from xRangerDE's
-		# Multiplayer Enhanced, MIT: 451 us -> 2 us for an unchanged field)
+		# in one go first, much faster than the loop (idea from xRangerDE's Multiplayer Enhanced, MIT)
 		if h.slice(a, b) != _hay_base.slice(a, b):
 			for i in range(a, b):
 				if absf(h[i] - _hay_base[i]) > HAY_EPS:
@@ -1005,7 +925,7 @@ func on_hay(sender: int, idx: PackedInt32Array, vals: PackedFloat32Array) -> voi
 		_hay_base = h.duplicate()
 	var nv: int = field.get("_nv")
 	# our own digs not sent yet go first, or the numbers below overwrite them
-	if not mp.is_host and h.size() == _hay_base.size():
+	if not mp.is_host:
 		_hay_tick(false)
 	# Host, digs from a guest: take them in as our own change, so our pile
 	# settles around them and our next tick sends the result to everyone (the
@@ -1133,12 +1053,10 @@ func _bkey(d: Dictionary) -> String:
 	for k in BUILD_SHAPE_KEYS:
 		if d.has(k):
 			parts.append("%s=%s" % [k, str(d[k])])
-	# A row can keep its place elsewhere. A belt gate and a belt meter have a transform (a gate's
-	# two ends are the belt's), a fixture has it in its parameter block. Without it, all belt
-	# hangers, or all signs, were one key: the list saw one, and only the first of a kind ever
-	# reached the other player.
+	# A row can keep its place elsewhere: a belt gate and a belt meter have a transform (a gate's two
+	# ends are the belt's), a fixture has it in its parameter block. Without it all signs are one key.
 	if d.get("xform") is Transform3D:
-		parts.append(_qv((d["xform"] as Transform3D).origin))
+		parts.append(_qv(d["xform"].origin))
 	_add_places(d.get("p"), parts)
 	# nothing else says where it stands: whatever positions it has
 	if parts.size() == 1 or (parts.size() == 2 and d.has("kind")):
@@ -1149,7 +1067,7 @@ func _bkey(d: Dictionary) -> String:
 func _add_places(block: Variant, parts: Array) -> void:
 	if not (block is Dictionary):
 		return
-	var names: Array = (block as Dictionary).keys()
+	var names: Array = block.keys()
 	names.sort()
 	for k in names:
 		if block[k] is Vector3:
@@ -1261,7 +1179,7 @@ func _flush_builds() -> void:
 		_flushed_at = Time.get_ticks_msec()
 		mp.trace.note("own builds out: %s added, %s removed" % [_types_of(adds), _types_of(removes)])
 		mp._rx_builds.rpc(adds, removes)
-		if not adds.is_empty() and not removes.is_empty() and tables_sync != null and is_instance_valid(tables_sync):
+		if not adds.is_empty() and not removes.is_empty() and tables_sync != null:
 			tables_sync.say_clocks_of(adds)
 	_freeze_soon()
 
@@ -1287,12 +1205,9 @@ func _name_new_lines(adds: Array) -> void:
 			d["line"] = fresh[int(d["line"])]
 
 
-# Do both sides still have the same buildings? Nothing used to look, and a guest was
-# found with two T-splitters standing inside two T-joiners, left over from something
-# the host had already changed. They would have stayed until the next load. So the host
-# says what its list adds up to, and a guest that stays different asks for the list and
-# puts itself right. A few tries per building until both sides match again: if a list is
-# written a little differently on the other PC, nothing goes up and down for ever.
+# Do both sides still have the same buildings? The host says what its list adds up to, and a guest
+# that stays different asks for the list and puts itself right. Only a few tries per building until
+# both match again: a row written a little differently on the other PC would go up and down for ever.
 const BUILD_CHECK := 5.0
 const BUILD_FIX_STEP := 48
 const BUILD_FIX_TRIES := 2
@@ -1315,7 +1230,7 @@ var _own_news := {}            # guest: key -> built (true) or taken down (false
 func _bkeys_total() -> int:
 	var total := 0
 	for k in _bkeys:
-		total += (k as String).hash()
+		total += k.hash()
 	return total
 
 
@@ -1412,13 +1327,13 @@ func on_builds_list(keys: PackedStringArray) -> void:
 		else:
 			wants.append(k)
 	if not removes.is_empty():
-		if tables_sync != null and is_instance_valid(tables_sync):
+		if tables_sync != null:
 			tables_sync.send_changes()
 		on_builds([], removes, true)
 	_build_more = extra.size() + missing.size() > _build_tried.size()
 	if not wants.is_empty():
 		mp._rx_builds_want.rpc_id(1, wants)
-	if tables_sync != null and is_instance_valid(tables_sync):
+	if tables_sync != null:
 		tables_sync.take_from_host()
 	if wants.is_empty():
 		_ask_for_more()
@@ -1525,7 +1440,7 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 	if adds.is_empty() and removes.is_empty():
 		_ask_for_more()
 		return
-	var tables: Node = tables_sync if tables_sync != null and is_instance_valid(tables_sync) \
+	var tables: Node = tables_sync if tables_sync != null \
 		and not gone.is_empty() and not adds.is_empty() else null
 	var kept := {}
 	if tables != null:
@@ -1570,7 +1485,7 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 		_builds_dirty = false
 	elif _builds_dirty:
 		_leave_out_own(stood)
-	if boards_sync != null and is_instance_valid(boards_sync):
+	if boards_sync != null:
 		boards_sync.note_places()
 	_applying_builds = false
 	mp.trace.note("builds end")
@@ -1695,15 +1610,14 @@ func _near_buildings(d: Dictionary) -> Array:
 		if not is_instance_valid(n) or n.is_queued_for_deletion() or not n.has_method("to_dict"):
 			continue
 		if da is Vector3 and db is Vector3:
-			var na: Variant = n.get("a") if "a" in n else null
-			var nb: Variant = n.get("b") if "b" in n else null
-			if na is Vector3 and nb is Vector3 and (na as Vector3).distance_to(da) <= NEAR_FIND_M \
-			and (nb as Vector3).distance_to(db) <= NEAR_FIND_M:
+			var na: Variant = n.get("a")
+			var nb: Variant = n.get("b")
+			if na is Vector3 and nb is Vector3 and na.distance_to(da) <= NEAR_FIND_M \
+			and nb.distance_to(db) <= NEAR_FIND_M:
 				out.append(n)
 		elif n is Node3D:
-			var p3 := (n as Node3D).position
-			var g3 := (n as Node3D).global_position if (n as Node3D).is_inside_tree() else p3
-			if p3.distance_to(dp) <= NEAR_FIND_M or g3.distance_to(dp) <= NEAR_FIND_M:
+			if n.position.distance_to(dp) <= NEAR_FIND_M \
+					or (n.is_inside_tree() and n.global_position.distance_to(dp) <= NEAR_FIND_M):
 				out.append(n)
 	return out
 
@@ -1715,12 +1629,8 @@ const FIND_SLACK := 0.15
 func _find_building(d: Dictionary, rows: Array = []) -> Node3D:
 	var want := str(d.get("type", ""))
 	var key := _bkey(d)
-	# (2026-11-13) Asking every building of the yard for its to_dict() to find one took
-	# 10-18 ms per building the other player took down. First only the ones standing where
-	# this one stands (a belt by its two ends, anything else by its position): the exact
-	# match is among them. Not found that way: the full search below, as before.
-	var near := _near_buildings(d)
-	for n in near:
+	# to_dict() of the whole yard takes 10-18 ms, so first only what stands at this spot
+	for n in _near_buildings(d):
 		var nd: Dictionary = n.to_dict()
 		if str(nd.get("type", "")) == want and _bkey(nd) == key:
 			return n
@@ -1735,14 +1645,13 @@ func _find_building(d: Dictionary, rows: Array = []) -> Node3D:
 		var nd: Dictionary = e[1]
 		if str(nd.get("type", "")) != want:
 			continue
-		# the very building first: nearest-within-0.6 m could take a neighbour
 		if _bkey(nd) == key:
 			return n
 		var err := 0.0
 		var compared := false
 		for k in ["position", "a", "b"]:
 			if d.has(k) and nd.has(k) and d[k] is Vector3 and nd[k] is Vector3:
-				err += (d[k] as Vector3).distance_to(nd[k])
+				err += d[k].distance_to(nd[k])
 				compared = true
 		# nothing to measure by: it would take the first of its type
 		if compared and err < best_err:
@@ -1751,16 +1660,12 @@ func _find_building(d: Dictionary, rows: Array = []) -> Node3D:
 	return best
 
 
-# Taking down the other player's demolition. Pulling down a free building (a
-# pole, a rake or a cabinet a mission gave you) hands the gift back, and the
-# game did that here as well as on their side, so every demolish made one more
-# free building and a friend ended up with twenty poles. Whoever took it down
-# gets it back; here it just goes.
+# What the other player took down goes here as well, but without giving anything back: they have got
+# the gift, the parts and the needles already, and twice would be one more of each.
 func _demolish(n: Node3D, quiet := false) -> void:
 	mp.factory_join()
-	# what comes back out of it (gifts, parts from the depot, needles in its socket) has done so on
-	# the side that took it down, and reaches us as a change of these. Needles in its drawer are
-	# lost: that does not reach us, so each side notes it, unless the machine is only moved or built anew.
+	# All this reaches us as a change of the shared state. Needles in its drawer are lost: that does
+	# not, so each side notes it, unless the machine is only moved or built anew.
 	var back := {}
 	for f in ADD_F + ADD_A + ADD_D + ["needle_out"] + (["lost_index", "board_events"] if quiet else []):
 		var v: Variant = GameState.get(f)
@@ -1775,18 +1680,16 @@ func _demolish(n: Node3D, quiet := false) -> void:
 			n.remove_meta(held)
 	# What the building holds comes out where it is taken down. They have let it
 	# out already and it reaches us as items, so ours would make it all twice.
-	var ps: Node = props_sync if props_sync != null and is_instance_valid(props_sync) else null
+	var ps := props_sync
 	var had: Array = []
 	if ps != null:
 		had = ps.props.items.duplicate()
 		ps._busy = true
-	# a drone lets its pod out when taken down (spill_stowed): items, loose needles, and for a
-	# depot drone stock back into the depot. The side that took it down has done that already
-	# and it reaches us; the item clean-up below does not catch needles or depot stock, so the
-	# pod is emptied first (the list itself: restore_stowed() of a depot drone gives stock back)
-	var pod: Variant = n.get("_stowed") if "_stowed" in n else null
+	# a drone lets its pod out, and the item clean-up below does not catch needles or depot stock.
+	# The list itself is emptied: restore_stowed() of a depot drone gives stock back.
+	var pod: Variant = n.get("_stowed")
 	if pod is Array:
-		(pod as Array).clear()
+		pod.clear()
 	if not _takes_more(n) and builds.has_method("demolish_blocked_reason") and str(builds.demolish_blocked_reason(n)) == "":
 		builds.demolish(n)
 	if is_instance_valid(n) and not n.is_queued_for_deletion():
@@ -1812,25 +1715,18 @@ func _takes_more(n: Node3D) -> bool:
 	return builds.has_method("pieces_going") and builds.pieces_going(n).size() > 1
 
 
-# Add buildings through the game's own loader without wiping the yard:
-# from_array() starts with clear(), so the existing buildings are parked
-# outside the manager's lists while it runs, then merged back. clear() also
-# empties the demo's withheld buildings (they would drop out of the host's
-# save) and frees the enclosed-conveyor shells, so those are parked too.
+# from_array() starts with clear(): the lists it empties are parked while it runs and merged back,
+# the demo's withheld buildings too, or they drop out of the host's save.
 const BUILD_EXTRAS := ["demo_withheld"]
-# clear() also resets these tables. Every building placed by the other
-# player wiped them here, and the empty table then went round to
-# everybody. An empty stand-in takes the reset while the loader runs (a real
-# reset could also hand needles in a socket back out).
+# clear() also resets these tables. An empty stand-in takes that: a real reset can hand the needles
+# in a socket back out.
 const CLEARED_TABLES := ["clocks", "machine_paint", "tags", "routes", "plugs", "groups"]
 const TABLE_ROWS := ["machine_clocks", "machine_paint", "power_tags", "power_plugs",
 	"blueprint_groups", "splitter_routes"]
 
 
-# A belt gate sits on a belt that is already standing. The game's loader looks for that belt
-# among what it has just made, and here that is only the new rows, so the gate was skipped
-# without a word: one player's gate never showed for the other, and the check of the two
-# lists could not repair it either. Gates get their belt from us.
+# A belt gate sits on a belt that is already standing. The game's loader only looks for that belt
+# among what it has just made and skips the gate without a word, so gates get their belt from us.
 func _add_buildings(dicts: Array) -> void:
 	var gates: Array = []
 	var rows: Array = []
@@ -1856,7 +1752,7 @@ func _add_gate(d: Dictionary) -> void:
 		mp.trace.note("gate: no belt from %s to %s here" % [_qv(a), _qv(b)])
 		return
 	var gate: Variant = builds.add_belt_gate(belt, at)
-	if bool(d.get("shut", false)) and gate is Object and is_instance_valid(gate) and (gate as Object).has_method("set_shut"):
+	if bool(d.get("shut", false)) and is_instance_valid(gate) and gate.has_method("set_shut"):
 		gate.set_shut(true, true)
 
 
@@ -1870,9 +1766,9 @@ func _belt_between(a: Vector3, b: Vector3) -> Node:
 		if not (arr is Array):
 			continue
 		for c in arr:
-			if not is_instance_valid(c) or not ("a" in c) or not ("b" in c) or not ((c as Node).get("a") is Vector3):
+			if not is_instance_valid(c) or not (c.get("a") is Vector3) or not (c.get("b") is Vector3):
 				continue
-			var err: float = (c.a as Vector3).distance_to(a) + (c.b as Vector3).distance_to(b)
+			var err: float = c.a.distance_to(a) + c.b.distance_to(b)
 			if err < best_err:
 				best_err = err
 				best = c
@@ -1891,12 +1787,12 @@ const BELT_PORTS := ["port_in", "port_out", "intake_port", "port_brick", "outfee
 
 func _any_belt_side(nodes: Array) -> bool:
 	for n in nodes:
-		if not (n is Object) or not is_instance_valid(n):
+		if not is_instance_valid(n):
 			continue
 		if "run" in n:
 			return true   # a belt of some kind (BeltPath)
 		for m in BELT_PORTS:
-			if (n as Object).has_method(m):
+			if n.has_method(m):
 				return true
 	return false
 
@@ -1919,16 +1815,16 @@ func _add_rows(dicts: Array) -> void:
 	var shells: Variant = builds.get("_enclosed_visuals")
 	var shells_sig: Variant = builds.get("_enclosed_built")
 	var on_show: Variant = builds.get("_enclosed_on_show")
-	var on_show_kept: Dictionary = (on_show as Dictionary).duplicate() if on_show is Dictionary else {}
+	var on_show_kept: Dictionary = on_show.duplicate() if on_show is Dictionary else {}
 	if shells != null:
 		# clear() frees whatever this points at; keep the node alive
 		builds.set("_enclosed_visuals", null)
 	var tables_kept := {}
 	for t in CLEARED_TABLES:
 		var table: Variant = builds.get(t)
-		if table is Object and (table as Object).get_script() != null:
+		if table is Object and table.get_script() != null:
 			tables_kept[t] = table
-			builds.set(t, ((table as Object).get_script() as Script).new(builds))
+			builds.set(t, (table.get_script() as Script).new(builds))
 	var slice: int = builds.restore_slice_usec
 	builds.restore_slice_usec = 0
 	var tb := Time.get_ticks_usec()
@@ -1937,8 +1833,7 @@ func _add_rows(dicts: Array) -> void:
 	builds.restore_slice_usec = slice
 	for t in tables_kept:
 		builds.set(t, tables_kept[t])
-	var belt_side := false   # see JUNCTION_FREE below
-	var made_any := false
+	var belt_side := false
 	var made_nodes: Array = []
 	for a in parked:
 		var arr: Array = builds.get(a)
@@ -1946,14 +1841,12 @@ func _add_rows(dicts: Array) -> void:
 		arr.clear()
 		arr.append_array(parked[a])
 		arr.append_array(fresh)
-		if not fresh.is_empty():
-			made_any = true
-			made_nodes.append_array(fresh)
-			if not belt_side:
-				belt_side = BELT_LISTS.has(a) or _any_belt_side(fresh)
-	if shells != null and is_instance_valid(shells):
+		made_nodes.append_array(fresh)
+		if not belt_side and not fresh.is_empty():
+			belt_side = BELT_LISTS.has(a) or _any_belt_side(fresh)
+	if is_instance_valid(shells):
 		var made: Variant = builds.get("_enclosed_visuals")
-		if made != null and is_instance_valid(made) and made != shells:
+		if is_instance_valid(made) and made != shells:
 			builds.remove_child(made)
 			made.queue_free()
 		builds.set("_enclosed_visuals", shells)
@@ -1970,23 +1863,10 @@ func _add_rows(dicts: Array) -> void:
 		builds._rebuild_enclosed_visuals()
 	mp.perf("builds.enclosed", Time.get_ticks_usec() - tb)
 	tb = Time.get_ticks_usec()
-	# (2026-11-13) every belt joint of the yard was worked out again (20-28 ms on the test
-	# yard) for each building the other player put down, a pole or a lamp as much as a belt.
-	# Only what can sit at a belt end needs it.
-	# (2026-11-14) and decided by what was really made: a belt, or a building with a belt port
-	# (port_in/_out, intake/brick/outfeed port, as the game's machine_belts_of asks). A cabinet,
-	# radar, drone or arm has none: it cost the other player 16-29 ms for nothing. A row whose
-	# node is not to be found (nothing made) still counts by its type, as before.
-	var all_free := true
-	for d in dicts:
-		if not (d is Dictionary) or not JUNCTION_FREE.has(str((d as Dictionary).get("type", ""))):
-			all_free = false
-			break
-	if all_free:
-		belt_side = false
-	elif not made_any:
-		belt_side = true   # nothing found in the lists we know: do it the old, safe way
-	if belt_side:
+	# Working out every belt joint of the yard takes 16-29 ms, so only when something was made that can
+	# sit at a belt end, or when nothing is found in the lists we know.
+	var all_free := dicts.all(func(d: Variant) -> bool: return d is Dictionary and JUNCTION_FREE.has(str(d.get("type", ""))))
+	if not all_free and (belt_side or made_nodes.is_empty()):
 		builds.rebuild_junctions()
 	mp.perf("builds.junctions", Time.get_ticks_usec() - tb)
 	tb = Time.get_ticks_usec()
@@ -2037,12 +1917,9 @@ func _price_rows(made: Array, dicts: Array) -> void:
 			break
 
 
-# Stopping a machine takes more than process_mode, and since the factory clock
-# runs machines from its own list it takes more than the processing flags too:
-# a "stopped" machine went on working on every guest. A fabricator kept making
-# its products there, and they reached the host as new items. Only the clock's
-# own switch takes a machine out of the loop; the host sends us how it moves
-# instead. Asked again every second: the game can switch a machine back on.
+# The factory clock runs machines from its own list, so the processing flags alone do not stop one:
+# its products would reach the host as new items. Only the clock's own switch does. Asked again every
+# second, the game can switch a machine back on.
 func _freeze_client_machines() -> void:
 	if builds == null:
 		return
@@ -2075,10 +1952,7 @@ func _freeze_client_machines() -> void:
 			n.set_meta("mp_stopped", true)
 			n.set_process(false)
 			n.set_physics_process(false)
-			# Not process_mode: a disabled node takes its collision body out of
-			# the world (CollisionObject3D.disable_mode) and its particles stop
-			# emitting, so the machine turned into a hole you walk through with
-			# no smoke and no fire.
+			# not process_mode: a disabled node has no collision body and no smoke or fire
 			if n.process_mode == Node.PROCESS_MODE_DISABLED:
 				n.process_mode = Node.PROCESS_MODE_INHERIT
 			_still_animations(n)
@@ -2105,32 +1979,30 @@ func _on_core(n: Object) -> bool:
 	return c is int and c > 0
 
 
-# The world's FactoryClock node, which knows which nodes it runs as machines.
-# Found once by its class name; null on a build without one.
+# The world's FactoryClock node, which knows which nodes it runs as machines; null on a build
+# without one.
 var _clock: Node = null
 var _clock_looked := false
 
 func _factory_clock() -> Node:
-	if _clock != null and is_instance_valid(_clock):
+	if is_instance_valid(_clock):
 		return _clock
 	if _clock_looked or world == null:
 		return null
 	_clock_looked = true
-	for n in world.find_children("*", "Node", true, false):
-		var s: Variant = n.get_script()
-		if s is Script and String((s as Script).get_global_name()) == "FactoryClock" and n.has_method("is_machine"):
-			_clock = n
-			break
+	_clock = _clock_under(world)
 	if _clock == null:
-		var root := world.get_tree().root
-		for n in root.find_children("*", "Node", true, false):
-			var s: Variant = n.get_script()
-			if s is Script and String((s as Script).get_global_name()) == "FactoryClock" and n.has_method("is_machine"):
-				_clock = n
-				break
-	if mp != null and mp.trace != null:
-		mp.trace.note("factory clock %s" % ("found" if _clock != null else "not found"))
+		_clock = _clock_under(world.get_tree().root)
+	mp.trace.note("factory clock %s" % ("found" if _clock != null else "not found"))
 	return _clock
+
+
+func _clock_under(top: Node) -> Node:
+	for n in top.find_children("*", "Node", true, false):
+		var s: Script = n.get_script()
+		if s != null and s.get_global_name() == &"FactoryClock" and n.has_method("is_machine"):
+			return n
+	return null
 
 
 # Their clips would otherwise hold whatever frame they stopped on, or keep
@@ -2138,7 +2010,7 @@ func _factory_clock() -> Node:
 func _still_animations(n: Node) -> void:
 	for child in n.get_children():
 		if child is AnimationPlayer:
-			(child as AnimationPlayer).pause()
+			child.pause()
 			child.process_mode = Node.PROCESS_MODE_DISABLED
 		_still_animations(child)
 
@@ -2154,7 +2026,7 @@ func _capture_state() -> Dictionary:
 		s[a] = v.duplicate() if v != null else null
 	for a in ADD_D:
 		var v: Variant = GameState.get(a)
-		s[a] = (v as Dictionary).duplicate(true) if v is Dictionary else null
+		s[a] = v.duplicate(true) if v is Dictionary else null
 	for f in ["case_goal", "best_combo"]:
 		s["_" + f] = GameState.get(f)
 	return s
@@ -2165,11 +2037,11 @@ func _dict_delta(c: Variant, b: Variant) -> Dictionary:
 	var out := {}
 	if not (c is Dictionary) or not (b is Dictionary):
 		return out
-	for k in (c as Dictionary).keys() + (b as Dictionary).keys():
+	for k in c.keys() + b.keys():
 		if out.has(k):
 			continue
-		var cv: Variant = (c as Dictionary).get(k, 0)
-		var bv: Variant = (b as Dictionary).get(k, 0)
+		var cv: Variant = c.get(k, 0)
+		var bv: Variant = b.get(k, 0)
 		if not (typeof(cv) in [TYPE_INT, TYPE_FLOAT]) or not (typeof(bv) in [TYPE_INT, TYPE_FLOAT]):
 			continue
 		var d := int(cv) - int(bv)
@@ -2194,10 +2066,8 @@ func _dict_add(target: Dictionary, delta: Dictionary) -> void:
 			target[k] = n
 
 
-# (2026-11-14) The hatch key at the end of a run is the host's (it forges it, see the cabinet in
-# mp_machines; it is no item of the item sync). A guest saw nothing of it. Now it sees where it
-# is: a key model only (no body, not in the key group, nothing to pick up or turn), eased to the
-# host's key four times a second, gone when the host's is.
+# The hatch key at the end of a run is the host's (see the cabinet in mp_machines) and no item of the
+# item sync. A guest sees a model of it: no body, nothing to pick up or turn.
 var _key_ghost: Node3D = null
 var _key_goal := Transform3D()
 
@@ -2205,41 +2075,30 @@ func _show_host_key(xf: Variant) -> void:
 	if mp.is_host:
 		return
 	if not (xf is Transform3D):
-		if _key_ghost != null and is_instance_valid(_key_ghost):
+		if is_instance_valid(_key_ghost):
 			_key_ghost.queue_free()
 		_key_ghost = null
 		return
 	_key_goal = xf
-	if _key_ghost != null and is_instance_valid(_key_ghost):
+	if is_instance_valid(_key_ghost):
 		return
-	if world == null or not is_instance_valid(world):
+	if not is_instance_valid(world):
 		return
 	var own: Variant = world.get("hatch_key")
 	if own is Node3D and is_instance_valid(own):
 		return  # a real one here already
-	var cls: Variant = null
-	for c in ProjectSettings.get_global_class_list():
-		if String(c.get("class", "")) == "HatchKey":
-			cls = load(String(c.get("path", "")))
-			break
-	if not (cls is Script):
-		return
-	var has_parts := false
-	for m in (cls as Script).get_script_method_list():
-		if String(m.get("name", "")) == "build_parts":
-			has_parts = true
-			break
-	if not has_parts:
+	var cls: Script = mp._game_class("HatchKey")
+	if cls == null or not cls.get_script_method_list().any(func(m: Dictionary) -> bool: return m["name"] == "build_parts"):
 		return
 	_key_ghost = Node3D.new()
 	_key_ghost.name = "MPHostKey"
-	(cls as Object).call("build_parts", _key_ghost)
+	cls.call("build_parts", _key_ghost)
 	world.add_child(_key_ghost)
 	_key_ghost.global_transform = xf
 
 
 func _ease_host_key(delta: float) -> void:
-	if _key_ghost == null or not is_instance_valid(_key_ghost) or not _key_ghost.is_inside_tree():
+	if not is_instance_valid(_key_ghost) or not _key_ghost.is_inside_tree():
 		return
 	var cur := _key_ghost.global_transform
 	var k := clampf(delta * 12.0, 0.0, 1.0)
@@ -2256,11 +2115,9 @@ func _state_tick() -> void:
 		if Time.get_ticks_msec() - _income_sent_at >= 2000:
 			_income_sent_at = Time.get_ticks_msec()
 			snap["income_log"] = _income_ages()
-		# (2026-11-14) where the hatch key is (null: there is none). Only the host forges and carries
-		# it; a guest shows it (see _show_host_key). A build without it ignores the extra entry.
-		var hk: Variant = world.get("hatch_key") if world != null and is_instance_valid(world) else null
-		snap["key_xf"] = (hk as Node3D).global_transform \
-				if is_instance_valid(hk) and hk is Node3D and (hk as Node3D).is_inside_tree() else null
+		var hk: Variant = world.get("hatch_key") if is_instance_valid(world) else null
+		snap["key_xf"] = hk.global_transform \
+				if is_instance_valid(hk) and hk is Node3D and hk.is_inside_tree() else null
 		for pid in mp.players.keys():
 			if pid == 1:
 				continue
@@ -2322,9 +2179,8 @@ func _state_tick() -> void:
 	mp.to_host(&"_rx_state_delta", [_seq, delta])
 
 
-# The money per minute on the HUD adds up what add_money saw, and on a guest that
-# is nothing: money reaches it as a number. The list goes over as how long ago,
-# since the two PCs' clocks started at different times.
+# The money per minute on the HUD adds up what add_money saw, and on a guest that is nothing. The
+# list goes over as how long ago, the two PCs' clocks started at different times.
 var _income_sent_at := 0
 
 func _income_now() -> float:
@@ -2349,7 +2205,7 @@ func _income_from_ages(ages: Array) -> void:
 	var rebuilt: Array = []
 	for e in ages:
 		rebuilt.append(Vector2(now - float(e.x), float(e.y)))
-	(log as Array).assign(rebuilt)
+	log.assign(rebuilt)
 
 
 var _best_sent := {}  # guest: the records we last told the host about
@@ -2451,11 +2307,10 @@ func on_state_snap(ack: int, snap: Dictionary) -> void:
 					pend[f] = {}
 				_dict_add_signed(pend[f], d[f])
 	var before := _capture_state()
-	var cur := before
 	for f in ADD_F:
 		if not snap.has(f):
 			continue
-		var unsent: float = float(cur[f]) - float(_st_base[f])
+		var unsent: float = float(before[f]) - float(_st_base[f])
 		var nb: float = float(snap[f]) + float(pend.get(f, 0.0))
 		_st_base[f] = nb
 		_set_typed(f, nb + unsent)
@@ -2463,7 +2318,7 @@ func on_state_snap(ack: int, snap: Dictionary) -> void:
 		if not snap.has(a) or snap[a] == null:
 			continue
 		var s: PackedInt32Array = snap[a]
-		var c: Variant = cur[a]
+		var c: Variant = before[a]
 		var b: Variant = _st_base[a]
 		if c == null or b == null or c.size() != s.size() or b.size() != s.size():
 			GameState.set(a, s.duplicate())
@@ -2482,7 +2337,7 @@ func on_state_snap(ack: int, snap: Dictionary) -> void:
 		if not snap.has(a) or snap[a] == null:
 			continue
 		var s: PackedByteArray = snap[a]
-		var c: Variant = cur[a]
+		var c: Variant = before[a]
 		if c == null or c.size() != s.size():
 			GameState.set(a, s.duplicate())
 			_st_base[a] = s.duplicate()
@@ -2502,16 +2357,16 @@ func on_state_snap(ack: int, snap: Dictionary) -> void:
 	for a in ADD_D:
 		if not (snap.get(a) is Dictionary):
 			continue
-		var nb: Dictionary = (snap[a] as Dictionary).duplicate(true)
+		var nb: Dictionary = snap[a].duplicate(true)
 		if pend.get(a) is Dictionary:
 			_dict_add(nb, pend[a])
 		var nv: Dictionary = nb.duplicate(true)
-		_dict_add(nv, _dict_delta(cur.get(a), _st_base.get(a)))
+		_dict_add(nv, _dict_delta(before.get(a), _st_base.get(a)))
 		_st_base[a] = nb
 		var live: Variant = GameState.get(a)
 		if live is Dictionary:
-			(live as Dictionary).clear()
-			(live as Dictionary).merge(nv)
+			live.clear()
+			live.merge(nv)
 			_drop_used_gifts(a, live)
 	for f in HOST_ABS:
 		if snap.has(f) and snap[f] != null:
@@ -2577,7 +2432,7 @@ func _emit_state_signals(before: Dictionary) -> void:
 	var bd: Variant = before["discovered"]
 	var nd: PackedByteArray = GameState.discovered
 	if bd != null and bd.size() == nd.size():
-		var at: Vector3 = player.global_position if player != null and is_instance_valid(player) else Vector3.ZERO
+		var at: Vector3 = player.global_position if is_instance_valid(player) else Vector3.ZERO
 		for t in nd.size():
 			if bd[t] == 0 and nd[t] != 0:
 				GameState.needle_discovered.emit(t, at)
@@ -2606,10 +2461,8 @@ func _flush_tech() -> void:
 	_tech_paid.clear()
 
 
-# (2026-11-14) Money handed back for something paid twice or not delivered: the game's own
-# give_back(), which hands back nothing in a sandbox run (nothing was taken there: spend_money
-# lets it through for free). Adding to money directly made money out of nothing in a sandbox
-# (test: two players buy the same card at once, +1000 on both PCs).
+# Money handed back for something paid twice or not delivered. The game's give_back() hands back
+# nothing in a sandbox run, where nothing was taken either.
 func _give_back(amount: float) -> void:
 	if GameState.has_method("give_back"):
 		GameState.give_back(amount)
@@ -2626,11 +2479,10 @@ func on_tech(sender: int, id: String, rank: int, paid: bool = false) -> void:
 		if mp.is_host and paid and sender != 1:
 			var cost := float(TechTree.cost_at(id, rank - 1))
 			if cost > 0.0:
-				tech_refunds += 1
 				_give_back(cost)
 			# the parts it took from the depot too
 			var parts: Variant = Tech.parts_at(id, rank - 1)
-			if parts is Dictionary and not (parts as Dictionary).is_empty():
+			if parts is Dictionary and not parts.is_empty():
 				GameState.depot_refund(parts)
 				print("[MPMod] %s rank %d was bought twice, refunded %.0f" % [id, rank, cost])
 		return
@@ -2665,7 +2517,7 @@ func build_payload(pid: int) -> Dictionary:
 	var belts: Dictionary = {}
 	if world.has_method("_belts_to_dict"):
 		belts = world._belts_to_dict()
-	# our own vac's hay and hose outlet: every guest that joined had a copy of both
+	# our own vac's hay and hose outlet are not for a guest
 	var gs: Dictionary = GameState.to_dict()
 	gs.erase("vac_fill")
 	if pid != 0:
@@ -2673,9 +2525,9 @@ func build_payload(pid: int) -> Dictionary:
 	else:
 		_real_missions(gs)
 		var vac: Variant = player.get("yard_vac")
-		if vac != null and is_instance_valid(vac) and vac.has_method("fill"):
+		if is_instance_valid(vac) and vac.has_method("fill"):
 			var hose: Variant = vac.get("hose")
-			var on_way := int(hose.call("carried")) if hose != null and is_instance_valid(hose) and hose.has_method("carried") else 0
+			var on_way := int(hose.call("carried")) if is_instance_valid(hose) and hose.has_method("carried") else 0
 			gs["vac_fill"] = int(vac.call("fill")) + on_way
 	var out := {
 		"version": SaveManager.FORMAT_VERSION,
@@ -2708,20 +2560,17 @@ func build_payload(pid: int) -> Dictionary:
 	# the pile's starting shape: without it the guest re-shapes the dome from
 	# the seed, which is slow and not what the host's pile was dug from
 	var dome: Variant = field.get("dome")
-	if dome is PackedFloat32Array and (dome as PackedFloat32Array).size() == field.heights.size():
+	if dome is PackedFloat32Array and dome.size() == field.heights.size():
 		out["dome"] = dome
 		out["dome_seed"] = int(field.get("dome_seed"))
 	var meta: Dictionary = out["meta"]
 	for key in CFG_META:
-		# null when this build of the game does not have the setting
 		var v: Variant = Cfg.get(key)
 		if v != null:
 			meta[CFG_META[key]] = v
 	_fill_from_game_save(out)
-	# The run's mode: sandbox, cozy (game 15.x) and the rules version. The game's own
-	# save builder (above) normally gives them; only if it did not, they come from
-	# SaveManager here, so a guest never loads the host's world as a plain career run.
-	meta = out["meta"]
+	# The run's mode, if the game's save builder did not give it: a guest must not load the world as a
+	# plain career run.
 	for key in SAVE_META:
 		var sv: Variant = SaveManager.get(SAVE_META[key])
 		if sv != null and not meta.has(key):
@@ -2733,18 +2582,13 @@ func build_payload(pid: int) -> Dictionary:
 	return out
 
 
-# (1.2.0) The world above is put together by hand in the shape of a save, and
-# anything the game keeps that it did not list was simply missing on the
-# guest: the barn settings once, the sell stand's spot, whatever a game update
-# adds next. Ask the game's own save builder as well and copy over every value
-# (and meta value) ours does not have. Ours wins where both have one: those are
-# the ones the sync relies on.
+# Whatever the game keeps in a save and build_payload does not list, from the game's own save
+# builder. Ours wins where both have a value: those are the ones the sync relies on.
 func _fill_from_game_save(out: Dictionary) -> void:
 	if not SaveManager.has_method("build_payload"):
 		return
-	# Called by name, so a game build with other parameters cannot stop this
-	# script from loading. The 5th value is the amount of loose straw on the
-	# ground (a number); loose straw and needles travel on their own anyway.
+	# By name, so a build with other parameters cannot stop this script from loading. The 5th value is
+	# the amount of loose straw on the ground, which travels on its own.
 	var game: Variant = SaveManager.call("build_payload", field.heights, out["player"], out["buildings"],
 		out["props"], 0.0, out["belts"], out.get("dome", PackedFloat32Array()),
 		int(out.get("dome_seed", 0)))
@@ -2757,7 +2601,7 @@ func _fill_from_game_save(out: Dictionary) -> void:
 			added.append(k)
 		elif k == "meta" and game[k] is Dictionary:
 			for mk in game[k]:
-				if not (out["meta"] as Dictionary).has(mk):
+				if not out["meta"].has(mk):
 					out["meta"][mk] = game[k][mk]
 					added.append("meta." + str(mk))
 	if not added.is_empty():
@@ -2777,23 +2621,13 @@ func send_full_sync(pid: int) -> void:
 	_told.erase(pid)
 	var p: Array = mp.pack([field.heights, builds.to_array(), Tech.to_dict(), needles])
 	mp._rx_full_sync.rpc_id(pid, p[0], p[1])
-	if props_sync != null and is_instance_valid(props_sync):
-		props_sync.send_all(pid)
-	if belts_sync != null and is_instance_valid(belts_sync):
-		belts_sync.send_all(pid)
-	if boards_sync != null and is_instance_valid(boards_sync):
-		boards_sync.send_all(pid)
-	if tables_sync != null and is_instance_valid(tables_sync):
-		tables_sync.send_all(pid)
-	if machines_sync != null and is_instance_valid(machines_sync):
-		machines_sync.send_all(pid)
-	if doors_sync != null and is_instance_valid(doors_sync):
-		doors_sync.send_all(pid)
+	for part: Node in [props_sync, belts_sync, boards_sync, tables_sync, machines_sync, doors_sync]:
+		if part != null:
+			part.send_all(pid)
 
 
 func on_full_sync(heights: PackedFloat32Array, host_builds: Array, tech: Dictionary, needles: Array = []) -> void:
-	# what we spent or earned since the last state tick goes out now: the
-	# rebaseline at the end of this used to drop it on the floor
+	# what we spent or earned since the last state tick goes out before the new baseline below
 	if _is_client():
 		_state_tick()
 	for n in needles:
@@ -2910,9 +2744,8 @@ func _live() -> Node:
 	return world.get("live")
 
 
-# A needle in a hand or tucked into a building can be out of the tree for a
-# moment; reading its global position then logs `!is_inside_tree()` errors
-# (seen in players' logs) and returns the origin. Use its local spot instead.
+# A needle in a hand or tucked into a building can be out of the tree for a moment, where its global
+# position is an engine error and the origin.
 func _npos(b: Variant) -> Vector3:
 	var n := b as Node3D
 	if n == null:
@@ -2934,8 +2767,8 @@ func _needle_bodies() -> Dictionary:
 
 
 func _held_needle() -> int:
-	var hand: Variant = player.get("hand") if player != null and is_instance_valid(player) else null
-	if hand != null and is_instance_valid(hand) and hand.has_method("held_needle_index"):
+	var hand: Variant = player.get("hand") if is_instance_valid(player) else null
+	if is_instance_valid(hand) and hand.has_method("held_needle_index"):
 		return int(hand.held_needle_index())
 	return -1
 
@@ -3092,9 +2925,7 @@ func _apply_needle(kind: String, idx: int, pos: Vector3, holder: int) -> void:
 				body.global_position = pos
 				body.linear_velocity = Vector3.ZERO
 			elif _needle_leaving(live, idx):
-				# (2026-11-13) its old body is still being freed this frame: the game counts
-				# it as there and refused the new one ("needle N is already in the world"),
-				# so the needle was missing here. Put it in once the old one is gone.
+				# the game still counts the old body, freed this frame, and would refuse a new one
 				_reveal_soon(idx, pos)
 			else:
 				live.reveal_needle(idx, pos)
@@ -3171,7 +3002,7 @@ func on_event(id: int, kind: String, data: Dictionary) -> void:
 
 func toast(text: String, seconds: float = 3.5) -> void:
 	var hud: Variant = world.get("hud")
-	if hud != null and is_instance_valid(hud) and hud.has_method("show_toast"):
+	if is_instance_valid(hud) and hud.has_method("show_toast"):
 		hud.show_toast(text, seconds)
 	else:
 		mp.ui.notify(text)

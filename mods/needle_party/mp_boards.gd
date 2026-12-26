@@ -2,20 +2,15 @@ extends Node
 
 # Paint boards.
 #
-# A board is placed and taken down like any building, but what is drawn on it
-# lived only on the screen of whoever drew it. Now a finished stroke, an
-# erase or a wipe goes to everyone, and their board shows the same picture.
+# What is drawn on a board: a finished stroke, an erase or a wipe goes to everyone. A board can
+# also cycle through the drawings a player has kept. That sketchbook is each player's own, so a
+# board showing one of those is left alone, or two players' boards would pull the picture back
+# and forth.
 #
-# Only what is drawn live travels. A board can also cycle through the
-# drawings a player has kept, and that sketchbook is each player's own, so a
-# board showing one of those is left alone rather than having the two players'
-# boards pull the picture back and forth.
-#
-# A drawing can be large, so it goes out in pieces of about a kilobyte.
-#
-# Up to game V19 a drawing was a list of strokes (`strokes`), since V20 a board holds a picture
-# (`picture`, an Image) and has no `strokes`. Pictures travel as the tiles that changed: small, and what
-# the other player drew elsewhere on the board at the same moment stays.
+# Up to game V19 a drawing is a list of strokes (`strokes`), since V20 a board holds a picture
+# (`picture`, an Image). Pictures travel as the tiles that changed: small, and what the other
+# player drew elsewhere on the board at the same moment stays. Either goes out in pieces of
+# about a kilobyte.
 
 const SCAN := 0.5
 const SEND_DELAY := 0.3
@@ -24,14 +19,13 @@ const MAX_RAW := 4 << 20
 const KEY_SLACK := 0.25
 
 var mp: Node
-var world: Node
 var builds: Node
 var _scan_t := 0.0
 var _watched := {}   # board instance id -> true
 var _due := {}       # board -> seconds until we send it
 var _known := {}     # board instance id -> hash of the strokes last sent or received
 var _applying := false
-var _parts := {}     # "key|id" -> {n, raw, got: {i: bytes}}
+var _parts := {}     # "key|id" -> {i: bytes}
 var _next := 0
 var _hold := {}      # board -> what came while we were drawing on it: strokes, or a list of picture words
 
@@ -55,8 +49,7 @@ var _said_none := false
 
 func start(mp_node: Node, world_node: Node) -> void:
 	mp = mp_node
-	world = world_node
-	builds = world.get("builds")
+	builds = world_node.get("builds")
 
 
 func shutdown() -> void:
@@ -91,9 +84,7 @@ func _is_kept(b: Object) -> bool:
 
 
 func _boards() -> Array:
-	if builds == null or not is_instance_valid(builds):
-		return []
-	var arr: Variant = builds.get("paint_boards")
+	var arr: Variant = builds.get("paint_boards") if is_instance_valid(builds) else null
 	return arr if arr is Array else []
 
 
@@ -106,12 +97,11 @@ func _key(b: Node3D) -> String:
 func _process(delta: float) -> void:
 	var t0 := Time.get_ticks_usec()
 	_process_inner(delta)
-	if mp != null and is_instance_valid(mp):
-		mp.perf("boards", Time.get_ticks_usec() - t0)
+	mp.perf("boards", Time.get_ticks_usec() - t0)
 
 
 func _process_inner(delta: float) -> void:
-	if mp == null or not mp.active() or multiplayer.multiplayer_peer == null:
+	if not mp.active() or multiplayer.multiplayer_peer == null:
 		return
 	_scan_t += delta
 	if _scan_t >= SCAN:
@@ -184,14 +174,13 @@ func _send(b: Node, pid: int) -> void:
 
 
 func _send_word(b: Node, pid: int, word: Variant) -> void:
-	var raw := var_to_bytes(word)
-	var packed := raw.compress(FileAccess.COMPRESSION_ZSTD)
+	var p: Array = mp.pack(word)
+	var packed: PackedByteArray = p[0]
 	_next += 1
 	var id := multiplayer.get_unique_id() * 100000 + _next
-	var n := int(ceil(float(packed.size()) / PIECE))
-	for i in maxi(n, 1):
-		var piece := packed.slice(i * PIECE, mini((i + 1) * PIECE, packed.size()))
-		_out.append([pid, _key(b as Node3D), id, i, maxi(n, 1), raw.size(), piece])
+	var n := maxi(ceili(float(packed.size()) / PIECE), 1)
+	for i in n:
+		_out.append([pid, _key(b), id, i, n, p[1], packed.slice(i * PIECE, (i + 1) * PIECE)])
 
 
 # Host: a player just came in, show them every board as it is.
@@ -219,17 +208,16 @@ func on_piece(key: String, id: int, i: int, n: int, raw_size: int, piece: Packed
 	if n <= 0 or n > 4096 or raw_size <= 0 or raw_size > MAX_RAW:
 		return
 	var slot := "%s|%d" % [key, id]
-	var e: Dictionary = _parts.get(slot, {"n": n, "raw": raw_size, "got": {}})
-	(e["got"] as Dictionary)[i] = piece
-	_parts[slot] = e
-	if (e["got"] as Dictionary).size() < n:
+	var got: Dictionary = _parts.get_or_add(slot, {})
+	got[i] = piece
+	if got.size() < n:
 		return
 	_parts.erase(slot)
 	var packed := PackedByteArray()
 	for k in n:
-		if not (e["got"] as Dictionary).has(k):
+		if not got.has(k):
 			return
-		packed.append_array((e["got"] as Dictionary)[k])
+		packed.append_array(got[k])
 	var strokes: Variant = bytes_to_var(packed.decompress(raw_size, FileAccess.COMPRESSION_ZSTD))
 	if strokes is Dictionary:
 		var at := _board_at(key)
@@ -301,7 +289,7 @@ func _board_at(key: String) -> Node:
 	var best: Node = null
 	var best_d := KEY_SLACK * KEY_SLACK
 	for b in _boards():
-		if not is_instance_valid(b) or not (b as Node3D).is_inside_tree():
+		if not is_instance_valid(b) or not b.is_inside_tree():
 			continue
 		var d := (b as Node3D).global_position.distance_squared_to(at)
 		if d < best_d:
@@ -319,7 +307,7 @@ func _look_places() -> void:
 	if is_instance_valid(ws) and ws._applying_builds:
 		return
 	for b in _boards():
-		if not is_instance_valid(b) or not (b as Node3D).is_inside_tree():
+		if not is_instance_valid(b) or not b.is_inside_tree():
 			continue
 		var id: int = b.get_instance_id()
 		var k := _key(b as Node3D)
@@ -349,8 +337,8 @@ func _look_places() -> void:
 # The other player's buildings are in: their boards are not ours to send.
 func note_places() -> void:
 	for b in _boards():
-		if is_instance_valid(b) and (b as Node3D).is_inside_tree():
-			_place[b.get_instance_id()] = _key(b as Node3D)
+		if is_instance_valid(b) and b.is_inside_tree():
+			_place[b.get_instance_id()] = _key(b)
 
 
 func _rgba(im: Image) -> Image:
@@ -504,7 +492,7 @@ func _put_picture(b: Node, word: Dictionary) -> void:
 	if next == null:
 		return
 	_base[id] = _rgba(next)
-	_place[id] = _key(b as Node3D)
+	_place[id] = _key(b)
 	for r in mine:
 		next.blit_rect(ours, r, r.position)
 	blank = blank and mine.is_empty()

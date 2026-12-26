@@ -2,9 +2,9 @@ extends Node
 
 # What waits at a machine's input door, for the guests.
 #
-# A machine works out "WRONG LOAD" or "WRONG BELT" from the item its input belt's door refuses. A guest's
-# belts never carry the host's items, so its machines said something else. The host tells which item
-# waits at which door, and the guest puts a stand-in of it on its own belt there, as a rider.
+# A machine works out "WRONG LOAD" or "WRONG BELT" from the item its input belt's door refuses,
+# and a guest's belts never carry the host's items. The host tells which item waits at which
+# door, and the guest puts a stand-in of it on its own belt there, as a rider.
 #
 # The stand-in is a bare body that gets the item's script only once it is in the tree, so the item's own
 # setup never runs: nothing can see, hit or take it, and it is not one of the yard's items.
@@ -16,7 +16,6 @@ const META_RIDER := "belt_rider"   # the game's mark on a body a belt carries
 const MAX_ITEMS := 256
 
 var mp: Node
-var world: Node
 var _scan_t := 0.0
 var _resend_t := 0.0
 var _sent: Array = []      # host: the list last sent
@@ -26,9 +25,8 @@ var _rider_cls: Variant = false     # false = not looked up yet, null = not in t
 var _scripts := {}         # item id -> [script, tool_id or null]
 
 
-func start(mp_node: Node, world_node: Node) -> void:
+func start(mp_node: Node, _world: Node) -> void:
 	mp = mp_node
-	world = world_node
 
 
 func shutdown() -> void:
@@ -37,24 +35,15 @@ func shutdown() -> void:
 	_sent = []
 
 
-func _belts_sync() -> Variant:
-	var ws: Variant = mp.get("world_sync") if mp != null else null
-	if ws == null or not is_instance_valid(ws):
-		return null
-	var bs: Variant = ws.get("belts_sync")
-	return bs if bs != null and is_instance_valid(bs) else null
-
-
 # stopwatch: anything over 4 ms in one frame goes into mp_trace.log by name
 func _process(delta: float) -> void:
 	var t0 := Time.get_ticks_usec()
 	_process_inner(delta)
-	if mp != null and is_instance_valid(mp):
-		mp.perf("doors", Time.get_ticks_usec() - t0)
+	mp.perf("doors", Time.get_ticks_usec() - t0)
 
 
 func _process_inner(delta: float) -> void:
-	if mp == null or not mp.active() or multiplayer.multiplayer_peer == null:
+	if not mp.active() or multiplayer.multiplayer_peer == null:
 		if not _stands.is_empty():
 			shutdown()
 		return
@@ -85,8 +74,8 @@ func _process_inner(delta: float) -> void:
 # its place, side and reach on that belt, its collision bits, its needle. Sorted by belt, item, place.
 func _scan() -> Array:
 	var out: Array = []
-	var bs: Variant = _belts_sync()
-	if bs == null or not bs.has_method("_key_of"):
+	var bs: Node = mp.world_sync.belts_sync
+	if bs == null:
 		return out
 	var seen := {}
 	var by_key := {}
@@ -144,7 +133,7 @@ func send_all(pid: int) -> void:
 # ------------------------------------------------------------------ guest
 
 func on_items(list: Array) -> void:
-	if mp == null or mp.is_host:
+	if mp.is_host:
 		return
 	mp.factory_join()
 	var want := {}
@@ -184,7 +173,7 @@ func _keep() -> void:
 	if _stands.is_empty():
 		return
 	mp.factory_join()
-	var bs: Variant = _belts_sync()
+	var bs: Node = mp.world_sync.belts_sync
 	var paths: Variant = bs.get("_paths") if bs != null else null
 	if not (paths is Dictionary):
 		return
@@ -289,8 +278,7 @@ func _drop_stand(k: String) -> void:
 	var belt: Variant = st["belt"]
 	var r: Variant = st["rider"]
 	if is_instance_valid(belt) and r != null:
-		if is_instance_valid(mp):
-			mp.factory_join()
+		mp.factory_join()
 		var riders: Variant = belt.get("_riders")
 		if riders is Array:
 			riders.erase(r)

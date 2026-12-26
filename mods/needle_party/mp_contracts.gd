@@ -2,14 +2,9 @@ extends Node
 
 # Delivery contracts.
 #
-# The game's DeliveryDirector calls the truck, counts what lands in its bed and
-# pays when the order is full. Left running on every player it did all of that
-# once per player: each had their own truck on their own timer, and a finished
-# contract paid on the guest too, which reached the host as more money, so the
-# bonus came twice.
-#
-# Only the host's director runs now. A guest's is stopped, and the host sends
-# the contract as it stands; the guest's truck, stack and board follow it.
+# The game's DeliveryDirector calls the truck, counts what lands in its bed and pays when the
+# order is full. Run on every PC it would pay once per player, so only the host's runs. A
+# guest's is stopped, and its truck, stack and board follow the contract the host sends.
 
 const TICK := 0.5
 const FULL_TICK := 3.0   # everything again now and then, for a guest that just came in
@@ -37,25 +32,24 @@ func shutdown() -> void:
 
 
 func _director() -> Node:
-	var dd: Variant = world.get("deliveries") if world != null and is_instance_valid(world) else null
-	return dd if dd != null and is_instance_valid(dd) else null
+	var dd: Variant = world.get("deliveries") if is_instance_valid(world) else null
+	return dd if is_instance_valid(dd) else null
 
 
 func _truck() -> Node:
-	var tr: Variant = world.get("truck") if world != null and is_instance_valid(world) else null
-	return tr if tr != null and is_instance_valid(tr) else null
+	var tr: Variant = world.get("truck") if is_instance_valid(world) else null
+	return tr if is_instance_valid(tr) else null
 
 
 # stopwatch: anything over 4 ms in one frame goes into mp_trace.log by name
 func _process(delta: float) -> void:
 	var t0 := Time.get_ticks_usec()
 	_process_inner(delta)
-	if mp != null and is_instance_valid(mp):
-		mp.perf("contracts", Time.get_ticks_usec() - t0)
+	mp.perf("contracts", Time.get_ticks_usec() - t0)
 
 
 func _process_inner(delta: float) -> void:
-	if mp == null or not mp.active() or multiplayer.multiplayer_peer == null:
+	if not mp.active() or multiplayer.multiplayer_peer == null:
 		return
 	if not mp.is_host:
 		var dd := _director()
@@ -83,7 +77,7 @@ func _state() -> Dictionary:
 	return {
 		"index": GameState.contract_index,
 		"delivered": GameState.contract_delivered,
-		# a contract that wants several things counts each one here (the board's 94/356)
+		# a contract that wants several things counts each one here
 		"parts": GameState.contract_parts.duplicate(),
 		"here": GameState.contract_truck_here,
 		"done": GameState.contracts_done.keys(),
@@ -92,7 +86,7 @@ func _state() -> Dictionary:
 
 
 func on_state(s: Dictionary) -> void:
-	if mp.is_host or bool(mp.world_sync.get("_frozen")):
+	if mp.is_host or mp.world_sync._frozen:
 		return
 	var index := int(s.get("index", GameState.contract_index))
 	var delivered := int(s.get("delivered", 0))
@@ -101,9 +95,9 @@ func on_state(s: Dictionary) -> void:
 	var parts: Dictionary = s.get("parts", {})
 	var was_parts: Dictionary = GameState.contract_parts.duplicate()
 	var tr := _truck()
+	var dd := _director()
 	# a contract closed on the host: tick it off here too
 	if index > was_index:
-		var dd := _director()
 		if dd != null and dd.get("panel") != null:
 			dd.panel.mark_complete(DeliveryBook.title_of(was_index))
 		Audio.play("sell_register", -2.0)
@@ -118,8 +112,6 @@ func on_state(s: Dictionary) -> void:
 	var done := {}
 	for id in s.get("done", []):
 		done[str(id)] = true
-	# which contracts, not how many: one finished on each side kept the count
-	# equal and the list wrong
 	# signed here and not yet on the host: ask for it and keep it meanwhile, or the
 	# host's older list would take the signature back
 	for id in GameState.contracts_done:
@@ -127,6 +119,7 @@ func on_state(s: Dictionary) -> void:
 		if not done.has(sid) and DeliveryBook.index_of(sid) >= 0:
 			done[sid] = true
 			mp.to_host(&"_rx_contract_sign", [sid])
+	# which contracts, not how many: one finished on each side keeps the count equal
 	var theirs: Array = done.keys()
 	theirs.sort()
 	var ours: Array = []
@@ -143,34 +136,28 @@ func on_state(s: Dictionary) -> void:
 		if index == was_index:
 			_stack_new(tr, index, delivered - was_delivered, parts, was_parts)
 		_check_load(tr, parts, delivered, index)
-	var dd2 := _director()
-	if dd2 != null:
-		dd2._restate()
+	if dd != null:
+		dd._restate()
 
 
-# The stopped director never sets the truck up for a new contract, so it kept the
-# old contract's spots and could not show the new goods.
-# (1.2.19) DeliveryBook.wanted_items() is not in every build (the demo: 1.2.18 failed to load
-# this whole file there, so no contracts synced, seen in the demo players' logs). Called by
-# name; without it, the contract's one "want".
-var _wanted_fn: Variant = false   # false = not looked up yet
+# DeliveryBook.wanted_items() is not in every build, and naming it in code keeps this whole
+# file from loading there: called by name, or else the contract's one "want".
+var _has_wanted: Variant = null   # null = not looked up yet
 
 func _wanted_items(index: int) -> Array:
-	if typeof(_wanted_fn) == TYPE_BOOL:
-		_wanted_fn = null
-		var db: Variant = DeliveryBook
-		if db is Script:
-			for f in (db as Script).get_script_method_list():
-				if String(f.get("name", "")) == "wanted_items":
-					_wanted_fn = db
-					break
-	if _wanted_fn != null:
-		var v: Variant = _wanted_fn.call("wanted_items", index)
+	var db: Variant = DeliveryBook
+	if _has_wanted == null:
+		_has_wanted = db is Script and db.get_script_method_list().any(
+			func(m: Dictionary) -> bool: return m["name"] == "wanted_items")
+	if _has_wanted:
+		var v: Variant = db.call("wanted_items", index)
 		return v if v is Array else []
 	var want := str(DeliveryBook.contract(index).get("want", ""))
 	return [want] if want != "" else []
 
 
+# The stopped director never sets the truck up for a new contract, so it would keep the old
+# contract's spots.
 func _rig_truck(index: int) -> void:
 	if index == _rigged or DeliveryBook.contract(index).is_empty():
 		return
@@ -186,8 +173,10 @@ func _rig_truck(index: int) -> void:
 func _check_load(tr: Node, counted: Dictionary, delivered: int, index: int) -> void:
 	var parts := counted
 	# a contract for one thing may only count in the total
-	if parts.is_empty() and delivered > 0 and _wanted_items(index).size() == 1:
-		parts = {str(_wanted_items(index)[0]): delivered}
+	if parts.is_empty() and delivered > 0:
+		var wanted := _wanted_items(index)
+		if wanted.size() == 1:
+			parts = {str(wanted[0]): delivered}
 	if parts.is_empty() or int(tr.get("state")) == DeliveryTruck.State.AWAY:
 		return
 	var total := 0

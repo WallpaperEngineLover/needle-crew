@@ -1,14 +1,10 @@
 extends RefCounted
-# How a guest's belt rows move between the host's words (issue #14).
+# How a guest's belt rows move between the host's words.
 #
-# Before: each word said "this row is at s, going at v, with this much room", and the guest carried
-# the row on by itself until the next word. The room is what the row had at the host's last step, so
-# a row in a queue ran into it and stood, a late word left it standing past its window, and the next
-# word made it jump.
-# Now the guest shows the belts a little later than it hears of them, and so mostly knows where a
-# row will be next: it goes there in a straight line from where it is drawn NOW. It never starts from
-# the word's own spot, so a word can change a row's speed but not its place. Only when no later word is
-# here yet the row is carried on by the host's speed and room, as before.
+# The guest shows the belts a little later than it hears of them, so it mostly knows where a row will be
+# next: it goes there in a straight line from where it is drawn NOW, never from the word's own spot. A word
+# can change a row's speed but not its place. With no later word here yet the row is carried on by the
+# host's speed and room.
 #
 # No game classes in here: dev/belt_motion_sim.gd runs this file without the game.
 
@@ -20,7 +16,7 @@ const SNAP_M := 1.0         # further off than this: put there at once
 const BACK_M := 0.004       # ahead of a row that stands on the host by more than this: glides back
 
 # ---- the clock the belts are shown by (host ms)
-const RATE := 0.06          # it runs at most this much fast or slow: nobody sees 6 %, everybody sees a leap
+const RATE := 0.06          # it runs at most this much fast or slow: nobody sees 6 %
 const LEAP_MS := 1500.0     # further off than this: set at once (a join, a long freeze)
 var off := INF              # our clock - the shown host clock
 var leaps := 0
@@ -43,9 +39,9 @@ func clock_reset() -> void:
 	_gap_at = -100000
 
 
-# How far behind the host to show the belts: how late words come, and long enough to have the next
-# word or two of a belt here. The host says how long a belt can wait for its word (it sends less often
-# when there is too much to send); the longest of the last seconds counts, so it does not go up and down.
+# How far behind the host to show the belts: how late words come, and long enough to have the next word or
+# two of a belt here. The host says how long a belt can wait for its word; the longest of the last seconds
+# counts, so it does not go up and down.
 const AHEAD_MS := 120.0
 const BEHIND_MAX_MS := 900.0
 const GAP_HOLD_MS := 8000
@@ -142,9 +138,8 @@ static func future(queue: Array, kid: int, seqs: PackedInt32Array, now: float, d
 			continue
 		spots[j] = NAN
 		more[j] = 0.0
-		# gone over the end by then: on a belt after this one. That one's news can be in another word (each
-		# belt has its own turn when there is too much to send): all that wait are looked through, and the
-		# one nearest in time to ours is taken
+		# gone over the end by then: on a belt after this one, whose news can be in another word. The one
+		# nearest in time to ours is taken
 		var best := INF
 		for w in queue:
 			var ixv: Variant = (w[1] as Dictionary).get("ix")

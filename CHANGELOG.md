@@ -37,9 +37,16 @@ Every player needs this version (protocol 28).
   money or a building any more. A backup is also no longer written while the belts are stepping.
 - Fixed: a guest's own yard options (tidy up, always day, limits for loose items) could be the host's after
   the next start of the game, and "pause in menu" could be off.
+- Fixed: a guest's silo could keep showing old contents once it had less than 17 pieces left.
 - Installer: it finds the game in a Steam library whose path has letters like "ü" in it, no longer stops
   at a library on a disk that is not plugged in, and works when the zip was unpacked straight into the game
   folder. An install that fails leaves no override.cfg behind that names a mod which is not there.
+- Tidied up the whole mod, about 3,900 lines less (12 %), with no change to how it plays: unused functions, old test
+  switches and counters, checks made twice, copies of the same code, and long comments about past bugs. The bug report
+  box (F11) and the logs notice are gone from the code, they never worked in NEEDLE CREW. The installer lost its part
+  for the old "Turbo" belt library.
+- New tests: what UPDATE NOW does with the downloaded zip, a guest leaving, a guest's backup and settings, paint boards
+  and input doors, and how thrown hay flies.
 - Less stutter while others build: several changes that arrive together are read once, not once each, and
   a guest's machines are held once a frame.
 - A guest gets much less data: about 90 KB/s instead of 356 in a yard with 560 buildings while three

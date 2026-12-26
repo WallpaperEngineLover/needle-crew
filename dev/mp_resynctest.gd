@@ -96,6 +96,13 @@ func round_of(tag: String, who: String, presses: int) -> void:
 		await sleep(0.5)
 		mp.resync_all()
 	await sleep(18.0 if tag == "pile" else 11.0)
+	# two worlds in a row take longer than that on a busy PC
+	var more := 0.0
+	while more < 40.0 and (mp.phase == mp.Phase.LOADING or mp.players.values().any(func(p: Dictionary) -> bool: return str(p.get("state", "")) == "loading")):
+		await sleep(0.5)
+		more += 0.5
+	if more > 0.0:
+		await sleep(2.0)
 	report(tag)
 
 

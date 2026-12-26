@@ -1,24 +1,19 @@
 extends Node
 
-# Belt contents.
+# Belt contents. The host decides what is riding on the belts. Two ways to a guest:
 #
-# The host decides what is riding on the belts. Four times a second it sends the
-# rides of the belts near a player that changed; every two seconds, every belt.
-# A guest puts each belt's rides back exactly as the host has them: the same id
-# (seq), position, gap and speed, written straight into the belt's own rows, and
-# the belt's step clock started anew, so the game draws them on from there without
-# a jump. Between updates the guest's own belts keep turning; their ends are held,
-# so a ride crosses to the next belt (or into a machine) only with the host's word.
+# The plain words: four times a second the rides of the belts near a player that changed, every two
+# seconds every belt. A guest puts each belt's rides back as the host has them (the same id (seq),
+# position, gap and speed). Between words the guest's own belts keep turning; their ends are held, so a
+# ride crosses to the next belt (or into a machine) only with the host's word.
+# The belt stream (see "belt replay" below), which a guest with smooth belts asks for.
 #
-# (1.2.19) This replaces several attempts of our own (restore_records with new ids,
-# keeping rides by position, replaying hand-over events), which all looked fine on
-# one PC and stuttered or jammed between two. Adopted from xRangerDE's
-# "Multiplayer Enhanced" (mp_belts.gd / mp_belt_routes.gd, 0.19.6-xRangerDE.80), a
-# fork of AleDev11's FindTheNeedle-Coop-Mod, MIT licence, see LICENSE. Their way is
-# well tested; the matching of belts by their two ends and the rest is ours.
+# Adopted from xRangerDE's "Multiplayer Enhanced" (mp_belts.gd / mp_belt_routes.gd, 0.19.6-xRangerDE.80), a
+# fork of AleDev11's FindTheNeedle-Coop-Mod, MIT licence, see LICENSE; the matching of belts by their two
+# ends and the rest is ours.
 #
-# Machines that eat from a belt are switched off on guests, or both sides would
-# turn the same hay into two bales.
+# Machines that eat from a belt are switched off on guests, or both sides would turn the same hay into
+# two bales.
 
 const TICK := 0.25           # near belts that changed go out this often
 const FULL_TICK := 2.0       # every belt goes out this often, changed or not
@@ -41,7 +36,7 @@ var _paths_n := -1
 var _queue := {}       # guest: belt key -> rows waiting to go on (newest wins)
 var _order: Array = [] # guest: in which order they came
 var _pending: Array = []  # guest: messages not unpacked yet
-# test counters
+# counters (COUNTERS)
 var applied := 0
 var full_seen := 0
 
@@ -49,12 +44,11 @@ var full_seen := 0
 func start(mp_node: Node, world_node: Node) -> void:
 	mp = mp_node
 	world = world_node
-	# (log v2) every counter the test tools read, on the trace's tick line (as many as since
-	# the last tick); they count always, only the tools used to look
-	if mp.trace != null and mp.trace.has_method("add_counters"):
+	if mp.trace != null:
 		mp.trace.add_counters(self, COUNTERS)
 
 
+# on the trace's tick line: how many since the last tick
 const COUNTERS := {"aliased": "aliased", "boarded": "boarded", "removed": "removed", "nudged": "nudged",
 	"board_refused": "board_refused", "board_forced": "board_forced", "board_slid": "board_slid",
 	"crossed": "crossed", "waited": "waited", "kept_seam": "kept_seam",
@@ -68,19 +62,18 @@ const COUNTERS := {"aliased": "aliased", "boarded": "boarded", "removed": "remov
 	"sw_shown": "sw_shown", "sw_local": "sw_local"}
 
 
-# (log v2) a belt's short name in the logs: the same on every PC (from its key)
+# a belt's short name in the logs: the same on every PC (from its key)
 func belt_id(path: Node) -> String:
 	return "b%06x" % (_key_of(path).hash() & 0xffffff)
 
 
-# "beltw belt=b12 rows=118 seq0=881 seq1=998 phase=2 stride=4 lag_ms=212": one per belt
-# word, into the trace's 30 s ring; into the trace itself when it says something is off
-# (a lag spike, a stride the host's belt does not have here).
+# One line per belt word into the trace's 30 s ring; into the trace itself when something is off (a lag
+# spike, a stride the host's belt does not have here).
 const BELTW_LAG_MS := 400
 var _lag_base := INF   # guest: the quickest a word has come lately (local ms - host ms)
 
 func _beltw(k: String, e: Dictionary, lag: int, path: Variant) -> void:
-	if mp == null or mp.trace == null:
+	if mp.trace == null:
 		return
 	var rows: Array = e.get("r", [])
 	var seq0 := int((rows[0] as Dictionary).get("seq", -1)) if not rows.is_empty() and rows[0] is Dictionary else -1
@@ -90,7 +83,7 @@ func _beltw(k: String, e: Dictionary, lag: int, path: Variant) -> void:
 	var stride := int(ph[1]) if ph.size() > 1 else 0
 	var bid := "b%06x" % (k.hash() & 0xffffff)
 	var odd := lag >= BELTW_LAG_MS
-	if path != null and is_instance_valid(path) and stride > 0 and int(path.run.stride_ticks) != stride:
+	if is_instance_valid(path) and stride > 0 and int(path.run.stride_ticks) != stride:
 		odd = true
 	mp.trace.beltw(bid, "beltw belt=%s rows=%d seq0=%d seq1=%d phase=%d stride=%d lag_ms=%d" % [bid, rows.size(), seq0, seq1,
 		int(ph[0]) if ph.size() > 0 else 0, stride, lag], odd)
@@ -99,7 +92,7 @@ func _beltw(k: String, e: Dictionary, lag: int, path: Variant) -> void:
 # Hand the belt ends back, in case the world outlives the session.
 func shutdown() -> void:
 	# replay on or not: an ask can still be on its way
-	if mp != null and is_instance_valid(mp) and mp.is_inside_tree() and mp.active() and not mp.is_host and mp.linked():
+	if is_instance_valid(mp) and mp.is_inside_tree() and mp.active() and not mp.is_host and mp.linked():
 		mp.to_host(&"_rx_belt_stream_ask", [false])
 	if replay_on:
 		replay_on = false
@@ -119,25 +112,17 @@ func shutdown() -> void:
 			continue
 		item.remove_meta("np_held")
 		item.run.set_end_held(false)
-		# (1.2.19) not in every build (the demo: 31,536 errors in one log, from asking about
-		# a function it does not have)
+		# not in every build (the demo lacks it)
 		if item.has_method("_on_run_fell_off") and item.run.has_signal("fell_off") \
 		and not item.run.fell_off.is_connected(item._on_run_fell_off):
 			item.run.fell_off.connect(item._on_run_fell_off)
 
 
-# stopwatch: anything over 4 ms in one frame goes into mp_trace.log by name
 func _process(delta: float) -> void:
 	var t0 := Time.get_ticks_usec()
 	_process_inner(delta)
-	if mp != null and is_instance_valid(mp):
-		var us := Time.get_ticks_usec() - t0
-		mp.perf("belts", us)
-		if replay_on:
-			if _us_ring.size() != 2048:
-				_us_ring.resize(2048)
-			_us_ring[_us_ring_i & 2047] = us
-			_us_ring_i += 1
+	if is_instance_valid(mp):
+		mp.perf("belts", Time.get_ticks_usec() - t0)
 
 
 func _process_inner(delta: float) -> void:
@@ -148,10 +133,9 @@ func _process_inner(delta: float) -> void:
 	if not mp.is_host:
 		# everything below changes belt rows: not while the game's factory thread still steps
 		mp.factory_join()
-		# (belt replay, L2) the switch, read every frame (F9 panel, dev command)
 		if _sw_quiet and not replay_on:
-			_sw_quiet_tick()   # (F59) off after a silence of the host: on again by itself
-		var want_rp := bool(mp.get("belt_replay")) if mp.get("belt_replay") != null else false
+			_sw_quiet_tick()   # off after a silence of the host: on again by itself
+		var want_rp: bool = mp.belt_replay
 		if want_rp != replay_on and (not want_rp or _sw_core != 0):
 			set_replay(want_rp)
 		if not _net_wait.is_empty():
@@ -159,7 +143,6 @@ func _process_inner(delta: float) -> void:
 		if replay_on:
 			_sw_tick()
 			return
-		# (2026-11-13) each part timed on its own in the perf list (belts.unpack ...)
 		var tg := Time.get_ticks_usec()
 		if not _pending.is_empty() and _apply_slot.take():
 			var p: Array = _pending.pop_front()
@@ -174,9 +157,8 @@ func _process_inner(delta: float) -> void:
 		return
 	if multiplayer.multiplayer_peer == null or mp.players.size() < 2:
 		return
-	# (belt replay, L2) the belt stream: the belts that stepped since the last word, right after
-	# (in a frame, where the drawer's lead and the clock agree), at most every ST_SEND_MS
-	if not _st_peers.is_empty() and Time.get_ticks_msec() - _st_sent_at >= st_send_ms:
+	# the belt stream goes out in a frame, where the drawer's lead and the clock agree
+	if not _st_peers.is_empty() and Time.get_ticks_msec() - _st_sent_at >= ST_SEND_MS:
 		_st_sent_at = Time.get_ticks_msec()
 		mp.factory_join()
 		_st_send_all()
@@ -208,14 +190,8 @@ func _key_of(path: Node) -> String:
 
 # ------------------------------------------------------------------ host
 
-# Everyone (pid 0), or one guest that just came in (pid > 0: every belt).
-#
-# (2026-11-13) This ran four times a second over every belt of the yard (840 in the test
-# save) and cost the host 10-60 ms each time: a hitch the guest felt as lag too. Now:
-# a belt's box for "near" is kept (it was rebuilt from all its line points every time),
-# an empty belt costs one count() call, and the bytes compare (var_to_bytes of every belt)
-# is only done for belts that stand still: rows that move never match the last word.
-# The time of each part goes into the mod's perf list (belts.rows, belts.pack ...).
+# Everyone (pid 0), or one guest that just came in (pid > 0: every belt). The bytes compare
+# (var_to_bytes) is only done for belts that stand still: rows that move never match the last word.
 var _box := {}   # host: belt instance id -> [line point count, AABB grown by NEAR_M]
 const _EMPTY := "-"
 # host: the belts near a player, found again once a second (NEAR_M is 40 m, nobody walks
@@ -225,8 +201,7 @@ var _near_list: Array = []
 var _near_at := -100000
 
 func send_all(pid: int = 0) -> void:
-	# (belt replay, L2) guests that take the belt stream get no words of this kind; with none
-	# of them this is exactly the way before
+	# guests that take the belt stream get no words of this kind
 	var to: Array = []
 	if pid == 0:
 		var everyone := true
@@ -303,8 +278,7 @@ func send_all(pid: int = 0) -> void:
 			rows.append(row)
 		t_rows += Time.get_ticks_usec() - tr
 		var entry := {"k": k, "r": rows}
-		# (dev/belt_phase.md) the step phase of the belt's line: [_stagger, stride,
-		# _seen_tick, _owed]. Sent with the rows every time, a stale stagger is worse than none.
+		# sent with the rows every time: a stale stagger is worse than none
 		var ph: Variant = _ph_of(path, run)
 		if ph != null:
 			entry["ph"] = ph
@@ -349,6 +323,7 @@ func send_all(pid: int = 0) -> void:
 	mp.perf("belts.pack", Time.get_ticks_usec() - tp)
 
 
+# the step phase of the belt's line: [_stagger, stride, _seen_tick, _owed, stepped_tick] (see _phase)
 func _ph_of(path: Node, run: Variant) -> Variant:
 	if mp.belt_steps_by_frame():
 		return null
@@ -364,18 +339,18 @@ func _ph_of(path: Node, run: Variant) -> Variant:
 # point its own feeder there before its head row reaches the mouth (no wait there).
 func _picks_now() -> Array:
 	var out: Array = []
-	var b: Variant = world.get("builds") if world != null and is_instance_valid(world) else null
-	var sps: Variant = b.get("splitters") if b != null and is_instance_valid(b) else null
+	var b: Variant = world.get("builds") if is_instance_valid(world) else null
+	var sps: Variant = b.get("splitters") if is_instance_valid(b) else null
 	if not (sps is Array):
 		return out
 	for sp in sps:
-		if sp == null or not is_instance_valid(sp) or not sp.has_method("feeder") or not sp.has_method("routes"):
+		if not is_instance_valid(sp) or not sp.has_method("feeder") or not sp.has_method("routes"):
 			continue
 		var f: Variant = sp.call("feeder")
 		if not (f is Node) or not is_instance_valid(f) or int(f.run.count()) == 0:
 			continue
 		var d: Variant = f.get("downstream")
-		if d == null or not is_instance_valid(d) or not (sp.call("routes") as Array).has(d):
+		if not is_instance_valid(d) or not (sp.call("routes") as Array).has(d):
 			continue
 		var fk := _key_of(f)
 		var dk := _key_of(d)
@@ -387,13 +362,13 @@ func _picks_now() -> Array:
 func _player_spots() -> Array:
 	var out: Array = []
 	var ws: Node = mp.world_sync
-	if ws != null and is_instance_valid(ws):
+	if is_instance_valid(ws):
 		for id in ws.avatars:
 			var a: Variant = ws.avatars[id]
-			if a != null and is_instance_valid(a) and (a as Node3D).is_inside_tree():
+			if is_instance_valid(a) and (a as Node3D).is_inside_tree():
 				out.append((a as Node3D).global_position)
-	var me: Variant = world.get("player") if world != null and is_instance_valid(world) else null
-	if me != null and is_instance_valid(me):
+	var me: Variant = world.get("player") if is_instance_valid(world) else null
+	if is_instance_valid(me):
 		out.append((me as Node3D).global_position)
 	return out
 
@@ -425,7 +400,7 @@ func _near(path: Node, spots: Array, reach := NEAR_M) -> bool:
 	return false
 
 
-# (script replay) _near(path, [at], ST_PICK_M) with the belt's box kept 2 s (a word asks it of every belt)
+# _near(path, [at], ST_PICK_M) with the belt's box kept 2 s (a word asks it of every belt)
 var _pick_box := {}   # path instance id -> [msec, box grown by ST_PICK_M] (null box: no line, always near)
 
 func _near_pick(path: Node, at: Vector3) -> bool:
@@ -506,19 +481,16 @@ func _unpack(packed: PackedByteArray, raw_size: int) -> void:
 		_queue[k] = e
 	mp.perf("belts.beltw", t_w)
 	mp.perf("belts.words", Time.get_ticks_usec() - t_loop - t_w)
-	# (1.2.19) all of one message in the same frame: spread over frames, a ride the host
-	# had just passed from one belt to the next was briefly on both or on neither
-	# (2026-11-14) ... but a word with many belts (the full one every 2 s: every belt of the
-	# yard) made an 8-16 ms frame on the test yard. Belts within APPLY_NOW_M of a player go all
-	# in this frame (that is where a ride between two belts can be seen); the others follow over
-	# the next frames within APPLY_BUDGET_US (the regular _drain() in _process).
+	# Belts within APPLY_NOW_M of a player go all in this frame: spread over frames, a ride the host had
+	# just passed from one belt to the next was briefly on both or on neither. The others follow over the
+	# next frames within APPLY_BUDGET_US (the regular _drain() in _process).
 	var td := Time.get_ticks_usec()
 	var later: Array = []
 	if not _guest_spots.is_empty():
 		var now_keys: Array = []
 		for k in _order:
 			var p: Variant = _paths.get(k)
-			if p != null and is_instance_valid(p) and (p as Node).is_inside_tree() \
+			if is_instance_valid(p) and (p as Node).is_inside_tree() \
 			and not _near(p, _guest_spots, APPLY_NOW_M):
 				later.append(k)
 			else:
@@ -541,11 +513,9 @@ func _unpack(packed: PackedByteArray, raw_size: int) -> void:
 				_word_seqs[k] = {}
 
 
-# (dev/belt_joints.md) Belts that meet: the core hands a row over a joint itself (run.link)
-# and keeps its seq, on both sides. So a row the host shows on a belt may be one our core
-# already moved there, or is about to. Joints are found by the scene (path.downstream) and
-# by where belts start and end, so the branches of a fork count both ways: the host and we
-# pick a fork's branch each on our own.
+# Belts that meet: the core hands a row over a joint itself (run.link) and keeps its seq, on both sides. So
+# a row the host shows on a belt may be one our core already moved there, or is about to. Joints are found
+# by the scene (path.downstream) and by where belts start and end.
 var _up := {}      # belt key -> keys of belts that hand onto it
 var _down := {}    # belt key -> keys of belts it hands onto (all branches)
 var _sib := {}     # belt key -> other branches of the same fork
@@ -829,14 +799,11 @@ func _hold_one(k: String) -> void:
 	_hold_outlet(item)
 
 
-# (1.2.19) A belt that cannot pass its rows on as rows (no belt after it, or one that only
-# takes bodies: a machine's mouth, the hay stairs) turns the row at its end into an item
-# (_after_flush -> _materialize_head) for whatever is there to take. On the host that is the
-# machine's way in. On a guest the machine is frozen and the host's item comes over anyway:
-# ours was one more, made here and sent to the host as a new item, which the host's machine
-# then took in as well (the hay stairs made ~3 a second, measured: hay out of nowhere). The
-# belt's own outlet hold is what _after_flush leaves alone; our row waits at the end until
-# the host's word takes it away.
+# A belt that cannot pass its rows on as rows (no belt after it, or one that only takes bodies: a machine's
+# mouth, the hay stairs) turns the row at its end into an item (_after_flush -> _materialize_head). On a
+# guest the machine is frozen and the host's item comes over anyway: ours would be one more, made from
+# nothing. The belt's own outlet hold is what _after_flush leaves alone; our row waits at the end until the
+# host's word takes it away.
 var _outlets := {}   # belt key -> its own _outlet_held before we held it
 
 func _hold_outlet(item: Node) -> void:
@@ -844,14 +811,9 @@ func _hold_outlet(item: Node) -> void:
 	if k == "" or not item.has_method("set_outlet_held"):
 		return
 	var passes := bool(item.call("_seam_carries_records")) if item.has_method("_seam_carries_records") else false
-	# (2026-11-14, F58) a door after the joint can refuse a kind (a full machine's door, a
-	# filter): the game then turns that row into an item at this end. Here that item was one
-	# more than the host's and went to it as new (an eco brick every 2 s in a real session; in
-	# the door test 35 hay wads in 30 s). Held like an end into a machine: the row waits here
-	# until the host's word takes it away.
-	if passes and _door_after(item):
-		passes = false
-	if passes:
+	# a door after the joint can refuse a kind (a full machine's door, a filter): the game then turns that
+	# row into an item at this end too
+	if passes and not _door_after(item):
 		if _outlets.has(k):
 			item.call("set_outlet_held", bool(_outlets[k]))
 			_outlets.erase(k)
@@ -875,7 +837,7 @@ var outlet_held_set := 0   # counter: outlets held (again) on this side
 var _outlet_t := 0
 var _outlet_keys: Array = []   # the round's belt keys, OUTLET_STEP of them looked at per frame
 var _outlet_i := 0
-const OUTLET_STEP := 48        # (2026-11-15) all ~1100 belts in one frame were 2.3 ms every 2 s on a guest
+const OUTLET_STEP := 48        # all belts of a big yard in one frame are a hitch
 
 # a machine can set its belt's hold again (its own setup, the yard's feeder bookkeeping)
 func _recheck_outlets() -> void:
@@ -886,12 +848,11 @@ func _recheck_outlets() -> void:
 		_outlet_t = now
 		_outlet_keys = _paths.keys()
 		_outlet_i = 0
-	# (2026-11-14, F58) every belt, not only the ones held so far: a machine sets or clears the
-	# door after its belt (a door that refuses a kind makes an end that has to be held)
+	# every belt, not only the ones held so far: a machine sets or clears the door after its belt
 	var end := mini(_outlet_i + OUTLET_STEP, _outlet_keys.size())
 	for j in range(_outlet_i, end):
 		var item: Variant = _paths.get(_outlet_keys[j])
-		if item != null and is_instance_valid(item) and (item as Node).is_inside_tree():
+		if is_instance_valid(item) and (item as Node).is_inside_tree():
 			_hold_outlet(item as Node)
 	_outlet_i = end
 
@@ -924,11 +885,11 @@ func _drain(all := false) -> void:
 		if not (e is Dictionary):
 			continue
 		var path: Variant = _paths.get(k)
-		if path == null or not is_instance_valid(path) or not path.is_inside_tree():
+		if not is_instance_valid(path) or not path.is_inside_tree():
 			if _map_due():
 				_map_paths()
 			path = _paths.get(k)
-			if path == null or not is_instance_valid(path):
+			if not is_instance_valid(path):
 				continue
 		var tq := Time.get_ticks_usec()
 		var synced := _phase(path, e.get("ph"))
@@ -943,32 +904,27 @@ func _drain(all := false) -> void:
 			_t_slow += te - tr
 		applied += 1
 	_order = _order.slice(n)
-	if mp != null:
-		mp.perf("belts.phase", _t_phase)
-		mp.perf("belts.fast", _t_fast)
-		mp.perf("belts.slow", _t_slow)
-		mp.perf("belts.s_joint", _ts_joint)
-		mp.perf("belts.s_keep", _ts_keep)
-		mp.perf("belts.s_rename", _ts_rename)
-		mp.perf("belts.s_change", _ts_change)
+	mp.perf("belts.phase", _t_phase)
+	mp.perf("belts.fast", _t_fast)
+	mp.perf("belts.slow", _t_slow)
+	mp.perf("belts.s_joint", _ts_joint)
+	mp.perf("belts.s_keep", _ts_keep)
+	mp.perf("belts.s_rename", _ts_rename)
+	mp.perf("belts.s_change", _ts_change)
 
 
-# (dev/belt_phase.md) A belt line steps on the frames where (now + _stagger) % stride wraps,
-# now being the physics frame. Host and guest count frames from their own start, so the
-# host's stagger is moved by the frame offset between the two: the smallest (our frame -
-# host frame) seen on arrival, less the one-way trip. With the same phase and stride both
-# step at the same moment by the same dt, and moving rows need no nudge. stride can't be
-# forced (run.stride_ticks is only a report; the line picks the slower of its strides), so
-# a belt whose stride differs from the host's keeps the nudge.
+# A belt line steps on the frames where (now + _stagger) % stride wraps, now being the physics frame. Host
+# and guest count frames from their own start, so the host's stagger is moved by the frame offset between
+# the two: the smallest (our frame - host frame) seen on arrival, less the one-way trip. With the same phase
+# and stride both step at the same moment by the same dt, and moving rows need no nudge. stride can't be
+# forced (run.stride_ticks is only a report), so a belt whose stride differs from the host's keeps the nudge.
 var _frame_off := 0
 var _frame_off_set := false
 var _line_phase := {}   # line instance id -> the stagger set this message
-var phased := 0         # test counters
+var phased := 0         # counters
 var phase_set := 0
 var stride_miss := 0
 var phase_clash := 0
-var phase_ok := 0       # the host's last step, moved into our frames, on our step grid
-var phase_off := 0
 
 func _note_frames(host_frame: int) -> void:
 	var off: int = mp.belt_tick() - host_frame
@@ -1008,64 +964,46 @@ func _phase(path: Node, ph: Variant) -> bool:
 		ln.set("_stagger", want)
 		phase_set += 1
 	phased += 1
-	if (ph as Array).size() >= 5:
-		if posmod(int(ph[4]) + d - int(path.run.stepped_tick), stride) == 0:
-			phase_ok += 1
-		else:
-			phase_off += 1
 	return true
 
 
-# Reconcile, don't rebuild (dev/belt_api.md). Our rows stay. Identity is an alias map per
-# belt, host seq -> our seq: a host row we know is matched; a new host seq takes a row of
-# ours of the same kind and speed within ALIAS_M of its place (a seq the host renewed at a
-# joint or a rebase - before, that row was boarded a second time and the old one taken off
-# later: the short-lived mid-belt ghosts); only when nothing matches is it boarded with
-# board_record. A matched row more than NUDGE_M from the host's place is taken off and
-# boarded again there (the nudge). All take-offs (gone rows, nudges) come before the
-# boards, highest index first. Rows are indexed from run.first(), not 0 (as host capture does).
+# Reconcile, don't rebuild: our rows stay. Identity is an alias map per belt, host seq -> our seq: a host
+# row we know is matched; a new host seq takes a row of ours of the same kind and speed near its place (the
+# host renews a seq at a joint or a rebase); only when nothing matches is it boarded with board_record. A
+# matched row more than NUDGE_M from the host's place is taken off and boarded again there (the nudge). All
+# take-offs come before the boards, highest index first. Rows are indexed from run.first(), not 0.
 const NUDGE_M := 0.35
-# Phase-synced moving rows: nudged only this far off. INF = no nudge at all for them: the
-# guest then had 0.00 % jumps, but rows our ends or frozen machines held stayed metres off
-# (p95 126 cm); 1.0 m: 0.11-0.20 % jumps, p50 1 cm, p95 14-21 cm (dev/belt_phase.md).
+# Phase-synced moving rows: nudged only this far off. Not "never": rows our ends or frozen machines held
+# would stay metres off.
 const FAR_M := 1.0
-# (2026-11-13) A belt further than NEAR_M from every player here: its rows are only checked
-# by the host's full word every 2 s, and drift that far apart in between. Putting each back
-# (off, then on again) was up to 200 rows per full word, 5-10 ms, on belts nobody can see.
-# There a matched row is only moved when it is more than this far off; once a player comes
-# within NEAR_M the near words (4 a second) put it right with the usual margins.
+# A belt further than NEAR_M from every player here only gets the full word every 2 s and drifts that far in
+# between: its rows are only put right when further off than this, nobody can see them.
 const IDLE_NUDGE_M := 2.5
 var _guest_spots: Array = []   # guest: where the players are, taken once per message
-# A row the host renamed (a new seq, mostly at a joint) is found by kind and speed near its
-# place. A moving row jumps a whole step at a time (stride 4: ~4.6 cm at plain speed, more
-# boosted), so a fixed 5 cm missed most of them: we boarded a fresh row and dropped ours, one
-# short-lived body per joint crossing. Moving rows: a window that grows with the step, at
-# least ALIAS_RUN_M; parked rows don't move, so ALIAS_M.
+# A row the host renamed is found by kind and speed near its place. A moving row jumps a whole step at a
+# time, so it gets a window that grows with the step, at least ALIAS_RUN_M; parked rows: ALIAS_M.
 const ALIAS_M := 0.05
 const ALIAS_RUN_M := 0.6
 const ALIAS_STEPS := 4.0
 var _alias := {}   # belt key -> {host seq: our seq}
-var aliased := 0   # test counters
+var aliased := 0   # counters
 var boarded := 0
 var removed := 0
 var nudged := 0
 
 const SEAM_GRACE_MS := 600
-var _word_seqs := {}    # belt key -> {host seq: true} in the host's latest word
+var _word_seqs := {}    # belt key -> {host seq: s} in the host's latest word
 var _pend_since := {}   # belt key -> {host seq: msec} waiting for our own hand-over
 var _keep_since := {}   # belt key -> {our seq: msec} kept while the host has it next door
-# ---------------------------------------------------------------- forks (splitters)
+# ------------------------------------------------------------------ forks (splitters)
 #
-# A splitter picks a route per row and points its feeder at it (feeder.downstream =
-# route(side)); the core then hands the row over that seam itself. On a guest the splitter
-# is frozen, so the feeder stayed pointed at one route and every row went down it; the
-# host's word then took it off there and put a second body on the other route. Now our
-# feeder's end is held and its head row waits at the mouth until a route's word from the
-# host carries its seq. That names the route: the feeder is pointed there and let go, and
-# the core hands the row over as it would have, seq and all; when it is across
-# (caught_record on the route) the end is held again. Not named within FORK_WORDS of the
-# fork's words (a word lost, a far fork), the head goes down the route the feeder points
-# at. A row already on the wrong route is moved across (our row, its seq kept).
+# A splitter picks a route per row and points its feeder at it (feeder.downstream = route(side)); the core
+# then hands the row over that seam itself. On a guest the splitter is frozen, so every row would go down one
+# route. So our feeder's end is held and its head row waits at the mouth until a route's word from the host
+# carries its seq: the feeder is pointed there and let go, and when the row is across (caught_record on the
+# route) the end is held again. Not named within FORK_WORDS of the fork's words (a word lost, a far fork), the
+# head goes down the route the feeder points at. A row already on the wrong route is moved across (our row,
+# its seq kept).
 const FORK_MOUTH_M := 0.35   # a row this close to the feeder's end waits at the mouth
 const FORK_WORDS := 2.0      # not named within this many of the fork's words: fallback
 const FORK_LET_GO_MS := 1000  # let go and nothing came over: hold again (a picked head is let go up to PICK_AHEAD_S early)
@@ -1076,33 +1014,25 @@ var _fork_open := {}    # feeder key -> [our seq let go, msec]
 var _picks := {}        # feeder key -> [host seq of its head, route key, msec]: the host's pick
 const PICK_AHEAD_S := 0.5   # a picked head this close (in time) to the mouth is let go now
 const PICK_OLD_MS := 2500
-var fork_picked := 0
 const MOVE_AGAIN_MS := 1000
-var _moved_at := {}     # our seq -> msec it was last moved across routes    # test counter: heads let go on the host's pick, no wait
-var fork_steered := 0   # test counters
+var _moved_at := {}     # our seq -> msec it was last moved across routes
+var fork_picked := 0    # counters
+var fork_steered := 0
 var fork_wrong_moved := 0
 var fork_fallback := 0
 var fork_rehold := 0
 var fork_stuck := 0
-var fork_cross_ok := 0
-var both_routes := 0
-var fork_cross_open := 0
-var fork_cross_held := 0
-var fork_wait_ms_near := 0  # time rows stood at the mouth: the cost of holding
-var fork_wait_n_near := 0
-var fork_wait_ms_far := 0
-var fork_wait_n_far := 0
 
 func _map_forks() -> void:
 	_fork_routes.clear()
 	_fork_of.clear()
 	_moved_at.clear()
-	var b: Variant = world.get("builds") if world != null and is_instance_valid(world) else null
-	var sps: Variant = b.get("splitters") if b != null and is_instance_valid(b) else null
+	var b: Variant = world.get("builds") if is_instance_valid(world) else null
+	var sps: Variant = b.get("splitters") if is_instance_valid(b) else null
 	if not (sps is Array):
 		return
 	for sp in sps:
-		if sp == null or not is_instance_valid(sp) or not sp.has_method("routes") or not sp.has_method("feeder"):
+		if not is_instance_valid(sp) or not sp.has_method("routes") or not sp.has_method("feeder"):
 			continue
 		var f: Variant = sp.call("feeder")
 		if not (f is Node) or not is_instance_valid(f):
@@ -1151,20 +1081,11 @@ func _fork_let_go(fk: String, rk: String, y: int) -> void:
 	# frozen, it left the last one catching and the core would not hand a row to the other
 	for rk2 in _fork_routes.get(fk, []):
 		var r2: Variant = _paths.get(rk2)
-		if r2 != null and is_instance_valid(r2) and r2.has_method("set_catching"):
+		if is_instance_valid(r2) and r2.has_method("set_catching"):
 			r2.set_catching(rk2 == rk)
 	f.run.set_end_held(false)
 	f.run.wake()
 	_fork_open[fk] = [y, Time.get_ticks_msec()]
-	var fh: Variant = _fork_head.get(fk)
-	if fh != null and int(fh[0]) == y:
-		var waited_ms := Time.get_ticks_msec() - int(fh[1])
-		if _fork_gap(fk) > SEAM_GRACE_MS:
-			fork_wait_ms_far += waited_ms
-			fork_wait_n_far += 1
-		else:
-			fork_wait_ms_near += waited_ms
-			fork_wait_n_near += 1
 	_fork_head.erase(fk)
 
 
@@ -1174,7 +1095,7 @@ func _watch_forks() -> void:
 	var now := Time.get_ticks_msec()
 	for fk in _fork_routes:
 		var f: Variant = _paths.get(fk)
-		if f == null or not is_instance_valid(f):
+		if not is_instance_valid(f):
 			continue
 		var run: Variant = f.run
 		var op: Variant = _fork_open.get(fk)
@@ -1183,12 +1104,6 @@ func _watch_forks() -> void:
 				continue   # let go, waiting for it to come over
 			_fork_open.erase(fk)
 			fork_stuck += 1
-			if stuck_tap.is_valid():
-				var d0: Variant = f.get("downstream")
-				var tr: Variant = d0.run if d0 != null and is_instance_valid(d0) else null
-				stuck_tap.call("end_held=%s outlet_held=%s linked=%s route_catching=%s route_blocked=%s blocked=%s" % [
-					run.end_held, run.outlet_held, run.downstream == tr and tr != null,
-					tr.catching if tr != null else "-", tr.blocked if tr != null else "-", run.blocked])
 		if not bool(run.end_held):
 			run.set_end_held(true)
 			fork_rehold += 1
@@ -1200,12 +1115,7 @@ func _watch_forks() -> void:
 		# the host's pick for this very row (by seq, through our alias): let it go now
 		var pk: Variant = _picks.get(fk)
 		if pk != null and now - int(pk[2]) < PICK_OLD_MS and (_fork_routes[fk] as Array).has(String(pk[1])):
-			var hx := y
-			var am: Dictionary = _alias.get(fk, {})
-			for hk in am:
-				if int(am[hk]) == y:
-					hx = int(hk)
-					break
+			var hx := _host_seq(fk, y)
 			var lead := absf(float(run.speed_of(h))) * PICK_AHEAD_S
 			if int(pk[0]) == hx and float(run.s_of(h)) >= _run_len(run) - maxf(FORK_MOUTH_M, lead):
 				fork_picked += 1
@@ -1227,7 +1137,7 @@ func _watch_forks() -> void:
 			# not named in time: the route the feeder points at
 			var rk: String = (_fork_routes[fk] as Array)[0]
 			var d: Variant = f.get("downstream")
-			if d != null and is_instance_valid(d) and (_fork_routes[fk] as Array).has(_key_of(d)):
+			if is_instance_valid(d) and (_fork_routes[fk] as Array).has(_key_of(d)):
 				rk = _key_of(d)
 			fork_fallback += 1
 			_fork_let_go(fk, rk, y)
@@ -1236,12 +1146,7 @@ func _watch_forks() -> void:
 # The route the host sent our head row down, if a word shows it there or on the belt
 # after (a short route on a far fork is often passed before its next word).
 func _fork_named(fk: String, y: int) -> String:
-	var hx := y
-	var am: Dictionary = _alias.get(fk, {})
-	for h in am:
-		if int(am[h]) == y:
-			hx = int(h)
-			break
+	var hx := _host_seq(fk, y)
 	for rk in _fork_routes[fk]:
 		var ws: Dictionary = _word_seqs.get(rk, {})
 		if ws.has(hx):
@@ -1257,7 +1162,7 @@ func _fork_named(fk: String, y: int) -> String:
 # moved across. Only a row we hold; true when it was one of those.
 func _fork_pick(k: String, fk: String, hx: int, at: float, moves: Array, amap: Dictionary) -> bool:
 	var f: Variant = _paths.get(fk)
-	if f != null and is_instance_valid(f):
+	if is_instance_valid(f):
 		var y := int((_alias.get(fk, {}) as Dictionary).get(hx, hx))
 		var run: Variant = f.run
 		if int(run.count()) > 0:
@@ -1274,10 +1179,9 @@ func _fork_pick(k: String, fk: String, hx: int, at: float, moves: Array, amap: D
 			return true
 	for sk in _sib.get(k, []):
 		var sp: Variant = _paths.get(sk)
-		if sp == null or not is_instance_valid(sp):
+		if not is_instance_valid(sp):
 			continue
 		if (_word_seqs.get(sk, {}) as Dictionary).has(hx):
-			both_routes += 1
 			continue   # the host lists it on that route too (a shared deck): not wrong there
 		# that route's own pairing only (the feeder's can still pair our row with an older
 		# host seq, and two routes then pulled the same row back and forth); and a row moved
@@ -1290,8 +1194,6 @@ func _fork_pick(k: String, fk: String, hx: int, at: float, moves: Array, amap: D
 			moves.append([sp.run, y2, at, hx])
 			amap[hx] = y2
 			fork_wrong_moved += 1
-			if ev_tap.is_valid():
-				ev_tap.call("wrongmove", k, y2, sk, "hx=%d same=%s from_word_has_hx=%s to_old_alias=%s" % [hx, hx == y2, (_word_seqs.get(sk, {}) as Dictionary).has(hx), str((_alias.get(k, {}) as Dictionary).get(hx, "-"))])
 			return true
 	return false
 
@@ -1299,7 +1201,7 @@ func _fork_pick(k: String, fk: String, hx: int, at: float, moves: Array, amap: D
 # Our row `seq` off `from_run`, onto belt `to_key` at `at`, keeping its seq.
 func _move_row(from_run: Variant, seq: int, to_key: String, at: float) -> bool:
 	var to: Variant = _paths.get(to_key)
-	if to == null or not is_instance_valid(to):
+	if not is_instance_valid(to):
 		return false
 	for i in range(int(from_run.first()), int(from_run.first()) + int(from_run.count())):
 		if int(from_run.seq_of(i)) == seq:
@@ -1318,7 +1220,7 @@ func _move_row(from_run: Variant, seq: int, to_key: String, at: float) -> bool:
 # the same seq (we boarded the host's copy there when our hand-over came late), the one that
 # just came over is the second body: it goes once the flush is done (not inside it).
 var _dedup_due := {}
-var dup_caught := 0     # test counter
+var dup_caught := 0     # counter
 
 func _on_caught(seq: int, _kind: Variant, _strand: Variant, path: Node) -> void:
 	if mp == null or mp.is_host:
@@ -1329,12 +1231,6 @@ func _on_caught(seq: int, _kind: Variant, _strand: Variant, path: Node) -> void:
 		if op != null and int(op[0]) == seq:
 			_fork_open.erase(fk)
 			_rehold.call_deferred(fk)
-			fork_cross_ok += 1
-		elif fk != "":
-			if op != null:
-				fork_cross_open += 1   # another row went through while it was open
-			else:
-				fork_cross_held += 1   # a row went over a held end
 	if _dedup_due.is_empty():
 		_dedup_seams.call_deferred()
 	_dedup_due[path.get_instance_id()] = path
@@ -1342,7 +1238,7 @@ func _on_caught(seq: int, _kind: Variant, _strand: Variant, path: Node) -> void:
 
 func _rehold(fk: String) -> void:
 	var f: Variant = _paths.get(fk)
-	if f != null and is_instance_valid(f) and not _fork_open.has(fk):
+	if is_instance_valid(f) and not _fork_open.has(fk):
 		f.run.set_end_held(true)
 
 
@@ -1351,7 +1247,7 @@ func _dedup_seams() -> void:
 	_dedup_due = {}
 	for id in due:
 		var path: Variant = due[id]
-		if path == null or not is_instance_valid(path):
+		if not is_instance_valid(path):
 			continue
 		var run: Variant = path.run
 		var seen := {}
@@ -1367,24 +1263,22 @@ func _dedup_seams() -> void:
 			dup_caught += 1
 
 
-var fast_words := 0     # test counter: belt words that matched as they were (see _restore)
-var dup_rows := 0       # test counter: a second row of ours with a seq already on the belt
-var remove_short := 0   # test counters: rows remove_at left on, rows a board added beyond one
+var fast_words := 0     # counter: belt words that matched as they were (see _restore)
+var dup_rows := 0       # counter: a second row of ours with a seq already on the belt
+var remove_short := 0   # counters: rows remove_at left on, rows a board added beyond one
 var board_extra := 0
-var crossed := 0        # test counters
+var crossed := 0        # counters
 var waited := 0
 var kept_seam := 0
 
 const SEAM_M := 0.6
-# A belt far from every player gets a word only with the full tick (~2 s), so a row handed
-# over a seam there is always older than a flat grace when the next word comes, and has
-# gone further than SEAM_M: it was dropped by arithmetic. The grace is the feeder belt's
-# own word interval (a little over it), and off a far feeder the seam reaches further.
+# A belt far from every player gets a word only with the full tick (~2 s), so a row handed over a seam there
+# is always older than a flat grace when the next word comes, and has gone further than SEAM_M. The grace is
+# the feeder belt's own word interval (a little over it), and off a far feeder the seam reaches further.
 const SEAM_FAR_M := 1.5
-# How far along the line a row of ours may be from the host's and still be the same row
-# across belts: up to LINE_HOPS belts away (a short corner is passed within one word, and
-# on ramps our rows ran a belt or two ahead of the host's), as far as a row goes in the
-# time we allow (its speed x the grace), at least the seam.
+# How far along the line a row of ours may be from the host's and still be the same row across belts: up to
+# LINE_HOPS belts away (a short corner is passed within one word, and on ramps our rows ran a belt or two
+# ahead), as far as a row goes in the time we allow, at least the seam.
 const LINE_HOPS := 3
 var _line_cache := {}   # belt key -> [[key, -1 before / +1 after, metres in between]]
 
@@ -1404,7 +1298,7 @@ func _line_near(k: String) -> Array:
 					seen[d] = true
 					out.append([d, dir, f[1]])
 					var dp: Variant = _paths.get(d)
-					nxt.append([d, float(f[1]) + (_run_len(dp.run) if dp != null and is_instance_valid(dp) else 0.0)])
+					nxt.append([d, float(f[1]) + (_run_len(dp.run) if is_instance_valid(dp) else 0.0)])
 			frontier = nxt
 	_line_cache[k] = out
 	return out
@@ -1437,16 +1331,20 @@ func note_taken(host_seq: int) -> void:
 			if now - int(_taken[s]) >= TAKEN_MS:
 				_taken.erase(s)
 	_taken[host_seq] = now
-	# (script replay) not drawn any more from this frame on
-	if replay_on and _sw_script and table != null and is_instance_valid(table):
-		table.call("taken", host_seq)
+	# not drawn any more from this frame on
+	if replay_on and _sw_script and is_instance_valid(table):
+		table.taken(host_seq)
 
 
 # Guest: the host's number for a row of ours (rows can be renamed, see _alias).
 func host_seq_for(path: Node, seq: int) -> int:
 	if replay_on:
-		return seq   # (belt replay) every row of ours carries the host's number
-	var am: Dictionary = _alias.get(_key_of(path), {})
+		return seq   # every row of ours carries the host's number
+	return _host_seq(_key_of(path), seq)
+
+
+func _host_seq(k: String, seq: int) -> int:
+	var am: Dictionary = _alias.get(k, {})
 	for hx in am:
 		if int(am[hx]) == seq:
 			return int(hx)
@@ -1465,15 +1363,9 @@ func _run_len(run: Variant) -> float:
 	return float(l) if l != null else 0.0
 
 
-var word_tap := Callable()
-var ev_tap := Callable()
-var stuck_tap := Callable()  # test tools only: why a let-go row did not come over
-var _cur_k := ""   # test tools only (mp_control "caught"): (key, host rows, alias map)
-
 func _restore(path: Node, rows: Array, synced := false) -> void:
 	var run: Variant = path.run
 	var k := _key_of(path)
-	_cur_k = k
 	# the host's word is half a ping old by now: moving rides went on that far
 	var late := clampf(float(mp.pings.get(multiplayer.get_unique_id(), 0)) / 2000.0, 0.0, 0.3)
 	if synced:
@@ -1531,21 +1423,16 @@ func _restore(path: Node, rows: Array, synced := false) -> void:
 				amap[hs] = ls
 		else:
 			rest.append([r, at])
-	# (2026-11-13) The usual case: every host row matched one of ours by its seq (or alias),
-	# in place, and we have no row the host lacks. Everything below would then find nothing
-	# to do (no joint to wait for, no row to keep, rename, drop, nudge or board) and end with
-	# the same alias map; it only cost time (4-8 ms per word on the test yard, a hitch every
-	# word). Same result, straight away.
+	# The usual case: every host row matched one of ours in place, and we have no row the host lacks.
+	# Everything below would find nothing to do and only cost time.
 	if rest.is_empty() and nudge_at.is_empty() and dup_at.is_empty() and used.size() == mine.size():
 		_pend_since[k] = {}
 		_keep_since[k] = {}
 		_alias[k] = amap
 		fast_words += 1
-		if word_tap.is_valid():
-			word_tap.call(k, rows, amap, {}, int(run.count()))
 		return
 	var ts0 := Time.get_ticks_usec()
-	# rows at a joint (dev/belt_joints.md): the host's seq, through the alias of the belts
+	# rows at a joint: the host's seq, through the alias of the belts
 	# around, may name a row our core already handed onto this belt (alias it), or one it
 	# still has on the belt before or already on the belt after (our step is a little
 	# behind or ahead of the host's: wait for our own hand-over, don't board a second body).
@@ -1575,7 +1462,7 @@ func _restore(path: Node, rows: Array, synced := false) -> void:
 			for ln in _line_near(k):
 				var nk: String = ln[0]
 				var np: Variant = _paths.get(nk)
-				if np == null or not is_instance_valid(np):
+				if not is_instance_valid(np):
 					continue
 				var y := int((_alias.get(nk, {}) as Dictionary).get(hx, hx))
 				var ys := _seq_s(np.run, y)
@@ -1620,17 +1507,15 @@ func _restore(path: Node, rows: Array, synced := false) -> void:
 			continue
 		# on a route: a row the host has on the other route stays (it is moved across)
 		for nk in ((_sib.get(k, []) as Array) if fk_here != "" else []):
-			if true:
-				var ws_s: Dictionary = _word_seqs.get(nk, {})
-				if ws_s.has(hx) or ws_s.has(y):
-					var since_s := int(keep_old.get(y, now))
-					if now - since_s < _grace_ms(nk):
-						keep[y] = since_s
-						used[y] = true
-						amap[hx] = y
-						kept_seam += 1
-					break
-				continue
+			var ws_s: Dictionary = _word_seqs.get(nk, {})
+			if ws_s.has(hx) or ws_s.has(y):
+				var since_s := int(keep_old.get(y, now))
+				if now - since_s < _grace_ms(nk):
+					keep[y] = since_s
+					used[y] = true
+					amap[hx] = y
+					kept_seam += 1
+				break
 		if used.has(y):
 			continue
 		for ln in _line_near(k):
@@ -1640,7 +1525,7 @@ func _restore(path: Node, rows: Array, synced := false) -> void:
 			if hq < 0:
 				continue
 			var np: Variant = _paths.get(nk)
-			if np == null or not is_instance_valid(np):
+			if not is_instance_valid(np):
 				break
 			var hs_s := float(ws[hq])
 			# metres along the line between our row here and the host's there
@@ -1685,8 +1570,6 @@ func _restore(path: Node, rows: Array, synced := false) -> void:
 			amap[int(r.get("seq", -1))] = best[0]
 			used[best[0]] = true
 			aliased += 1
-			if ev_tap.is_valid():
-				ev_tap.call("walias", k, int(best[0]), float(best[3]), v, best_d)
 		else:
 			boards.append([r, at])
 	var ts3 := Time.get_ticks_usec()
@@ -1699,16 +1582,10 @@ func _restore(path: Node, rows: Array, synced := false) -> void:
 	for i in range(int(run.first()), int(run.first()) + int(run.count())):
 		if not used.has(int(run.seq_of(i))):
 			drop.append(i)
-	var gone_seqs := {}
-	if word_tap.is_valid():
-		for i in drop:
-			gone_seqs[int(run.seq_of(i))] = float(run.s_of(i))
 	drop.append_array(nudge_at)
 	drop.append_array(dup_at)
-	# (1.0.7, issue #8) each index once: a second body of a row (dup_at) whose seq the host no
-	# longer names is also in the gone list above. Taken off twice, the second remove_at took
-	# the next row off instead (hay vanished from the guest's belts) or, at the end of the
-	# belt, failed ("i >= n_rows()", hundreds of times a session).
+	# each index once: a second body of a row (dup_at) whose seq the host no longer names is also in the gone
+	# list above, and a second remove_at would take the next row off instead
 	var once := {}
 	for i in drop:
 		once[i] = true
@@ -1743,8 +1620,6 @@ func _restore(path: Node, rows: Array, synced := false) -> void:
 	board_extra += (int(run.count()) - n_mid) - boards.size()
 	_ts_change += Time.get_ticks_usec() - ts3
 	_alias[k] = amap
-	if word_tap.is_valid():
-		word_tap.call(k, rows, amap, gone_seqs, int(run.count()))
 	if touched:
 		run.clock_live = true
 		run.wake()
@@ -1752,23 +1627,21 @@ func _restore(path: Node, rows: Array, synced := false) -> void:
 			path.wake()
 
 
-# board_record refused 37 % of the guest's boards (measured): mostly a spot a row of ours
-# held (ours sit a few cm off the host's), and whole belts the guest's core thought had no
-# room or weren't catching, even empty ones. A refused row was tried again with every
-# message and, once it got on, popped up mid-belt. So: the nearest free spot within
+# board_record refuses many boards: a spot a row of ours holds (ours sit a few cm off the host's), or whole
+# belts the guest's core thinks have no room or aren't catching. So the nearest free spot within
 # BOARD_SLIDE_M first, and if the core still says no, the row goes in by hand.
 const BOARD_SLIDE_M := 0.2
 const BOARD_SLIDE_STEP := 0.02
-var board_slid := 0     # test counters
+var board_slid := 0     # counters
 var board_refused := 0
 var board_forced := 0
 
-func _board(run: Variant, r: Dictionary, at: float, length: float) -> bool:
+func _board(run: Variant, r: Dictionary, at: float, length: float) -> void:
 	if length > 0.0:
 		at = clampf(at, 0.0, length)
 	var v := float(r.get("speed", 0.0))
 	if bool(run.board_record(r, at, v, 0)):
-		return true
+		return
 	var reach := float(r.get("reach", 0.0))
 	var gap := float(r.get("gap", 0.0))
 	var kind := int(r.get("kind", 0))
@@ -1779,7 +1652,7 @@ func _board(run: Variant, r: Dictionary, at: float, length: float) -> bool:
 				continue
 			if bool(run.accepts(x, reach, gap, kind)) and bool(run.board_record(r, x, v, 0)):
 				board_slid += 1
-				return true
+				return
 		d += BOARD_SLIDE_STEP
 	# the guest's core still says no (it does on belts it thinks have no room or don't catch,
 	# even empty ones; the host's word is what counts here): put the row in by hand, at its
@@ -1797,92 +1670,61 @@ func _board(run: Variant, r: Dictionary, at: float, length: float) -> bool:
 			r.get("state", {}) if r.get("state") is Dictionary else {})
 		run._ev_board(idx)
 		board_forced += 1
-		if ev_tap.is_valid():
-			var nd := 99.0
-			for i in range(int(run.first()), int(run.first()) + int(run.count())):
-				if i != idx:
-					nd = minf(nd, absf(float(run.s_of(i)) - at))
-			ev_tap.call("forced", _cur_k, int(r.get("seq", 0)), nd, at)
-		return true
+		return
 	board_refused += 1
-	return false
 
 
-# Kept for the test tools (mp_control beltlog): how long since a belt's last step.
+# seconds since a belt's last step
 func _step_lead(path: Variant) -> float:
 	var run: Variant = path.get("run")
-	if run == null or not is_instance_valid(run) or not run.has_method("lead_seconds"):
+	if not is_instance_valid(run) or not run.has_method("lead_seconds"):
 		return 0.0
 	return clampf(float(run.call("lead_seconds", Engine.get_physics_interpolation_fraction(),
 		mp.belt_tick())), 0.0, 0.25)
 
 
-# ------------------------------------------------------------------ belt replay (L2): the belt stream
+# ------------------------------------------------------------------ belt replay: the belt stream
 #
-# (2026-11-15, round 4: part of SMOOTH BELTS, on by default; mp.belt_replay is smooth belts on and the
-# test switch belt_replay_off not set)
-# (2026-11-15, test feature, switch mp.belt_replay, off by default) Needs the NEEDLE PARTY belt
-# core (native/beltshim: our drop-in for the game's belt library, put in by the installer). On a
-# guest with the switch on and that core there, our belts never step, link or hand rows on by
-# themselves (np_stream_all): every row on them is one of the host's, put in with the host's
-# number, in the host's order. The host sends a guest that asked for it (stream_ask) "step words":
-# each belt within ST_NEAR_M of that guest right after the host's core stepped it (every ~67 ms;
-# also when a row came or went in between), with its core's own state at that step: per row its
-# number, its spot, its speed and how far it can still go (the numbers the host's drawer draws
-# from), the time since that step, and the row's fixed fields (kind, size ...) in its first
-# ST_STAT_WORDS words on a belt. Every other belt goes once in 2 s (ST_FAR_WORDS windows of 50 ms),
-# then as where it is drawn and how far it really gets, carried on for ST_KEEP_FAR.
-# The guest puts a word on when the host's clock, as we draw it, reaches the time of its latest
-# step: the host's clock as the quickest word shows it, less an adaptive buffer (p95 of how late
-# words come; ~25 ms on a LAN). Our core then answers for each row s + min(speed x time since its
-# step, room), up to the step's length (np_stream_set), exactly what the host's drawer shows at
-# that moment, so the game's own drawer draws the host's rows as the host draws them, the buffer
-# later, with no stepping of our own. Only when the set of rows on a belt changes is our core's
-# list changed (rows the host no longer has go, new ones are put in at the host's spot), so a row
-# over a joint leaves one belt and appears on the next in the same frame, from the same word.
-# Near the player our core's own spots are kept within ST_PICK_OFF of the drawn ones (aiming and
-# picking a row up read them).
+# Part of SMOOTH BELTS (mp.belt_replay: smooth belts on and the test switch belt_replay_off not set). The
+# host sends a guest that asked for it (stream_ask) "step words": each belt within ST_NEAR_M of that guest
+# right after the host's core stepped it, with its core's own state at that step: per row its number, spot,
+# speed and room (the numbers the host's drawer draws from), the time since that step, and the row's fixed
+# fields (kind, size ...) in its first ST_STAT_WORDS words on a belt. Every other belt goes once in 2 s
+# (ST_FAR_WORDS windows of 50 ms), as where it is drawn and how far it really gets, carried on for
+# ST_KEEP_FAR.
+# The guest puts a word on when the host's clock, as we draw it, reaches the time of its latest step: the
+# host's clock as the quickest word shows it, less an adaptive buffer (buffer_ms).
 #
-# Items: an item the host's belt took (word "bd": item id -> row number) goes in the frame its row
-# is first shown (mp_props.rp_row_shown). Our own item that our belt catches stays as the row our
-# core made, standing where it landed, until the host's row for it comes (then that one is shown);
-# a row our player takes off a belt is gone here at once and not put back (note_taken).
-# Without the core, or with a game build that lacks a function this needs: one line in the log,
-# the switch has no effect (the belts run as before). Switch off: exactly the way before.
+# Two ways to put it on:
+#   - script (_sw_script, what everybody has): the host's rows go into the row table (mp_belt_replay.gd) that
+#     mp_belt_show.gd draws. The game's own belt core keeps stepping (a script cannot stop it); its rows are
+#     kept the host's (by number, near the player also near the drawn spot) for aim, pick-up and machines.
+#   - our own belt core (test builds only, np_stream_*): our belts never step by themselves, the core answers
+#     for each row s + min(speed x time since its step, room) and the game's drawer draws that.
+#
+# Items: an item the host's belt took (word "bd": item id -> row number) goes in the frame its row is first
+# shown (mp_props.rp_row_shown). Our own item that our belt catches stays as the row our core made until the
+# host's row for it comes; a row our player takes off a belt is gone here at once and not put back
+# (note_taken).
+# With a game build that lacks a function this needs: one line in the log, the belts run by the plain words.
 const ST_BUF_MIN := 6.0          # guest: we draw this many ms (at least) behind the host's clock ...
 const ST_BUF_MAX := 250.0
 const ST_BUF_MARGIN := 4.0       # ... p95 of how late the words come plus this
 const ST_NEAR_M := 40.0          # host: "near" a stream guest
 const ST_FAR_WORDS := 40         # host: every other belt once in this many words (2 s), spread over them
 const ST_MOVING_MS := 80         # host: a belt with moving rows is looked at again at least this often
-# Change-only near words (big yards): a belt goes again only when what the guest draws from its last
-# word no longer matches the host (rows came or went, a speed changed, a row went further or less far
-# than s + min(speed x t, room) says: something ahead moved or stopped), else at most every
-# ST_KEEPALIVE_MS. Off by default for now (not measured enough yet; dev command stream_mode turns it
-# on): every belt after every step of it, as measured in the work log step 85.
-var st_change_only := false
-const ST_KEEPALIVE_MS := 1000
-const ST_MATCH_M := 0.002        # a row this close to where the last word says is "as sent"
 # Upload budget per guest (belt stream only). Over it, belts away from the guest go less often first
 # (by distance and behind the guest), the far belts' 2 s round becomes 4 / 8 s; the nearest stay exact.
-var st_budget_kbs := 120.0
-# (issue #14) was 12: since the game steps its belts every frame that was a word a frame with every
-# near belt in it. The guest goes in a straight line between words now, so 20 a second are enough.
-const ST_SEND_MS := 50           # host: stream words at most this often
-var st_send_ms := ST_SEND_MS     # test tools only (F59: 2000 = the words of a yard with no belts)
+const ST_BUDGET_KBS := 120.0
+const ST_SEND_MS := 50           # host: stream words at most this often (the guest goes in a straight line between)
 const ST_STAT_WORDS := 1         # host: a row's fixed fields go with it in its first word on a belt (no word gets lost)
 const ST_STAT_ROUNDS := 4        # ... and again once in this many 2 s rounds
 const ST_ROUND := 1.0 / 1024.0   # metres: digits below nobody sees, as zeros they pack away
 const ST_ONLY_STRANDS := 1000    # added to a row's kind: its state is {"strands": its strands} and stays home
 const ST_BD_MS := 400            # host: item -> row pairs wait this long for a word
-const ST_SLACK := 0.04           # guest: a near belt's rows go on this long past the host's step length
-# (1.0.9) guest: near rows go on this long past the host's step. The words of a belt come in bursts
-# (several in one frame, then none for ~100 ms on a guest at 40 fps): with ST_SLACK (40 ms) rows near
-# the guest stood past their window in 57-67 % of frames and jumped on at the next burst (dev/mp_lagtest.gd,
-# runs lag5/lag6). 150 ms: 18 %, and nothing stood between words; 300 ms gained nothing and ran ahead more.
-# A row still stops at its room (a jam, a machine, the row ahead).
+# guest: near rows go on this long (s) past the host's step: words come in bursts, and with much less rows
+# stood past their window and jumped on at the next burst. A row still stops at its room.
 var st_slack := 0.15
-                                 # (a word that came late, or one that waited for a later step in it)
 const ST_KEEP_FAR := 2.6         # guest: rows of a far belt are carried on this long past its word (s)
 const ST_PICK_M := 8.0           # guest: belts this close to the player keep our core's rows where they are drawn
 const ST_PICK_OFF := 0.06        # ... put there again when further off than this (aim and pick-up read our core)
@@ -1890,12 +1732,10 @@ const ST_STALE_M := 2.0          # guest: other belts, further off than this
 const ST_END_MARGIN := 0.05      # guest: our core never has a row this close to a belt's end
 const ST_LOCAL_MS := 3000        # guest: our own catch waits this long for the host's row
 const ST_LOCAL_SEQ := 1500000000 # guest: row numbers from here on are our own catches
-# Game builds belt replay was tested on (Steam build ids). Another build (a game update) whose belt
-# library still has every method this needs, with the same number of arguments (_sw_api_ok), runs
-# replay ON PROBATION: for the first ST_PROBATION_MS of the session a health watch (_sw_health)
-# compares what we show with what the host sent, and on a fault switches replay off for the
-# session (np_stream_clear, the normal belts again, the next words put them right), with one log
-# line saying why. A missing or changed method: the normal belts from the start.
+# Game builds belt replay was tested on (Steam build ids). Another build whose belt library still has every
+# method this needs (_sw_api_ok) runs replay ON PROBATION: for the first ST_PROBATION_MS of the session
+# _sw_health compares what we show with what the host sent, and on a fault switches replay off for the
+# session. A missing or changed method: the plain words from the start.
 const REPLAY_BUILDS := ["26646592", "26825799", "27482856", "27537364"]
 const ST_BUILD_WAIT_MS := 15000  # the build id not known after this long: taken as untested
 const ST_PROBATION_MS := 300000
@@ -1906,38 +1746,28 @@ const ST_API_GUEST := {"np_stream_all": 1, "np_stream_set": 3, "np_stream_keep":
 const ST_API_HOST := {"seqs": 0, "positions": 0, "first": 0, "count": 0, "draw_into": 1, "lead_seconds": 2,
 	"speed_of": 1, "row_room": 1, "has_head": 0, "kind_of": 1, "strands_of": 1, "needle_of": 1, "gap_of": 1,
 	"reach_of": 1, "side_of": 1, "lift_of": 1, "state_of": 1}
-# health limits (per 5 s, near belts; good runs: 0 of each except picks, see the work log step 85)
+# health limits (per 5 s, near belts; good runs: 0 of each except picks)
 const HM_NO_WORD_MS := 3000      # no word put on for this long (host sends none, or none fit)
-# (F59, 2026-11-16) No word for HM_NO_WORD_MS because none CAME (the host's game stood: a 12.6 s
-# freeze while it compiled shaders after a build click, public 1.3.0 logs) is no fault of replay:
-# off for now only. Once the host's normal belt words have come again with no gap longer than
-# HM_BACK_GAP_MS for HM_BACK_MS, replay goes on again by itself (one log line). Each further time
-# waits twice as long (at most HM_BACK_MAX_MS), so a bad link does not flip it on and off; once
-# replay has run HM_CALM_MS since it last came on, the next pause waits HM_BACK_MS again. Words
-# that kept coming and none fit, and every other fault, keep it off for the session.
+# No word because none CAME (the host's game stood, e.g. compiling shaders) is no fault of replay: off for now
+# only. Once the host's plain belt words have come again with no gap longer than HM_BACK_GAP_MS for
+# HM_BACK_MS, replay goes on again by itself. Each further time waits twice as long (at most HM_BACK_MAX_MS),
+# so a bad link does not flip it on and off. Every other fault keeps it off for the session.
 const HM_GAP_MS := 1500          # no stream word came for this long: a silence (words come every 12-80 ms)
 const HM_BACK_MS := 10000
 const HM_BACK_MAX_MS := 120000
-const HM_BACK_GAP_MS := 3500     # normal words: a full one every 2 s (FULL_TICK) at the least
+const HM_BACK_GAP_MS := 3500     # plain words: a full one every 2 s (FULL_TICK) at the least
 const HM_CALM_MS := 600000       # replay ran this long since it last came on: the next pause waits HM_BACK_MS again
-var sw_calm_ms := HM_CALM_MS     # test tools only
-# (F59) A yard with few or no belts gets a stream word only every ~2 s (public 1.3.0 log, a yard with
-# no buildings: 30 words a minute); a host hitch of 1.2 s then made "no word for 3 s" and replay was
-# off for the session. The silence allowed grows by the longest of the last HM_GAPS_N gaps between
-# words (at most HM_GAP_ALLOW_MS).
+# A yard with few or no belts gets a stream word only every ~2 s, so a short host hitch would already count as
+# silence: the silence allowed grows by the longest of the last HM_GAPS_N gaps between words (at most
+# HM_GAP_ALLOW_MS).
 const HM_GAPS_N := 8
 const HM_GAP_ALLOW_MS := 2500
-var sw_gap_allow_ms := HM_GAP_ALLOW_MS   # test tools only (0 = the 3 s of 1.3.0)
 const HM_LOST := 20              # rows our core lost not by our hand (a pick-up is one)
 const HM_INSERT_FAIL := 5        # rows _insert_row did not add
 const HM_MISSING_PCT := 2.0      # rows the host sent and our core does not hold after a word (%, at least 30)
 const HM_NOSTAT := 60            # rows we could not put in (fixed fields never came)
 const ST_CORE_PROPS := ["end_held", "awake", "draw_queue", "draw_queued", "last_seq", "stepped_tick", "last_dt"]
-# (2026-11-15, script replay) a guest without our core: the game's own belt core keeps stepping (a
-# script cannot stop it), the host's rows go into the row table (mp_belt_replay.gd) that
-# mp_belt_show.gd draws, and our core's rows are kept the host's (list sync, near the player near
-# the drawn spot) for aim, pick-up and machines. What that calls on a run, with its argument count
-# (the stock game has all of these, measured on build 26646592 with dev c_runapi):
+# what script replay calls on a run, with its argument count (the stock game has all of these)
 const ST_API_SCRIPT := {"_insert_row": 12, "_ev_board": 1, "remove_at": 1, "seqs": 0, "first": 0, "count": 0,
 	"set_end_held": 1, "s_of": 1, "seq_of": 1, "length": 0, "speed_of": 1, "row_room": 1, "row_group": 1,
 	"rel_of": 1, "draw_into": 1, "lead_seconds": 2, "positions": 0, "kind_of": 1, "strands_of": 1, "needle_of": 1, "gap_of": 1,
@@ -1948,11 +1778,6 @@ const ST_SEAM_M := 1.0           # script: a row this close to a joint may be on
 var _sw_script := false          # guest: replay runs without our core (the row table draws)
 var table: Node = null           # guest, script mode: the row table (mp_belt_replay.gd)
 var _sw_local_next := ST_LOCAL_SEQ   # our own catches' numbers when the game has no set_next_seq
-var sw_handed := 0               # test counters (script): rows our core handed over a joint by itself
-var sw_seam_kept := 0            # ... kept on the next belt before the host's word said so
-var sw_seam_skip := 0            # ... not put back on the belt before (our core is a step ahead there)
-var sw_suspect := 0              # ... rows gone from our core near our player, not told as taken (yet)
-var sw_moved := 0                # ... taken off another belt of ours to go in where the host has it
 var _sw_core_at := {}            # (script) row seq -> path instance id our core had it on at our last word
 var _sw_suspect := {}            # (script) row seq -> msec it went from our core near our player (taken?)
 const ST_SUSPECT_MS := 300       # ... not put back for this long (our player's pick-up is told within it)
@@ -1971,7 +1796,7 @@ var _hm_at := 0
 var _hm_ring: Array = []     # per second: [lost, insert_fail, missing, wanted, nostat]
 var _hm_now := [0, 0, 0, 0, 0]
 var health := ""             # why replay went off this session ("" = it did not)
-var _sw_heard_at := 0        # (F59) msec the last stream word came (put on or not)
+var _sw_heard_at := 0        # msec the last stream word came (put on or not)
 var _sw_gap_end_at := -100000   # ... msec words came again after a silence of HM_GAP_MS
 var _sw_ever_heard := false  # ... the host served us words this session (a host that never does: a fault)
 var _sw_gaps := PackedInt32Array()   # ... the last HM_GAPS_N gaps between words that came (ms)
@@ -1980,14 +1805,10 @@ var _sw_quiet_n := 0         # ... times this session
 var _sw_quiet_need := HM_BACK_MS   # ... normal words with no gap for this long, then back on
 var _sw_back_rx_at := 0      # ... msec the last normal belt word came while off
 var _sw_back_from := 0       # ... msec they came again with no gap since (0: not yet)
-var sw_backs := 0            # test counter: times replay came back on by itself
-var sw_pauses := 0           # test counter: times replay went off because the host was silent
 var hm_total := [0, 0, 0, 0, 0]   # the health counters since the start (the logs' minute line)
 var _probation_noted := false
 var sw_blinks := 0           # rows a word took off and a later word put back within 1 s (drawn gone for a while)
 var _sw_gone := {}           # row seq -> [frame, msec] it was taken off
-var sw_fault := ""           # test tools only: "drop" (words not put on) / "corrupt" (rows taken from our core)
-var sw_fault_until := 0
 var _st_api := -1            # host: -1 not checked, 0 the belt library lacks something, 1 fine
 
 # ---- host
@@ -1999,10 +1820,8 @@ var _st_sent_at := -100000
 var _st_kids := {}           # belt key -> its number in the words (hash; a clash gets the next free one)
 var _st_kid_used := {}
 var _st_buf := PackedFloat64Array()
-var st_dup_keys := 0        # test counter (host): belts with the key of another belt (one stream id)
-var st_bytes := 0            # test counters (host): bytes and words sent
+var st_bytes := 0            # counters: bytes and words sent
 var st_words := 0
-var st_skipped := 0          # belts not sent: the guest's motion was still right (change-only)
 var st_rate_kbs := 0.0       # last second to the last guest served
 var st_level := 0            # budget level (0 = within)
 
@@ -2027,21 +1846,17 @@ var _sw_ask_at := -100000
 var _off_ring: Array = []
 var _off_min := INF
 var _sw_late := PackedFloat32Array()   # how much later than the quickest the last words came (ms)
-# (2026-11-15) a word that came while our own frame stood longer than this (and 3 x our usual frame)
-# is no sample of the link: during our hitch nothing is drawn, after it the clock has moved on and
-# the word goes on at once
+# a word that came while our own frame stood longer than this (and 3 x our usual frame) is no sample of the
+# link: nothing is drawn during our hitch, and after it the word goes on at once
 const ST_STALL_US := 40000
 var _sw_frame_avg := 0.0     # our usual frame (usec, slow average)
-var st_buf_stall := true     # test tools only: false = every word is a sample (as in 51ccea6)
-var sw_stood := 0            # test counter: words not taken as samples (our frame stood)
-var sw_split := 0            # test counter: words whose belts went on over more than one frame
-# test counters (guest)
+# counters (guest)
 var sw_words := 0
 var sw_inserted := 0
 var sw_removed := 0
 var sw_reput := 0
-# (1.0.9 diagnostics) rows put again: how far our core had them from the host's spot (ours minus
-# the host's, m). Near our player only; behind = our core runs late (a slow guest's factory clock).
+# rows put again: how far our core had them from the host's spot (ours minus the host's, m). Near our player
+# only; behind = our core runs late (a slow guest's factory clock).
 var sw_drift_n := 0
 var sw_drift_behind := 0
 var sw_drift_sum := 0.0
@@ -2068,9 +1883,8 @@ var sw_snapped := 0
 var _sw_eased0 := -1         # the native core counts for as long as the game runs: its numbers
 var _sw_snapped0 := 0        # when this module first read them
 var _sw_counts_at := 0
-var sw_tap := Callable()     # test tools only: (op, belt number, row seq, s)
 var _sw_after := {}          # path id -> the row numbers our core had after our last word for it
-# (script replay) usec this frame per part (perf list belts.sw.*) and a ring of whole frames (stats)
+# (script replay) usec this frame per part (perf list belts.sw.*)
 var _us_lost := 0
 var _us_want := 0
 var _us_put := 0
@@ -2080,161 +1894,22 @@ var _us_after := 0
 var _us_deck := 0
 var _us_tick := 0
 var _us_misc := 0
-var _us_words := 0
-var _us_belts := 0
-var _us_near := 0
-var _us_rows := 0
-# (dev) the guest's word work by kind since replay began, [count, usec] each: PC_NAMES
-const PC_NAMES := ["table", "near", "core", "slow", "parse", "unpack", "deck", "outlets"]
-var _pc := PackedInt64Array()
 var _sw_core_last := false   # _sw_belt's last belt: its core was made the host's
-
-var _pc_at := 0
-
-# (dev) the cost block from now on (the frame ring, the slow frames, the word work by kind)
-func cost_reset() -> void:
-	_pc = PackedInt64Array()
-	_pc_at = Time.get_ticks_msec()
-	_us_ring_i = 0
-	_us_slow.clear()
-
-# (dev) the table's core gap around our player with up to k examples
-func dev_gap(r: float, k: int) -> Dictionary:
-	var me: Variant = world.get("player") if world != null and is_instance_valid(world) else null
-	if me == null or not is_instance_valid(me) or table == null or not is_instance_valid(table):
-		return {}
-	return table.call("core_gap", (me as Node3D).global_position, r, k)
-
-func _pc_add(i: int, us: int) -> void:
-	if _pc.size() != 16:
-		_pc.resize(16)
-		_pc.fill(0)
-	_pc[i * 2] += 1
-	_pc[i * 2 + 1] += us
-
 var _sw_stall_us := 0       # usec of our last frame after a hitch (words of the next frame are no samples either)
-var _us_slow: Array = []     # (dev) the last slow frames (> 2 ms): [total, part usec ..., words, belts]
-var _us_ring := PackedInt32Array()
-var _us_ring_i := 0
-var _sw_dg := PackedFloat32Array()   # (dev) per word: [late over the quickest, host ms - at, buffer]
-var _sw_bh := PackedFloat32Array()   # (dev) per second: buffer, late max, words, pct, longest frame ms, offset
-var _sw_late_max := 0.0
-var _sw_late_n := 0
-var _sw_pct_now := 0.0
-var _sw_frame_max := 0.0
 var _sw_tick_us := 0
-var st_lean := true          # test tools only: false = the guest's word work as in 51ccea6 (A/B of the cost)
 
 
-# what the test tools read
+# for the minute line of the log (mp_belt_draw) and dev/mp_lagtest.gd
 func replay_stats() -> Dictionary:
 	var late := 0.0
 	if not _sw_late.is_empty():
 		var ls := _sw_late.duplicate()
 		ls.sort()
-		late = float(ls[int(ls.size() * 0.95) if ls.size() > 1 else 0])
-	return {"on": replay_on, "core": core_version, "missing": _sw_missing, "build": game_build, "watch": health_stats(),
-		"offset_ms": snappedf(_off_min, 0.1) if _off_min != INF else null, "late_p95_ms": snappedf(late, 0.1),
-		"buffer_ms": snappedf(buffer_ms, 0.1), "queued": _sw_queue.size(), "words": sw_words, "lost": sw_lost, "belts": _sw_hp.size(), "stat_cache": _sw_stat.size(),
-		"local": _sw_local.size(), "peers": _st_peers.size(), "st_bytes": st_bytes, "st_words": st_words, "st_skipped": st_skipped,
-		"st_rate_kbs": snappedf(st_rate_kbs, 0.1), "st_level": st_level, "change_only": st_change_only,
-		"eased": sw_eased, "snapped": sw_snapped, "ease": st_ease, "buf_pct": st_buf_pct, "blinks": sw_blinks,
-		"state": replay_state(), "paused": _sw_quiet, "pauses": sw_pauses, "pause_n": _sw_quiet_n, "backs": sw_backs, "back_need_ms": _sw_quiet_need,
-		"script": _sw_script, "handed": sw_handed, "seam_kept": sw_seam_kept,
-		"seam_skip": sw_seam_skip, "end_kept": sw_end_kept, "reput": sw_reput, "rebuilds": sw_rebuilds, "hostlists": sw_hostlists, "hl_refused": sw_hl_refused, "hl_fix_refused": sw_hl_fix_refused, "dup_keys": st_dup_keys, "deferred": sw_deferred, "moved": sw_moved, "suspect": sw_suspect, "cost": _sw_cost(), "stood": sw_stood, "split": sw_split, "fast": sw_fast,
-		"table": table.call("stats") if table != null and is_instance_valid(table) else {},
-		"show": _sw_show_stats()}
-
-
-# test tools only: the core rows of the belts that have rows (host and guest alike), `cnt` belts from
-# the `from`-th on (the dev tools pass at most 200 entries): key -> [distance to our player (m), end held,
-# length, [seq, kind, s, speed, room] per row, ms since our core was last made the host's (-1 never)].
-# Compare a host's with a guest's by key / seq.
-func fx_census(from := 0, cnt := 150) -> Dictionary:
-	var me: Variant = world.get("player") if world != null and is_instance_valid(world) else null
-	var at := (me as Node3D).global_position if me != null and is_instance_valid(me) else Vector3.ZERO
-	var out := {}
-	var j := -1
-	var now := Time.get_ticks_msec()
-	for item in BeltPath._live:
-		if not is_instance_valid(item) or not item.is_inside_tree() or not ("run" in item) or int(item.run.count()) == 0:
-			continue
-		j += 1
-		if j < from or j >= from + cnt:
-			continue
-		var k := _key_of(item)
-		var line: Variant = item.get("_line")
-		if k == "" or line == null:
-			continue
-		var d := INF
-		for p in line:
-			d = minf(d, (p as Vector3).distance_to(at))
-		var run: Variant = item.run
-		var rows: Array = []
-		var f := int(run.first())
-		for i in range(f, f + int(run.count())):
-			rows.append([int(run.seq_of(i)), int(run.kind_of(i)), snappedf(float(run.s_of(i)), 0.01),
-				snappedf(float(run.speed_of(i)), 0.01), snappedf(float(run.row_room(i)), 0.01)])
-		var due: Variant = _sw_core_due.get(item.get_instance_id())
-		out[k] = [snappedf(d, 0.1), bool(run.end_held), snappedf(float(run.length()), 0.01), rows,
-			now - int(due) if due != null else -1]
-	return out
-
-
-# mp_belts' whole frame while replay runs, the last 2048 frames: mean / p50 / p99 / max ms
-func _sw_cost() -> Dictionary:
-	var n := mini(_us_ring_i, _us_ring.size())
-	if n == 0:
-		return {}
-	var c := _us_ring.slice(0, n)
-	c.sort()
-	var tot := 0
-	for x in c:
-		tot += x
-	var out := {"n": n, "mean_ms": snappedf(tot / 1000.0 / n, 0.001), "p50_ms": snappedf(c[n / 2] / 1000.0, 0.001),
-		"p99_ms": snappedf(c[mini(n - 1, int(n * 0.99))] / 1000.0, 0.001), "max_ms": snappedf(c[n - 1] / 1000.0, 0.001)}
-	# (dev) the last words: transit lateness and step age p50 / p95, buffer min / max
-	var m := _sw_dg.size() / 3
-	if m > 10:
-		var tr := PackedFloat32Array()
-		var ag := PackedFloat32Array()
-		var bmin := INF
-		var bmax := -INF
-		for i in m:
-			tr.append(_sw_dg[i * 3])
-			ag.append(_sw_dg[i * 3 + 1])
-			bmin = minf(bmin, _sw_dg[i * 3 + 2])
-			bmax = maxf(bmax, _sw_dg[i * 3 + 2])
-		tr.sort()
-		ag.sort()
-		out["words"] = m
-		out["transit"] = [snappedf(tr[m / 2], 0.1), snappedf(tr[int(m * 0.95)], 0.1), snappedf(tr[m - 1], 0.1)]
-		out["step_age"] = [snappedf(ag[m / 2], 0.1), snappedf(ag[int(m * 0.95)], 0.1), snappedf(ag[m - 1], 0.1)]
-		out["buf"] = [snappedf(bmin, 0.1), snappedf(bmax, 0.1)]
-	# (dev) the last 40 s, one entry a second: [buffer, late max, words, pct, longest frame, offset]
-	var hist: Array = []
-	var nb := _sw_bh.size() / 6
-	for i in range(maxi(nb - 40, 0), nb):
-		hist.append([snappedf(_sw_bh[i * 6], 0.1), snappedf(_sw_bh[i * 6 + 1], 0.1), int(_sw_bh[i * 6 + 2]),
-			snappedf(_sw_bh[i * 6 + 3], 0.01), snappedf(_sw_bh[i * 6 + 4], 0.1), snappedf(_sw_bh[i * 6 + 5], 0.1)])
-	out["hist"] = hist
-	out["slow"] = _us_slow.duplicate()
-	# (dev) word work by kind since cost_reset(): [count, ms, usec each]
-	var pc := {}
-	for i in mini(PC_NAMES.size(), _pc.size() / 2):
-		var cn := int(_pc[i * 2])
-		pc[PC_NAMES[i]] = [cn, snappedf(_pc[i * 2 + 1] / 1000.0, 0.1), snappedf(float(_pc[i * 2 + 1]) / maxi(cn, 1), 0.1)]
-	out["paths"] = pc
-	out["since_s"] = snappedf((Time.get_ticks_msec() - _pc_at) / 1000.0, 0.1)
-	return out
-
-
-func _sw_show_stats() -> Dictionary:
-	var sh: Variant = mp.get("belt_show") if mp != null else null
-	if sh == null or not is_instance_valid(sh) or not (sh as Object).has_method("stats"):
-		return {}
-	var d: Variant = sh.call("stats")
-	return d if d is Dictionary else {}
+		late = ls[int(ls.size() * 0.95)]
+	return {"on": replay_on, "words": sw_words, "eased": sw_eased, "snapped": sw_snapped,
+		"late_p95_ms": snappedf(late, 0.1), "buffer_ms": snappedf(buffer_ms, 0.1),
+		"peers": _st_peers.size(), "st_bytes": st_bytes, "st_words": st_words,
+		"st_rate_kbs": snappedf(st_rate_kbs, 0.1), "st_level": st_level}
 
 
 # ------------------------------------------------------------------ host side
@@ -2244,7 +1919,7 @@ func stream_ask(pid: int, on: bool) -> void:
 	if not mp.is_host or pid <= 1:
 		return
 	if not on:
-		if _st_peers.erase(pid) and mp.trace != null and mp.trace.has_method("note"):
+		if _st_peers.erase(pid) and mp.trace != null:
 			mp.trace.note("belt stream off for a guest")
 		return
 	if _st_api < 0:
@@ -2263,7 +1938,7 @@ func stream_ask(pid: int, on: bool) -> void:
 	if not _st_peers.has(pid):
 		_st_peers[pid] = {"sq": {}, "bd": _st_bd_n, "near": [], "far": [], "at": -100000, "known": {}, "n": {}, "sig": {}, "tick": {}, "mv": {},
 			"last": {}, "bw": [], "lvl": 0, "lvl_at": 0, "cyc": 0, "owe": {}}
-		if mp.trace != null and mp.trace.has_method("note"):
+		if mp.trace != null:
 			mp.trace.note("belt stream on for a guest")
 
 
@@ -2281,7 +1956,7 @@ func _st_kid(k: String) -> int:
 
 # Host (mp_props: a belt took one of our items): which row it became, for the stream guests.
 func note_boarded(id: int, path: Node) -> void:
-	if _st_peers.is_empty() or path == null or not is_instance_valid(path) or not ("run" in path):
+	if _st_peers.is_empty() or not is_instance_valid(path) or not ("run" in path):
 		return
 	var q: Variant = path.run.get("last_seq")
 	if q == null:
@@ -2310,9 +1985,9 @@ func _st_send_all() -> void:
 	mp.perf("belts.stream", Time.get_ticks_usec() - t0)
 
 
-# the near and the far belts of one guest, made again once a second
-# in ST_LIST_SLICES pieces, one per send (all belts of a big yard in one frame are a hitch); the lists
-# in use stay until the new ones are whole. A new guest's first lists are made whole at once.
+# The near and the far belts of one guest, made again once a second in ST_LIST_SLICES pieces, one per send
+# (all belts of a big yard in one frame are a hitch); the lists in use stay until the new ones are whole. A
+# new guest's first lists are made whole at once.
 const ST_LIST_SLICES := 5
 
 func _st_lists(pid: int, ps: Dictionary, now: int) -> void:
@@ -2322,9 +1997,9 @@ func _st_lists(pid: int, ps: Dictionary, now: int) -> void:
 		var at: Variant = null
 		var dir := Vector3.ZERO
 		var ws: Node = mp.world_sync
-		if ws != null and is_instance_valid(ws):
+		if is_instance_valid(ws):
 			var av: Variant = ws.avatars.get(pid)
-			if av != null and is_instance_valid(av) and (av as Node3D).is_inside_tree():
+			if is_instance_valid(av) and (av as Node3D).is_inside_tree():
 				at = (av as Node3D).global_position
 				dir = -(av as Node3D).global_transform.basis.z
 		var slots: Array = []
@@ -2353,11 +2028,10 @@ func _st_lists(pid: int, ps: Dictionary, now: int) -> void:
 			continue
 		info_now[p.get_instance_id()] = inf
 		var kid: int = inf[3]
-		# (2026-11-16) two belts with one key would go out under one id (one with rows, one empty: the
-		# guest's belt had the rows and none in turns): only the one with more rows
+		# two belts with one key would go out under one id (the guest's belt had the rows and none in turns):
+		# only the one with more rows
 		var e0: Variant = seen.get(kid)
 		if e0 is Array:
-			st_dup_keys += 1
 			var other: Variant = (e0 as Array)[0]
 			if not is_instance_valid(other) or int(p.run.count()) > int(other.run.count()):
 				(e0 as Array)[0] = p   # the entry is in the near or far list: the path swapped in place
@@ -2488,9 +2162,8 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 		_st_lists(pid, ps, now)
 	# far belts and the 2 s refresh of each near belt go by 50 ms windows
 	var win := now / 50
-	# (issue #14) every window since the last word, not only the one we are in: with a word every 50 ms or
-	# more (a slow host: much more) some were passed over, and with them the far belts of that window, near
-	# belts' fixed fields and the 2 s list that also tells the guest we are still there
+	# every window since the last word, not only the one we are in: else a slow host passes some over, and with
+	# them their far belts, near belts' fixed fields and the 2 s list that also tells the guest we are there
 	var last_win := int(ps.get("win", win - 1))
 	ps["win"] = win
 	var slots := {}
@@ -2520,7 +2193,7 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 	var cyc := int(ps["cyc"])
 	var far_due := lvl == 0 or (lvl < 3 and cyc % 2 == 0) or cyc % 4 == 0
 	var far_keep := ST_KEEP_FAR if lvl == 0 else (4.6 if lvl < 3 else 8.6)
-	var last: Dictionary = ps["last"]
+	var last: Dictionary = ps["last"]   # near belt -> msec of its last word
 	var told: Dictionary = ps["sq"]
 	var owe: Dictionary = ps["owe"]   # near belts whose window with the fixed fields the budget skipped
 	var far_now: Array = []
@@ -2533,7 +2206,7 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 		var far := li == 1
 		for e in lists[li]:
 			var p: Variant = e[0]
-			if p == null or not is_instance_valid(p) or not (p as Node).is_inside_tree():
+			if not is_instance_valid(p) or not (p as Node).is_inside_tree():
 				continue
 			var kid := int(e[1])
 			# a near belt goes again in its own window of the 2 s round, its fixed fields once in ST_STAT_ROUNDS
@@ -2552,27 +2225,23 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 					ticks.erase(kid)
 				continue
 			var dc := int(e[2]) if (e as Array).size() > 2 else 2
-			var lw: Variant = last.get(kid)
-			var since := now - int((lw as Array)[5]) if lw is Array else 100000
 			# over the budget: belts away from the guest no more often than this (set changes too)
 			var gap := 0
 			if lvl >= 1 and dc == 2:
 				gap = 100 if lvl == 1 else (175 if lvl == 2 else 300)
 			elif lvl >= 2 and dc == 1:
 				gap = 100 if lvl == 2 else 175
-			if not far and gap > 0 and since < gap:
+			if not far and gap > 0 and now - int(last.get(kid, -100000)) < gap:
 				if again:
 					owe[kid] = true
 				continue
 			if owe.erase(kid):
 				again = true
-			var keepalive := ST_KEEPALIVE_MS if lvl == 0 or dc == 0 else 3000
 			var tick := int(run.stepped_tick)
 			# a belt whose rows moved at its last word goes again after ST_MOVING_MS at the latest,
 			# step seen or not (rows a run is carried on by without a new step clock)
 			var stale: bool = movers.has(kid) and now - int(movers[kid]) >= ST_MOVING_MS
-			if not again and not far and not stale and tick == int(ticks.get(kid, -1)) and n == int(sent_n.get(kid, -1)) \
-			and not (st_change_only and since >= keepalive):
+			if not again and not far and not stale and tick == int(ticks.get(kid, -1)) and n == int(sent_n.get(kid, -1)):
 				continue   # no step and nothing came or went since its last word
 			var seqs: PackedInt32Array = run.seqs()
 			var pos: PackedFloat64Array = run.positions()
@@ -2610,25 +2279,12 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 			# does); far: where it is drawn now and how far it really gets (an end that passes rows
 			# on, a row ahead that moves on), carried on until the next word 2 s later
 			var extra := _st_pass_room(run) if far else 0.0
-			# (1.0.9) near: the free group's room grows by what the thing in front of it clears in one
-			# step (the jam it runs into, or the next belt), as the host's own smooth drawing does
-			# (mp_belt_draw._step). With the room of the last step only, a guest drew a queue running
-			# into a jam or a machine up to that room, stood until the next word and jumped on: on the
-			# host and in single player the smooth drawing hid it, on a guest (replay) it never runs.
-			var near_extra := _st_near_extra(run, nj, nf) if not far and st_near_extra else 0.0
-			# (1.0.9) near: a row behind another moving row (not in the jam or the free group: those have
-			# their group's room) has room up to the row ahead, which moves on too: its room grows by how
-			# far the row ahead gets in the guest's window (as far belts chain their rooms below). Without
-			# it close rows on a guest stood at their room in 11-36 % of frames (dev/mp_lagtest.gd, lag6).
-			var chain := not far and st_near_chain
-			var t_h := cap + ST_NEAR_HORIZON
-			var ahead_go := 0.0
+			# near: the free group's room grows by what the thing in front of it clears in one step, as in the
+			# host's own smooth drawing: else a queue running into a jam stands until the next word and jumps
+			var near_extra := 0.0 if far else _st_near_extra(run, nj, nf)
 			var pg := -1
 			var pv := 0.0
 			var pre := 0.0
-			var es := PackedFloat64Array()
-			var ev := PackedFloat32Array()
-			var er := PackedFloat32Array()
 			for k in n:
 				var v: float
 				var room: float
@@ -2648,10 +2304,6 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 				if g == 1:
 					room += near_extra
 				room = maxf(room, 0.0)
-				if chain:
-					if g == 2 and k > 0 and v > 0.0 and ahead_go > 0.0:
-						room += ahead_go
-					ahead_go = minf(v * t_h, room) if v > 0.0 else 0.0
 				if far:
 					var re := room
 					if k == 0:
@@ -2668,31 +2320,11 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 						s += adv
 						re -= adv
 					room = re
-				es.append(s)
-				ev.append(v)
-				er.append(clampf(room, 0.0, 10000.0))
-			var t_ref := float(now) - lead * 1000.0
-			if st_change_only and not far and not again and since < keepalive and lw is Array and (lw as Array)[0] == seqs:
-				# what the guest draws now from the last word, against the host's state now
-				var ls0: PackedFloat64Array = lw[1]
-				var lv0: PackedFloat32Array = lw[2]
-				var lr0: PackedFloat32Array = lw[3]
-				var dt := maxf((t_ref - float(lw[4])) / 1000.0, 0.0)
-				var same := true
-				for k in n:
-					var adv := minf(float(lv0[k]) * dt, float(lr0[k])) if lv0[k] > 0.0 else 0.0
-					if absf(ls0[k] + adv - es[k]) > ST_MATCH_M or absf(lv0[k] - ev[k]) > 0.001 \
-					or absf(float(lr0[k]) - adv - er[k]) > ST_MATCH_M:
-						same = false
-						break
-				if same:
-					st_skipped += 1
-					continue   # the guest's motion is still the host's: nothing to send
-			last[kid] = [seqs, es, ev, er, t_ref, now]
+				ss.append(snappedf(s, ST_ROUND))
+				vs.append(v)
+				rs.append(snappedf(clampf(room, 0.0, 10000.0), ST_ROUND))
+			last[kid] = now
 			for k in n:
-				ss.append(snappedf(es[k], ST_ROUND))
-				vs.append(ev[k])
-				rs.append(snappedf(er[k], ST_ROUND))
 				var q := seqs[k]
 				var c := int(kn.get(q, 0))
 				if c < ST_STAT_WORDS or (again and posmod(cyc + kid, ST_STAT_ROUNDS) == 0):
@@ -2706,21 +2338,17 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 				at_step = maxf(at_step, float(now) - lead * 1000.0)
 			ints.append(kid)
 			ints.append(n)
-			# flags: 1 end held, 2 far (drawn spot, carried on for the keep), 4 near (core state at
-			# the step), 8 change-only (the guest carries it on for the keep, not the step's length)
-			var co := st_change_only and not far
-			ints.append((1 if bool(run.end_held) else 0) | (2 if far else 4) | (8 if co else 0) | (16 if deck_held else 0))
+			# flags: 1 end held, 2 far (drawn spot, carried on for the keep), 4 near (core state at the step),
+			# 16 deck shows stopped, 32 row numbers against the last word's (_st_put_seqs)
+			ints.append((1 if bool(run.end_held) else 0) | (2 if far else 4) | (16 if deck_held else 0))
 			ints.append(stat_k.size())
 			_st_put_seqs(ints, told.get(kid, PackedInt32Array()), seqs)
 			told[kid] = seqs
 			ls.append(snappedf(lead, ST_ROUND))
-			# (1.0.9) a near belt held back by the budget (gap) gets its next word up to `gap` ms
-			# later: its rows must go on that long, not only the step's length. With the step's
-			# length (+ ST_SLACK) they stood for most of the gap and jumped at the next word, all the
-			# time on a guest near a busy part of the factory (rows snapping, ~1 in 4 corrections).
-			# Host only: the guest already carries rows on for whatever `cap` says.
+			# a near belt held back by the budget gets its next word up to `gap` ms later: its rows must go on
+			# that long, not only the step's length
 			var near_keep := maxf(cap, gap / 1000.0 + 0.1) if gap > 0 else cap
-			ls.append(far_keep if far else (keepalive / 1000.0 + 0.6 if co else near_keep))
+			ls.append(far_keep if far else near_keep)
 			for k in stat_k:
 				var i := f + k
 				ints.append(k)
@@ -2749,7 +2377,7 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 	var at := at_step if at_step > -INF else float(now)
 	# "gp": how long a near belt can wait for its next word now (the guest stays that far behind)
 	var data := {"q": w, "ms": now, "at": at, "i": ints, "s": ss, "v": vs, "r": rs, "g": gs, "l": ls,
-		"gp": st_send_ms + [0, 100, 175, 300][clampi(lvl, 0, 3)]}   # (words go in steps of st_send_ms: up to one more)
+		"gp": ST_SEND_MS + [0, 100, 175, 300][clampi(lvl, 0, 3)]}   # (words go in steps of ST_SEND_MS: up to one more)
 	if not states.is_empty():
 		data["st"] = states
 	if not bd.is_empty():
@@ -2789,27 +2417,24 @@ func _st_budget(ps: Dictionary, now: int, nbytes: int) -> void:
 		return
 	ps["lvl_at"] = now
 	var lvl := int(ps["lvl"])
-	if st_rate_kbs > st_budget_kbs and lvl < 3:
+	if st_rate_kbs > ST_BUDGET_KBS and lvl < 3:
 		ps["lvl"] = lvl + 1
 		if lvl == 0:
 			# in huge yards the level goes 0 -> 1 -> 0 every 2 s
 			ps["ups"] = int(ps.get("ups", 0)) + 1
 			if now - int(ps.get("note_at", -ST_NOTE_MS)) >= ST_NOTE_MS:
-				_sw_note("belt stream over budget for a guest (%.0f kB/s > %.0f, %d times since the last note): belts away from it go less often" % [st_rate_kbs, st_budget_kbs, int(ps["ups"])])
+				_sw_note("belt stream over budget for a guest (%.0f kB/s > %.0f, %d times since the last note): belts away from it go less often" % [st_rate_kbs, ST_BUDGET_KBS, int(ps["ups"])])
 				ps["note_at"] = now
 				ps["ups"] = 0
-	elif st_rate_kbs < st_budget_kbs * 0.6 and lvl > 0:
+	elif st_rate_kbs < ST_BUDGET_KBS * 0.6 and lvl > 0:
 		ps["lvl"] = lvl - 1
 	st_level = int(ps["lvl"])
 
-# (1.0.9) Host, near belts: the room the free group gains in one step from what is in front of
-# it (mp_belt_draw._step, same rules): a jam clears at its own speed; with no jam, the next belt
-# takes rows on unless its end is held and it is full to the joint. 0 when the group cannot
-# reach its room in this step anyway, or nothing in front moves.
-var st_near_extra := true   # test tools only: false = the room of the last step only (1.0.8)
-var st_near_chain := false  # (1.0.9) test tools only: true = chained rooms (lag7: no measurable gain, off)
-const ST_NEAR_HORIZON := 0.15   # s past the step a guest carries near rows on (its st_slack)
 
+# Host, near belts: the room the free group gains in one step from what is in front of it (mp_belt_draw._step,
+# same rules): a jam clears at its own speed; with no jam, the next belt takes rows on unless its end is held
+# and it is full to the joint. 0 when the group cannot reach its room in this step anyway, or nothing in
+# front moves.
 func _st_near_extra(run: Variant, nj: int, nf: int) -> float:
 	if nf <= 0:
 		return 0.0
@@ -2823,7 +2448,7 @@ func _st_near_extra(run: Variant, nj: int, nf: int) -> float:
 	if bool(run.end_held):
 		return 0.0
 	var dn: Variant = run.get("downstream")
-	if dn == null or not is_instance_valid(dn) or bool(dn.get("blocked")):
+	if not is_instance_valid(dn) or bool(dn.get("blocked")):
 		return 0.0
 	var m := int(dn.count())
 	if m == 0 or not bool(dn.end_held) or float(dn.speed_of(int(dn.first()) + m - 1)) > 0.0:
@@ -2840,7 +2465,7 @@ func _st_pass_room(run: Variant) -> float:
 	if bool(run.end_held):
 		return 0.0
 	var dn: Variant = run.get("downstream")
-	if dn == null or not is_instance_valid(dn) or bool(dn.get("blocked")):
+	if not is_instance_valid(dn) or bool(dn.get("blocked")):
 		return 0.0
 	var m := int(dn.count())
 	if m == 0:
@@ -2853,14 +2478,14 @@ func _st_pass_room(run: Variant) -> float:
 
 # ------------------------------------------------------------------ guest side
 
-# Everything the stream needs from the game and our core, asked once by name.
+# Everything the stream needs from the game (and our core, if there is one), asked once by name.
 func _sw_check() -> bool:
 	if _sw_core >= 0:
 		return _sw_core == 1
 	var run: Variant = _any_run()
 	if run == null:
 		return false   # no belt to ask yet: ask again later
-	var b := str(mp.call("game_build")) if mp.has_method("game_build") else ""
+	var b := str(mp.game_build())
 	if b == "":
 		if _sw_build_asked < 0:
 			_sw_build_asked = Time.get_ticks_msec()
@@ -2874,8 +2499,7 @@ func _sw_check() -> bool:
 			miss.append(m)
 	_sw_script = false
 	if not miss.is_empty():
-		# (script replay) no core of ours, or one this build does not fit: the row table, if the
-		# game's own belt library has what that needs
+		# no core of ours: the row table, if the game's own belt library has what that needs
 		var miss2 := _sw_api_ok(run, ST_API_SCRIPT)
 		for m in ST_PROPS_SCRIPT:
 			if not (m in run):
@@ -2918,12 +2542,11 @@ func _sw_api_ok(obj: Object, want: Dictionary) -> Array:
 
 
 func _sw_note(text: String) -> void:
-	var bd: Variant = mp.get("belt_draw") if mp != null else null
-	if bd != null and is_instance_valid(bd) and bd.has_method("event"):
-		bd.call("event", text)   # the trace, the warning and the log's report
+	if is_instance_valid(mp.belt_draw):
+		mp.belt_draw.event(text)   # the trace and the warning
 		return
 	push_warning("[NP] " + text)
-	if mp != null and mp.trace != null and mp.trace.has_method("note"):
+	if mp.trace != null:
 		mp.trace.note(text)
 
 
@@ -2935,13 +2558,6 @@ func _sw_health(now: int) -> void:
 	_hm_at = now
 	if now % 5000 < 1000:
 		_sw_depth.clear()   # belts built or turned meanwhile: the lines read again (about every 5 s)
-	# (dev) one line a second: buffer, latest lateness max, words, percentile used, longest frame
-	if _sw_bh.size() >= 600:
-		_sw_bh = _sw_bh.slice(300)
-	_sw_bh.append_array(PackedFloat32Array([buffer_ms, _sw_late_max, _sw_late_n, _sw_pct_now, _sw_frame_max, _off_min if _off_min != INF else 0.0]))
-	_sw_late_max = 0.0
-	_sw_late_n = 0
-	_sw_frame_max = 0.0
 	for i in 5:
 		hm_total[i] += int(_hm_now[i])
 	_hm_ring.append(_hm_now)
@@ -2960,9 +2576,9 @@ func _sw_health(now: int) -> void:
 	var gap_max := 0
 	for g in _sw_gaps:
 		gap_max = maxi(gap_max, g)
-	if now - since > HM_NO_WORD_MS + mini(gap_max, sw_gap_allow_ms):
-		# (F59) none came (still silent, or they came again just now after a silence: the host's
-		# game stood, or ours): off for now only. A host that never served us: a fault as before
+	if now - since > HM_NO_WORD_MS + mini(gap_max, HM_GAP_ALLOW_MS):
+		# none came (still silent, or they came again just now after a silence: the host's game stood, or
+		# ours): off for now only. A host that never served us: a fault
 		var quiet := _sw_ever_heard and (now - _sw_heard_at > HM_GAP_MS or now - _sw_gap_end_at < HM_NO_WORD_MS)
 		_sw_bench("no belt word from the host for %d s" % ((now - maxi(_sw_word_at, _sw_on_at)) / 1000), quiet)
 		return
@@ -2973,10 +2589,7 @@ func _sw_health(now: int) -> void:
 		_sw_note("belt replay probation passed: %d min without a problem (game build %s)" % [ST_PROBATION_MS / 60000, game_build])
 	if not probation or now > _sw_probation_end:
 		return
-	var t := [0, 0, 0, 0, 0]
-	for e in _hm_ring:
-		for i in 5:
-			t[i] += int(e[i])
+	var t := _hm_sum()
 	var why := ""
 	if t[0] > HM_LOST:
 		why = "%d rows lost from our belts in 5 s" % t[0]
@@ -2990,26 +2603,26 @@ func _sw_health(now: int) -> void:
 		_sw_bench(why)
 
 
+func _hm_sum() -> Array:
+	var t := [0, 0, 0, 0, 0]
+	for e in _hm_ring:
+		for i in 5:
+			t[i] += e[i]
+	return t
+
+
 # (script replay) always watched, any build: our drawer broke, the table broke, host rows not
 # shown (fixed fields never came, or our core cannot hold them). True = replay went off.
 func _sw_health_script() -> bool:
 	var why := ""
-	var sh: Variant = mp.get("belt_show") if mp != null else null
-	if st_show and sh != null and is_instance_valid(sh):
-		var f: Variant = sh.get("fault")
-		if f != null and str(f) != "":
-			why = "belt drawer: " + str(f)
-	if why == "" and (table == null or not is_instance_valid(table)):
+	if is_instance_valid(mp.belt_show) and mp.belt_show.fault != "":
+		why = "belt drawer: " + mp.belt_show.fault
+	elif not is_instance_valid(table):
 		why = "row table missing"
-	if why == "":
-		var tf: Variant = table.get("fault")
-		if tf != null and str(tf) != "":
-			why = "row table: " + str(tf)
-	if why == "":
-		var t := [0, 0, 0, 0, 0]
-		for e in _hm_ring:
-			for i in 5:
-				t[i] += int(e[i])
+	elif table.fault != "":
+		why = "row table: " + table.fault
+	else:
+		var t := _hm_sum()
 		if t[2] >= 30 and t[3] > 0 and 100.0 * t[2] / t[3] > HM_MISSING_PCT:
 			why = "%d of %d host rows not held in 5 s" % [t[2], t[3]]
 		elif t[4] > HM_NOSTAT:
@@ -3020,16 +2633,15 @@ func _sw_health_script() -> bool:
 	return true
 
 
-# Replay off for this session, now: the normal belts take over (the host's next words put them right).
-# (F59) quiet: the host was silent, off for now only (_sw_quiet_tick turns it on again).
+# Replay off for this session, now: the plain words take over.
+# quiet: the host was silent, off for now only (_sw_quiet_tick turns it on again).
 func _sw_bench(why: String, quiet := false) -> void:
 	health = why
 	var back := ""
 	if quiet:
-		if Time.get_ticks_msec() - _sw_on_at > sw_calm_ms:
+		if Time.get_ticks_msec() - _sw_on_at > HM_CALM_MS:
 			_sw_quiet_n = 0   # a long calm since it last came on: a freeze now and then waits the short time
 		_sw_quiet_n += 1
-		sw_pauses += 1
 		_sw_quiet_need = mini(HM_BACK_MS << mini(_sw_quiet_n - 1, 4), HM_BACK_MAX_MS)
 		back = "; back on after %d s of its words" % (_sw_quiet_need / 1000)
 	_sw_note("belt replay off: %s, game build %s (back to the normal belts%s)" % [why, game_build, back])
@@ -3041,7 +2653,7 @@ func _sw_bench(why: String, quiet := false) -> void:
 	_sw_back_from = 0
 
 
-# (F59) replay is off because the host was silent: on again once its normal belt words have come
+# Replay is off because the host was silent: on again once its plain belt words have come
 # with no gap longer than HM_BACK_GAP_MS for _sw_quiet_need ms (the switch decides as before).
 func _sw_quiet_tick() -> void:
 	var now := Time.get_ticks_msec()
@@ -3052,13 +2664,11 @@ func _sw_quiet_tick() -> void:
 	health = ""
 	_sw_missing = ""
 	_sw_core = 1   # it ran before the silence: the check passed this session
-	sw_backs += 1
-	var want: Variant = mp.get("belt_replay") if mp != null else null
-	if want == true:
+	if mp.belt_replay:
 		_sw_note("belt replay back on: the host's belt words came again for %d s (%d. time this session)" % [waited, _sw_quiet_n])
 
 
-# (F59) a normal belt word came (replay off): counts while replay waits to come back
+# a plain belt word came (replay off): counts while replay waits to come back
 func _sw_quiet_rx() -> void:
 	var now := Time.get_ticks_msec()
 	if _sw_back_rx_at == 0 or now - _sw_back_rx_at > HM_BACK_GAP_MS:
@@ -3077,12 +2687,12 @@ func replay_state() -> Array:
 		return ["paused", "the host was silent (%s): back on after %d s of its belt words" % [health, _sw_quiet_need / 1000]]
 	if health != "":
 		return ["problem", "problem found: " + health]
-	if mp.get("belt_smooth") != true:
+	if not mp.belt_smooth:
 		return ["off", "smooth belts setting off"]
-	if mp.get("belt_replay_off") == true:
+	if mp.belt_replay_off:
 		return ["off", "test switch off"]
 	if _sw_core == 0:
-		if _sw_missing.begins_with("np_stream_all") or _sw_missing.contains("np_stream_all"):
+		if _sw_missing.contains("np_stream_all"):
 			return ["off", "no belt core"]
 		return ["off", "game update: belt library differs (%s)" % _sw_missing]
 	if _sw_core < 0:
@@ -3092,15 +2702,6 @@ func replay_state() -> Array:
 	if replay_on:
 		return ["on", "tested game build" if not probation else "probation passed"]
 	return ["off", "not on yet"]
-
-
-func health_stats() -> Dictionary:
-	var t := [0, 0, 0, 0, 0]
-	for e in _hm_ring:
-		for i in 5:
-			t[i] += int(e[i])
-	return {"probation": probation, "left_s": maxi(0, (_sw_probation_end - Time.get_ticks_msec()) / 1000) if probation else 0,
-		"lost_5s": t[0], "insert_fail_5s": t[1], "missing_5s": t[2], "wanted_5s": t[3], "nostat_5s": t[4], "health": health}
 
 
 func _any_run() -> Variant:
@@ -3125,7 +2726,7 @@ func set_replay(on: bool) -> void:
 			if not _sw_script:
 				run.call("np_stream_all", true)
 			if (run as Object).has_method("np_stream_ease") and not _sw_script:
-				run.call("np_stream_ease", ST_EASE_MAX, ST_EASE_S if st_ease else 0.0)
+				run.call("np_stream_ease", ST_EASE_MAX, ST_EASE_S)
 			# rows our own belts make (our catches) get numbers far above the host's, so one of
 			# ours is never taken for one of the host's
 			if (run as Object).has_method("get_next_seq") and (run as Object).has_method("set_next_seq"):
@@ -3159,55 +2760,49 @@ func set_replay(on: bool) -> void:
 		_sw_note("belt replay off: %s" % str(replay_state()[1]))   # (a health fault: _sw_bench said why)
 
 
-# (script replay) the row table on, and the drawer that shows it (mp_belt_show.gd; until that is
-# there the game draws our core's rows, which are kept the host's)
+# (script replay) the row table on, and the drawer that shows it (mp_belt_show.gd)
 func _sw_table_on() -> void:
-	if table == null or not is_instance_valid(table):
+	if not is_instance_valid(table):
 		var sc: Variant = load((get_script() as Script).resource_path.get_base_dir() + "/mp_belt_replay.gd")
 		if not (sc is Script):
 			return
 		table = (sc as Script).new()
 		table.name = "MPBeltTable"
-		table.set("bs", self)
+		table.bs = self
 		add_child(table)
-	table.call("clear")
-	table.set("active", true)
+	table.clear()
 	_sw_show(true)
 
 
-var st_show := true   # test tools only: false = the row table without our drawer (the game draws our core)
-
 func _sw_show(on: bool) -> void:
-	var sh: Variant = mp.get("belt_show") if mp != null else null
-	if sh == null or not is_instance_valid(sh) or not (sh as Object).has_method("set_active"):
+	var sh: Variant = mp.belt_show
+	if not is_instance_valid(sh):
 		return
-	if on and st_show:
-		if table != null and is_instance_valid(table):
-			sh.call("set_active", true, table)
-	elif bool(sh.get("active")):
-		sh.call("set_active", false, null)
+	if on:
+		if is_instance_valid(table):
+			sh.set_active(true, table)
+	elif sh.active:
+		sh.set_active(false, null)
 
 
 # the game's rows of this belt are hidden by our drawer now (its run is unwatched: no draw queue,
 # no event sink; nothing of the game's drawer may be called for it)
 func _sw_hidden(path: Node) -> bool:
-	var sh: Variant = mp.get("belt_show") if mp != null else null
-	return sh != null and is_instance_valid(sh) and (sh as Object).has_method("is_hidden") and bool(sh.call("is_hidden", path))
+	return is_instance_valid(mp.belt_show) and mp.belt_show.is_hidden(path)
 
 
 func _sw_release_all() -> void:
 	# (script replay) our drawer off first: every run it hid is watched by the game's drawer again
 	_sw_show(false)
-	if table != null and is_instance_valid(table):
-		table.set("active", false)
-		table.call("clear")
+	if is_instance_valid(table):
+		table.clear()
 	var run: Variant = _any_run()
 	if run != null and (run as Object).has_method("np_stream_clear"):
 		run.call("np_stream_clear")   # every run steps on its own again, all host tables gone
 	for id in _sw_held:
 		var e: Array = _sw_held[id]
 		var path: Variant = e[0]
-		if path != null and is_instance_valid(path):
+		if is_instance_valid(path):
 			path.run.set_end_held(bool(e[1]))
 			if path.has_method("wake"):
 				path.call("wake")
@@ -3260,7 +2855,7 @@ func on_belt_stream(packed: PackedByteArray, raw_size: int) -> void:
 
 
 func _on_stream(packed: PackedByteArray, raw_size: int) -> void:
-	# (F59) when words come, put on or not: a silence of the host is told from words that do not fit
+	# noted put on or not: a silence of the host is told from words that do not fit
 	var now := Time.get_ticks_msec()
 	if _sw_heard_at > 0:
 		if now - _sw_heard_at > HM_GAP_MS:
@@ -3286,23 +2881,20 @@ func _on_stream(packed: PackedByteArray, raw_size: int) -> void:
 		# a hitch inside the network poll itself (a message that builds things): the words that came
 		# during it are handed over in the frame after
 		stood = stood or (_sw_stall_us > 0 and tu - _sw_stall_us < ST_STALL_US)
-		# (2026-11-15) our own frame was long (not a hitch): the word may have come early in it. Its
-		# lateness for the buffer counts from a usual frame on (a late word is put on in the next frame
-		# anyway; rows go on ST_SLACK past their step): our slow frames are not the link's lateness
+		# our own frame was long (not a hitch): the word may have come early in it. Its lateness for the buffer
+		# counts from a usual frame on, our slow frames are not the link's lateness
 		var extra := 0.0
 		if _sw_tick_us > 0 and _sw_frame_avg > 0.0:
 			extra = maxf(float(tu - _sw_tick_us) - 1.5 * _sw_frame_avg, 0.0) / 1000.0
 		_sw_pending.append([packed, raw_size, float(tu) / 1000.0, stood, extra])
 
 
-var _sw_dt_ms := 0.0
-
 func _sw_tick() -> void:
 	var t0 := Time.get_ticks_usec()
+	var dt_ms := 0.0
 	if _sw_tick_us > 0:
 		var fr := float(t0 - _sw_tick_us)
-		_sw_dt_ms = fr / 1000.0
-		_sw_frame_max = maxf(_sw_frame_max, fr / 1000.0)
+		dt_ms = fr / 1000.0
 		if fr > maxf(ST_STALL_US, 3.0 * _sw_frame_avg):
 			_sw_stall_us = t0
 		# a hitch counts as at most 2 usual frames (loading after the join must not make every frame "usual")
@@ -3317,37 +2909,31 @@ func _sw_tick() -> void:
 	if _sw_map_full or not _sw_map_touch.is_empty() or not _sw_map_gone.is_empty():
 		_sw_map()
 	if _off_min != INF:
-		_motion.clock_step(_off_min + buffer_ms, _sw_dt_ms)
+		_motion.clock_step(_off_min + buffer_ms, dt_ms)
 	_sw_shown_now.clear()
 	_pending.clear()   # words of the other kind, until the host has our ask
 	while not _sw_pending.is_empty():
 		var pr: Array = _sw_pending.pop_front()
-		var tu := Time.get_ticks_usec()
-		_sw_unpack(pr[0], int(pr[1]), float(pr[2]), pr.size() > 3 and bool(pr[3]), float(pr[4]) if pr.size() > 4 else 0.0)
-		_pc_add(5, Time.get_ticks_usec() - tu)
+		_sw_unpack(pr[0], pr[1], pr[2], pr[3], pr[4])
 	if not _sw_queue.is_empty() or not _sw_rest.is_empty():
 		var ta := Time.get_ticks_usec()
 		_sw_apply_t0 = ta
 		var disp := _sw_disp()
-		# (lean) one budget for all word work of the frame (the rest of a word and new words); a word
-		# goes on over as many frames as it needs. Further behind than ST_LAG_OK: a bigger budget
-		var split := _sw_script and st_lean and st_apply_us > 0
+		# (script) one budget for all word work of the frame (the rest of a word and new words); a word goes on
+		# over as many frames as it needs. Further behind than ST_LAG_OK: a bigger budget
 		_sw_core_us = 0
-		if split:
-			var due := float(_sw_rest[9]) if _sw_rest.size() > 9 else (float(_sw_queue[0][0]) if not _sw_queue.is_empty() else disp)
+		if _sw_script:
+			var due := float(_sw_rest[6]) if not _sw_rest.is_empty() else (float(_sw_queue[0][0]) if not _sw_queue.is_empty() else disp)
 			var lag := disp - due
 			# fewer frames a second get a bigger budget each: the same word work per second
-			var base := int(st_apply_us * clampf(_sw_frame_avg / ST_FRAME_REF_US, 1.0, ST_SLOW_MAX))
+			var base := int(ST_APPLY_US * clampf(_sw_frame_avg / ST_FRAME_REF_US, 1.0, ST_SLOW_MAX))
 			_sw_budget = base if lag <= ST_LAG_OK else int(base * minf(lag / ST_LAG_OK, 4.0))
 		if not _sw_rest.is_empty():
-			_sw_behind = not split and not _sw_queue.is_empty() and float(_sw_queue[0][0]) <= disp
 			_sw_apply_rest(_sw_rest)
 		while _sw_rest.is_empty() and not _sw_queue.is_empty() and float(_sw_queue[0][0]) <= disp:
-			if split and Time.get_ticks_usec() - ta > _sw_budget:
+			if _sw_script and Time.get_ticks_usec() - ta > _sw_budget:
 				break   # the next frame
 			var w: Array = _sw_queue.pop_front()
-			# (not lean) the next word is due already: we are behind, this one is not spread over frames
-			_sw_behind = not split and not _sw_queue.is_empty() and float(_sw_queue[0][0]) <= disp
 			_sw_apply(w[1], disp, float(w[0]))
 		# still far behind (a very slow PC, a long frame): the oldest words go unread, newer ones have
 		# those belts again
@@ -3364,30 +2950,19 @@ func _sw_tick() -> void:
 		_sw_locals_tick(now)
 	if not _sw_await.is_empty():
 		_sw_check_shown(now)
-	if _sw_script and table != null and is_instance_valid(table):
+	if _sw_script and is_instance_valid(table):
 		var tt := Time.get_ticks_usec()
-		table.call("tick", _sw_disp())
+		table.tick(_sw_disp())
 		if st_glide:
-			table.call("look_ahead", _sw_queue, _sw_disp(), _motion.told_gap() + 10.0, _sw_path_of, _sw_downs_of)
+			table.look_ahead(_sw_queue, _sw_disp(), _motion.told_gap() + 10.0, _sw_path_of, _sw_downs_of)
 		_us_tick += Time.get_ticks_usec() - tt
 	var to := Time.get_ticks_usec()
 	_recheck_outlets()
-	_pc_add(7, Time.get_ticks_usec() - to)
 	_sw_health(now)
 	_us_misc += Time.get_ticks_usec() - to
 	if _sw_script:
-		var tot := Time.get_ticks_usec() - t0
-		if tot > 2000:
-			if _us_slow.size() >= 40:
-				_us_slow.pop_front()
-			_us_slow.append([tot, _us_put, _us_want, _us_reput, _us_lost, _us_fix, _us_after, _us_deck, _us_tick, _us_misc,
-				_us_words, _us_belts, _us_near, _us_rows])
 		mp.perf("belts.sw.misc", _us_misc)
 		_us_misc = 0
-		_us_words = 0
-		_us_belts = 0
-		_us_near = 0
-		_us_rows = 0
 		mp.perf("belts.sw.lost", _us_lost)
 		mp.perf("belts.sw.want", _us_want)
 		mp.perf("belts.sw.put", _us_put)
@@ -3409,9 +2984,9 @@ func _sw_tick() -> void:
 	if now - _sw_counts_at >= 1000:
 		_sw_counts_at = now
 		var r0: Variant = _any_run()
-		if _sw_script and table != null and is_instance_valid(table):
-			sw_eased = int(table.get("eased"))
-			sw_snapped = int(table.get("snapped"))
+		if _sw_script and is_instance_valid(table):
+			sw_eased = table.eased
+			sw_snapped = table.snapped
 		elif r0 != null and (r0 as Object).has_method("np_stream_counts"):
 			var parts := str(r0.call("np_stream_counts")).split(" ")
 			if parts.size() == 2:
@@ -3451,7 +3026,7 @@ func _sw_map() -> void:
 # our belt caught an item of ours (only ours fly here: the host's are puppets): the row our
 # core made stays, standing, until the host's row for that item comes (word "bd")
 func _sw_on_caught(rb: Node, path: Node) -> void:
-	if not replay_on or rb == null or not is_instance_valid(rb) or not rb.has_meta("mp_id") or not is_instance_valid(path):
+	if not replay_on or not is_instance_valid(rb) or not rb.has_meta("mp_id") or not is_instance_valid(path):
 		return
 	var q: Variant = path.run.get("last_seq")
 	if q == null:
@@ -3463,17 +3038,15 @@ func _sw_on_caught(rb: Node, path: Node) -> void:
 			return
 	_sw_local[int(q)] = [int(rb.get_meta("mp_id")), path, Time.get_ticks_msec()]
 	sw_local += 1
-	if sw_tap.is_valid():
-		sw_tap.call("local", path, int(q), float(rb.get_meta("mp_id")))
 	if not _sw_hidden(path):
 		_sw_wake(path.run, true, bool(path.run.awake))
-	if _sw_script and table != null and is_instance_valid(table):
+	if _sw_script and is_instance_valid(table):
 		# drawn from this frame on (the item is gone from the screen now)
 		var run: Variant = path.run
 		var f := int(run.first())
 		for i in range(f + int(run.count()) - 1, f - 1, -1):
 			if int(run.seq_of(i)) == int(q):
-				table.call("add_local", path, int(q), float(run.s_of(i)), int(run.kind_of(i)), int(run.strands_of(i)),
+				table.add_local(path, int(q), float(run.s_of(i)), int(run.kind_of(i)), int(run.strands_of(i)),
 					float(run.side_of(i)), float(run.lift_of(i)), maxf(float(run.speed_of(i)), 0.0),
 					maxf(float(run.row_room(i)), 0.0), _sw_disp())
 				break
@@ -3502,17 +3075,15 @@ func _sw_renumber(path: Node, q: int) -> int:
 func _sw_locals_tick(now: int) -> void:
 	for q in _sw_local.keys():
 		var e: Array = _sw_local[q]
-		var gone: bool = now - int(e[2]) > ST_LOCAL_MS or e[1] == null or not is_instance_valid(e[1])
+		var gone: bool = now - int(e[2]) > ST_LOCAL_MS or not is_instance_valid(e[1])
 		if not gone and _sw_bd.has(int(e[0])) and _sw_shown_now.has(int(_sw_bd[int(e[0])][0])):
 			gone = true   # the host's row for it is shown now (this frame)
 		if gone:
 			_sw_local.erase(q)
-			if _sw_script and table != null and is_instance_valid(table):
-				table.call("taken", int(q))
-			if sw_tap.is_valid():
-				sw_tap.call("local_gone", e[1] if e[1] != null and is_instance_valid(e[1]) else null, int(q), float(now - int(e[2])))
+			if _sw_script and is_instance_valid(table):
+				table.taken(int(q))
 			var p: Variant = e[1]
-			if p != null and is_instance_valid(p):
+			if is_instance_valid(p):
 				var run: Variant = p.run
 				var f := int(run.first())
 				for i in range(f + int(run.count()) - 1, f - 1, -1):
@@ -3531,7 +3102,7 @@ func _sw_check_shown(now: int) -> void:
 		if _sw_shown_now.has(int(q)):
 			_sw_await.erase(q)
 			sw_shown += 1
-			if ps != null and is_instance_valid(ps) and ps.has_method("rp_row_shown"):
+			if is_instance_valid(ps) and ps.has_method("rp_row_shown"):
 				ps.call("rp_row_shown", int(w[0]))
 		elif now - int(w[1]) > 3000:
 			_sw_await.erase(q)
@@ -3550,45 +3121,31 @@ func _sw_clock(off: float) -> void:
 		_off_ring[_off_ring.size() - 1] = maxf(off, _off_min)
 
 
-# How far behind the host's clock we draw: words go on when their step's time comes, and that must
-# be after they came (p95 of how late they come, plus a little). The first ST_BUF_WARM words set
-# it; after that it moves by at most ST_BUF_UP / ST_BUF_DOWN ms per word: a jump up would turn our
-# clock back (rows going backwards), a quick way down runs it fast (rows hurrying). Measured at
-# 100 +- 25 ms: one burst of late words took it to 250 ms with quick moves, and the long way down
-# made every row hurry for seconds (error p95 43 cm); at 1 ms per word it still rose to 200 ms in
-# a burst. A word later than this is put on when it comes (its rows go on 40 ms past their step,
-# ST_SLACK); the clock itself stays even.
-var st_buf_pct := -1.0   # lateness percentile the buffer covers; -1 adaptive (p95 / p99 by jitter)
+# How far behind the host's clock we draw: words go on when their step's time comes, and that must be after
+# they came. With st_glide Motion.behind_ms says it. Without: the lateness percentile plus a little, the
+# first ST_BUF_WARM words set it, after that it moves by at most ST_BUF_UP / ST_BUF_DOWN ms per word: a jump
+# up would turn our clock back (rows going backwards), a quick way down runs it fast (rows hurrying).
 const ST_JITTER_MS := 30.0
-var st_ease := true      # our core glides small corrections (np_stream_ease)
-const ST_EASE_MAX := 0.20
+const ST_EASE_MAX := 0.20    # our core glides small corrections (np_stream_ease)
 const ST_EASE_S := 0.08
 const ST_BUF_WARM := 60
 const ST_BUF_UP := 0.05
 const ST_BUF_DOWN := 0.05
 const ST_BUF_FAR := 15.0     # ms over what is needed: the way down goes 3x as quick
-var st_buf_down := ST_BUF_DOWN   # test tools only (A/B of the way down)
 var _sw_buf_n := 0
 
 func _sw_buffer(late: float) -> void:
 	_sw_late.append(late)
-	# about 10 s of words (20 a second now), so a join's or a freeze's hitch is forgotten as soon as before
+	# about 10 s of words, so a join's or a freeze's hitch is forgotten
 	var most := 200 if st_glide else 600
 	if _sw_late.size() > most:
 		_sw_late = _sw_late.slice(_sw_late.size() - most)
 	var ls := _sw_late.duplicate()
 	ls.sort()
-	# st_buf_pct < 0: adaptive: p99 on a jittery link (p99 - p50 over ST_JITTER_MS), else p95.
-	# Measured 3 x 20 s each: at 100 +- 25 ms p99 had 1323 jumps against p95's 3688 for ~+12 ms of
-	# delay; on a LAN both 130 jumps, p99 up to +18 ms of delay
-	var pct := st_buf_pct
-	if pct < 0.0:
-		var p50 := float(ls[int(ls.size() * 0.5)])
-		var p99 := float(ls[mini(ls.size() - 1, int(ls.size() * 0.99))])
-		pct = 0.99 if p99 - p50 > ST_JITTER_MS else 0.95
-	_sw_pct_now = pct
-	_sw_late_max = maxf(_sw_late_max, late)
-	_sw_late_n += 1
+	# p99 on a jittery link (p99 - p50 over ST_JITTER_MS), else p95
+	var p50 := float(ls[int(ls.size() * 0.5)])
+	var p99 := float(ls[mini(ls.size() - 1, int(ls.size() * 0.99))])
+	var pct := 0.99 if p99 - p50 > ST_JITTER_MS else 0.95
 	var late_p := float(ls[mini(ls.size() - 1, int(ls.size() * pct))])
 	if st_glide:
 		# the clock itself changes softly (Motion.clock_step), so this can say at once what is needed:
@@ -3600,15 +3157,13 @@ func _sw_buffer(late: float) -> void:
 	if _sw_buf_n <= ST_BUF_WARM:
 		buffer_ms = want
 	else:
-		# (2026-11-15) far above what is needed (a burst of late words, our own hitch): down 3x as quick
-		# (0.15 ms a word, ~9 ms a second: the clock runs ~1 % fast, a row ~2 mm ahead of its word);
-		# from 83 ms back to 26 ms it took 17 s at 0.05
-		var down := st_buf_down * (3.0 if buffer_ms - want > ST_BUF_FAR else 1.0)
+		# far above what is needed (a burst of late words, our own hitch): down 3x as quick
+		var down := ST_BUF_DOWN * (3.0 if buffer_ms - want > ST_BUF_FAR else 1.0)
 		buffer_ms += clampf(want - buffer_ms, -down, ST_BUF_UP)
 
 
 # A word that came: decoded at once (when it came is the clock), put on when its time comes.
-func _sw_unpack(packed: PackedByteArray, raw_size: int, arrived: float, stood := false, extra := 0.0) -> void:
+func _sw_unpack(packed: PackedByteArray, raw_size: int, arrived: float, stood: bool, extra: float) -> void:
 	if raw_size <= 0 or raw_size > MAX_RAW:
 		return
 	var t_dec := Time.get_ticks_usec()
@@ -3639,16 +3194,8 @@ func _sw_unpack(packed: PackedByteArray, raw_size: int, arrived: float, stood :=
 	at = maxf(at, _sw_at_last)   # never before a word already queued
 	_sw_at_last = at
 	_motion.note_gap(int(d["gp"]) if d.get("gp") is int else 0, Time.get_ticks_msec())
-	if not (stood and st_buf_stall):
+	if not stood:
 		_sw_buffer(arrived - at - _off_min - extra)
-	else:
-		sw_stood += 1
-	# (dev) per word: how late it came over the quickest, how old its step was, the buffer
-	if _sw_dg.size() >= 1800:
-		_sw_dg = _sw_dg.slice(900)
-	_sw_dg.append(arrived - host_ms - _off_min)
-	_sw_dg.append(host_ms - at)
-	_sw_dg.append(buffer_ms)
 	# what an item became: at once (the copy waits for its row, whenever that is shown)
 	var tnow := Time.get_ticks_msec()
 	var bdv: Variant = d.get("bd")
@@ -3711,8 +3258,8 @@ func _sw_disp() -> float:
 	return float(Time.get_ticks_usec()) / 1000.0 - _off_min - buffer_ms
 
 
-# (issue #14) the later words' spots for this belt, null when the new motion is off for it
-var st_glide := true          # test tools only: false = the motion of 1.0.10
+# the later words' spots for this belt, null when it is not shown that way
+var st_glide := true          # test tools only (dev/mp_lagtest.gd): false = no aiming ahead
 var _motion := Motion.new()
 
 func _sw_aims(path: Node, seqs: PackedInt32Array, flags: int, disp: float) -> Variant:
@@ -3728,7 +3275,7 @@ func _sw_path_of(kid: int) -> Variant:
 
 func _sw_downs_of(kid: int) -> Array:
 	var p: Variant = _sw_hp.get(kid)
-	return _sw_after_belt(_key_of(p), p) if p != null and is_instance_valid(p) else []
+	return _sw_after_belt(_key_of(p), p) if is_instance_valid(p) else []
 
 
 # the belts a row of this one can be on soon: [[number, where it starts in this belt's s], ...], nearest first
@@ -3752,19 +3299,16 @@ func _sw_after_belt(key: String, path: Node) -> Array:
 			seen[k] = true
 			out.append([_st_kid(k), e[1]])
 			var p: Variant = _paths.get(k)
-			if p != null and is_instance_valid(p) and float(e[1]) - float(line[0][1]) < AFTER_M:
+			if is_instance_valid(p) and float(e[1]) - float(line[0][1]) < AFTER_M:
 				line.append([k, float(e[1]) + float(p.run.length())])
 	_after_belt[key] = out
 	return out
 
 
-func _sw_apply(d: Dictionary, disp: float, due := -1.0) -> void:
-	if sw_fault == "drop" and Time.get_ticks_msec() < sw_fault_until:
-		return   # test tools only: as if the host's words never came
+func _sw_apply(d: Dictionary, disp: float, due: float) -> void:
 	sw_words += 1
 	applied += 1
 	_sw_word_at = Time.get_ticks_msec()
-	var tparse := Time.get_ticks_usec()
 	var host_ms := float(d.get("ms", 0))
 	var stv: Variant = d.get("st")
 	var states: Dictionary = stv if stv is Dictionary else {}
@@ -3783,14 +3327,13 @@ func _sw_apply(d: Dictionary, disp: float, due := -1.0) -> void:
 	var rs: PackedFloat32Array = rv
 	var gs: PackedFloat32Array = gv
 	var ls: PackedFloat32Array = lv
-	var me: Variant = world.get("player") if world != null and is_instance_valid(world) else null
-	var me_at: Variant = (me as Node3D).global_position if me != null and is_instance_valid(me) else null
-	_us_words += 1
+	var me: Variant = world.get("player") if is_instance_valid(world) else null
+	var me_at: Variant = (me as Node3D).global_position if is_instance_valid(me) else null
 	var a := 0     # in ints
 	var b := 0     # in s / v / r
 	var c := 0     # in g
 	var e := 0     # in l
-	var todo: Array = []   # [path, seqs, offset in s / v / r, ago, keep]
+	var todo: Array = []   # [path, seqs, offset in s / v / r, ago, keep, flags, near our player]
 	while a + 4 <= ints.size():
 		var kid := ints[a]
 		var n := ints[a + 1]
@@ -3814,67 +3357,51 @@ func _sw_apply(d: Dictionary, disp: float, due := -1.0) -> void:
 		var cap := ls[e + 1]
 		e += 2
 		var p: Variant = _sw_hp.get(kid)
-		if p != null and is_instance_valid(p) and (p as Node).is_inside_tree():
+		if is_instance_valid(p) and (p as Node).is_inside_tree():
 			var ago: float
 			var keep: float
 			if (flags & 4) != 0:
 				# the core's state at the host's last step of this belt: drawn from that moment on,
-				# at most the step's length (as the host's drawer), or with change-only words until
-				# the host's next word must have come (it sends when the motion no longer fits)
+				# at most the step's length and st_slack
 				ago = maxf((disp - (host_ms - lead * 1000.0)) / 1000.0, 0.0)
-				keep = (cap - ago) if (flags & 8) != 0 else (cap + st_slack - ago)
+				keep = cap + st_slack - ago
 			else:
 				ago = maxf((disp - host_ms) / 1000.0, 0.0)
 				keep = cap if cap > 0.5 else ST_KEEP_FAR
-			todo.append([p, seqs, b, ago, keep, flags])
-			_us_rows += n
-			if (flags & 4) != 0:
-				_us_near += 1
+			todo.append([p, seqs, b, ago, keep, flags, me_at != null and _near_pick(p, me_at)])
 		b += n
-	# rows our player took off any of these belts first: a row picked at a belt's end can be on
-	# the next belt in this word (the host moved it before it heard of the pick-up)
-	var lean := _sw_script and st_lean
-	if lean and st_down_first and st_apply_us > 0 and todo.size() > 1:
+	if _sw_script and todo.size() > 1:
 		todo = _sw_down_first(todo)
+	# rows our player took off any of these belts first: a row picked at a belt's end can be on the next belt
+	# in this word (the host moved it before it heard of the pick-up)
 	var tl := Time.get_ticks_usec()
-	_pc_add(4, tl - tparse)
-	_us_belts += todo.size()
 	for t in todo:
-		if lean:
-			var nm := me_at != null and _near_pick(t[0], me_at)
-			t.append(nm)
-			if not nm:
-				# (script) only our player takes rows, and only near it: no list kept for the others
-				_sw_after.erase((t[0] as Node).get_instance_id())
-				continue
+		if _sw_script and not t[6]:
+			# only our player takes rows, and only near it: no list kept for the others
+			_sw_after.erase((t[0] as Node).get_instance_id())
+			continue
 		_sw_lost_rows(t[0])
 	_us_lost += Time.get_ticks_usec() - tl
-	_sw_apply_rest([todo, 0, ss, vs, rs, disp, me_at, d, 0, due if due >= 0.0 else disp])
+	_sw_apply_rest([todo, 0, ss, vs, rs, disp, due, d])
 
 
-# The belts of a word, from todo[w[1]] on: (script, lean) at most ST_APPLY_US of this frame's word
-# work, the rest the next frame (a word of 150 belts took 5-6 ms in one frame; one or two such a
-# second were the p99). True: the word is done.
-# w: [todo, next index, ss, vs, rs, display clock the word was begun at, me_at, the word, frames carried over,
-#     display clock the word was due at]
-const ST_APPLY_US := 800       # (2026-11-15) was 1500 with at most 3 frames a word (the 3rd did the rest: p99 3-4 ms)
+# The belts of a word, from todo[w[1]] on: (script) at most _sw_budget of this frame's word work, the rest the
+# next frame.
+# w: [todo, next index, ss, vs, rs, display clock the word was begun at, display clock it was due at, the word]
+const ST_APPLY_US := 800
 const ST_LAG_OK := 30.0        # ms behind the display clock that the budget stays as it is
 const ST_FRAME_REF_US := 6944.0  # the frame the budget is made for (144 fps)
 const ST_SLOW_MAX := 8.0         # a slow PC's budget at most this many times
 const ST_BEHIND_MAX_MS := 750.0  # due words older than this go unread
-var st_core_frame_us := 250    # (lean) test tools only: usec a frame for cores of belts away from our player
+const ST_CORE_FRAME_US := 250    # (script) usec a frame for cores of belts away from our player
 var _sw_core_us := 0           # usec of this frame's word work on cores of belts away from our player
 var _sw_budget := ST_APPLY_US  # usec of word work this frame
 var _no_locals: Array = []     # (read only)
-var sw_fast := 0             # test counter: belts of words that went only into the table
 var _idents: Array = []       # n -> PackedInt32Array 0 .. n-1 (read only)
 
-# (2026-11-15) a word's belts the last belt of each line first (by belts to the line's end): a row
-# the host moved from A onto the next belt B goes from A's list to B's when B's part comes (drawn on
-# from where A drew it). With A first and B a frame or two later (the word spread over frames) the
-# row waited at A's end in between and then jumped on (measured: table jumps 212 -> 643 per 20 s
-# with the spread, seam jumps 34 -> 120)
-var st_down_first := true     # test tools only
+# A word's belts the last belt of each line first (by belts to the line's end): a row the host moved from A
+# onto the next belt B goes from A's list to B's when B's part comes. With A first and B a frame or two later
+# (the word spread over frames) the row waited at A's end in between and then jumped on.
 var _sw_depth := {}           # path instance id -> belts after it to its line's end (cleared with the map)
 const ST_DEPTH_MAX := 63
 
@@ -3889,7 +3416,7 @@ func _sw_depth_of(p: Node) -> int:
 	var base := 0
 	while walk.size() <= ST_DEPTH_MAX:
 		var dn: Variant = cur.get("downstream")
-		if dn == null or not is_instance_valid(dn) or dn == cur or not ("run" in dn):
+		if not is_instance_valid(dn) or dn == cur or not ("run" in dn):
 			break
 		var known: Variant = _sw_depth.get((dn as Node).get_instance_id())
 		if known != null:
@@ -3903,13 +3430,14 @@ func _sw_depth_of(p: Node) -> int:
 		_sw_depth[(walk[j] as Node).get_instance_id()] = mini(base + walk.size() - 1 - j, ST_DEPTH_MAX)
 	return int(_sw_depth[id])
 
+
 func _sw_down_first(todo: Array) -> Array:
 	var buckets: Array = []
 	buckets.resize(ST_DEPTH_MAX + 1)
 	var top := 0
 	for t in todo:
 		var p: Variant = t[0]
-		var dpt := _sw_depth_of(p) if p != null and is_instance_valid(p) else 0
+		var dpt := _sw_depth_of(p) if is_instance_valid(p) else 0
 		if buckets[dpt] == null:
 			buckets[dpt] = []
 		(buckets[dpt] as Array).append(t)
@@ -3920,6 +3448,7 @@ func _sw_down_first(todo: Array) -> Array:
 			out.append_array(buckets[k])
 	return out
 
+
 func _sw_ident(n: int) -> PackedInt32Array:
 	while _idents.size() <= n:
 		var a := PackedInt32Array()
@@ -3929,44 +3458,39 @@ func _sw_ident(n: int) -> PackedInt32Array:
 		_idents.append(a)
 	return _idents[n]
 
-var st_apply_us := ST_APPLY_US   # test tools only (0: a word's belts all in one frame)
+
 var _sw_rest: Array = []      # a word not done yet (w), its belts go on before any later word
 var _sw_apply_t0 := 0         # usec this frame's word work began
-var _sw_behind := false       # a later word is due already (then a word is done in one go)
 
-func _sw_apply_rest(w: Array) -> bool:
+
+func _sw_apply_rest(w: Array) -> void:
 	var todo: Array = w[0]
 	var ss: PackedFloat32Array = w[2]
 	var vs: PackedFloat32Array = w[3]
 	var rs: PackedFloat32Array = w[4]
-	var me_at: Variant = w[6]
-	var d: Dictionary = w[7]
-	var i0 := int(w[1])
-	# begun in an earlier frame: the same moments on the display clock (t0 / until stay)
-	var dd := maxf((_sw_disp() - float(w[5])) / 1000.0, 0.0) if i0 > 0 else 0.0
-	var lean := _sw_script and st_lean
-	var split := lean and st_apply_us > 0
-	var tb_ok := lean and table != null and is_instance_valid(table)
-	var tbv: Variant = table   # untyped: a direct call (no name lookup from a String each belt)
 	var disp := _sw_disp()
+	var i := int(w[1])
+	# begun in an earlier frame: the same moments on the display clock (t0 / until stay)
+	var dd := maxf((disp - float(w[5])) / 1000.0, 0.0) if i > 0 else 0.0
+	var tb_ok := _sw_script and is_instance_valid(table)
+	var tbv: Variant = table   # untyped: a direct call
 	var now := Time.get_ticks_msec()
-	var i := i0
 	while i < todo.size():
 		var t: Array = todo[i]
 		i += 1
 		var p: Variant = t[0]
-		if p == null or not is_instance_valid(p) or not (p as Node).is_inside_tree():
+		if not is_instance_valid(p) or not (p as Node).is_inside_tree():
 			continue
 		var seqs: PackedInt32Array = t[1]
 		var n := seqs.size()
-		# (lean) a belt away from our player whose core is not due: only the table, when every row
-		# of the word is plain (fields known, not taken, no catch of ours anywhere)
-		# (2026-11-15) a due core goes too when this frame's core work is used up (it is due next word)
-		var fast := tb_ok and n > 0 and t.size() > 6 and not bool(t[6]) and _sw_local.is_empty()
+		var near: bool = t[6]
+		# a belt away from our player whose core is not due (or this frame's core work is used up and its core
+		# was made the host's lately): only the table, when every row of the word is plain (fields known, not
+		# taken, no catch of ours anywhere)
+		var fast := tb_ok and n > 0 and not near and _sw_local.is_empty()
 		if fast:
-			# (2026-11-16) not due, or the budget used up and its core made the host's lately (st_core_force_ms)
 			var age := now - int(_sw_core_due.get((p as Node).get_instance_id(), -100000))
-			fast = age < st_core_ms or (_sw_core_us >= st_core_frame_us and (st_core_force_ms <= 0 or age < st_core_force_ms))
+			fast = age < ST_CORE_MS or (_sw_core_us >= ST_CORE_FRAME_US and age < ST_CORE_FORCE_MS)
 		if fast:
 			var tk := not _taken.is_empty()
 			var su := not _sw_suspect.is_empty()
@@ -3983,47 +3507,31 @@ func _sw_apply_rest(w: Array) -> bool:
 			for q in seqs:
 				_sw_shown_now[q] = true
 			_us_put += Time.get_ticks_usec() - tf
-			_pc_add(0, Time.get_ticks_usec() - tf)
-			sw_fast += 1
-			if st_far_hold and st_hold == 3:
-				_sw_far_hold(p, int(t[5]), ss, vs, rs, int(t[2]), n)
+			_sw_hold_as_host(p, int(t[5]), float(p.run.length()), ss, vs, rs, int(t[2]))
 		else:
 			var tb := Time.get_ticks_usec()
 			_sw_wflags = int(t[5])
-			_sw_belt(p, seqs, ss, vs, rs, int(t[2]), float(t[3]) + dd, float(t[4]) - dd, me_at, (int(t[5]) & 4) != 0,
-				(1 if bool(t[6]) else 0) if t.size() > 6 else -1)
-			var nb := t.size() > 6 and bool(t[6])
-			var us := Time.get_ticks_usec() - tb
-			if _sw_core_last and not nb:
-				_sw_core_us += us
-			_pc_add(1 if nb else (2 if _sw_core_last else 3), us)
+			_sw_belt(p, seqs, ss, vs, rs, int(t[2]), float(t[3]) + dd, float(t[4]) - dd, near)
+			if _sw_core_last and not near:
+				_sw_core_us += Time.get_ticks_usec() - tb
 		var tl := Time.get_ticks_usec()
 		_sw_deck(p, int(t[5]))
 		_us_deck += Time.get_ticks_usec() - tl
-		_pc_add(6, Time.get_ticks_usec() - tl)
-		# (lean) the frame's budget used up: the rest of the word next frame (as many frames as it
-		# takes; _sw_tick raises the budget when the words fall behind)
-		if split and not _sw_behind and i < todo.size() and tl - _sw_apply_t0 > _sw_budget:
+		# the frame's budget used up: the rest of the word next frame (_sw_tick raises the budget when the words
+		# fall behind)
+		if _sw_script and i < todo.size() and tl - _sw_apply_t0 > _sw_budget:
 			w[1] = i
-			w[8] = int(w[8]) + 1
 			_sw_rest = w
-			sw_split += 1
-			return false
+			return
 	_sw_rest = []
-	if sw_fault == "corrupt" and Time.get_ticks_msec() < sw_fault_until:
-		# test tools only: a belt library that loses rows (the front row of every belt of this word)
-		for t in todo:
-			var fr: Variant = (t[0] as Node).get("run")
-			if fr != null and int(fr.count()) > 0:
-				_rm_row(fr, int(fr.first()))
-	var nzv: Variant = d.get("nz")
+	var nzv: Variant = (w[7] as Dictionary).get("nz")
 	if nzv is PackedInt32Array:
 		_sw_empty_others(nzv)
 	if _sw_stat.size() > ST_STAT_GEN and now - _sw_stat_turned >= ST_STAT_GEN_MS:
 		_sw_stat_old = _sw_stat
 		_sw_stat = {}
 		_sw_stat_turned = now
-	return true
+
 
 # a belt the host has nothing on has nothing here either (once in ST_FAR_WORDS words)
 func _sw_empty_others(nz: PackedInt32Array) -> void:
@@ -4036,19 +3544,22 @@ func _sw_empty_others(nz: PackedInt32Array) -> void:
 		if has.has(kid):
 			continue
 		var p: Variant = _sw_hp[kid]
-		if p != null and is_instance_valid(p) and int(p.run.count()) > 0:
+		if is_instance_valid(p) and int(p.run.count()) > 0:
 			_sw_wflags = 0
-			_sw_belt(p, empty, none, none, none, 0, 0.0, ST_KEEP_FAR, null)
+			_sw_belt(p, empty, none, none, none, 0, 0.0, ST_KEEP_FAR, false)
+
+
+func _sw_list(run: Variant) -> PackedInt32Array:
+	return run.seqs() if int(run.count()) > 0 else PackedInt32Array()
 
 
 # One belt of a word: our core's rows made the host's (by number, in the host's order), and the
-# host's motion of each handed to our core.
+# host's motion of each handed to the table (script) or our core.
 func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: PackedFloat32Array,
-		rs: PackedFloat32Array, b: int, ago: float, keep: float, me_at: Variant, nearw := false, near_in := -1,
-		core_only := false) -> void:
+		rs: PackedFloat32Array, b: int, ago: float, keep: float, near_me: bool, core_only := false) -> void:
 	var run: Variant = path.run
 	var id := path.get_instance_id()
-	if not core_only and not _sw_defer.is_empty():
+	if not core_only:
 		_sw_defer.erase(id)   # a newer word for this belt
 	var script := _sw_script
 	var tp := Time.get_ticks_usec()
@@ -4059,59 +3570,39 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 			run.set_end_held(true)   # nothing goes over an end by itself here
 	var n := seqs.size()
 	var now := Time.get_ticks_msec()
-	# the host's rows we put in: not one our player has just taken off, not one we know nothing of
-	var want := PackedInt32Array()
-	var want_k := PackedInt32Array()
-	var lean := script and st_lean
-	var near_me: bool
-	if lean and near_in >= 0:
-		near_me = near_in == 1
-	elif lean:
-		near_me = me_at != null and _near_pick(path, me_at)
-	else:
-		near_me = me_at != null and _near(path, [me_at], ST_PICK_M)
-	# (script, lean) our core's rows of a belt away from our player are made the host's at most every
-	# st_core_ms (nobody aims at them; the table draws them from every word); near it every word
+	# (script) our core's rows of a belt away from our player are made the host's at most every ST_CORE_MS
+	# (nobody aims at them; the table draws them from every word); near it every word
 	var core_now := true
-	if lean and not near_me and st_core_ms > 0 and n > 0:
+	if script and not near_me and n > 0:
 		var age := now - int(_sw_core_due.get(id, -100000))
-		core_now = age >= st_core_ms and (_sw_core_us < st_core_frame_us or (st_core_force_ms > 0 and age >= st_core_force_ms))
+		core_now = age >= ST_CORE_MS and (_sw_core_us < ST_CORE_FRAME_US or age >= ST_CORE_FORCE_MS)
 		if core_now:
 			_sw_core_due[id] = now
 	_sw_core_last = core_now
-	# (lean) our core's list only when it is used
-	var got := not lean or core_now or not _sw_local.is_empty()
-	var cnt := int(run.count()) if got else 0
-	var ours: PackedInt32Array = run.seqs() if cnt > 0 else PackedInt32Array()
-	var have := {}
-	if not lean:
-		for q in ours:
-			have[q] = true
-		_sw_lost_rows(path, have)
-	# (script, lean) _sw_apply looked for lost rows of this belt a moment ago and nothing of ours
-	# moved its rows since (our core steps between frames): `have` only when a row lacks its fields
+	if not script:
+		_sw_lost_rows(path)
+	# our core's list, only read when it is used
+	var got := core_now or not _sw_local.is_empty()
+	var ours := _sw_list(run) if got else PackedInt32Array()
+	# the host's rows we put in: not one our player has just taken off, not one we know nothing of
+	var want := PackedInt32Array()
+	var want_k := PackedInt32Array()
 	for k in n:
 		var q := seqs[k]
-		if not _taken.is_empty() and _taken.has(q) and now - int(_taken[q]) < TAKEN_MS:
+		if _taken.has(q) and now - int(_taken[q]) < TAKEN_MS:
 			continue
-		if script and not _sw_suspect.is_empty() and _sw_suspect.has(q):
+		if script and _sw_suspect.has(q):
 			if now - int(_sw_suspect[q]) < ST_SUSPECT_MS:
 				continue
 			_sw_suspect.erase(q)
-		var kq := _sw_stat.has(q) or _sw_stat_of(q) != null
-		if not kq and lean and have.is_empty():
+		if not _sw_stat.has(q) and _sw_stat_of(q) == null:
 			if not got:
 				got = true
-				cnt = int(run.count())
-				ours = run.seqs() if cnt > 0 else PackedInt32Array()
-			for q2 in ours:
-				have[q2] = true
-		if not have.has(q) and not kq:
-			sw_nostat += 1
-			_hm_now[4] += 1
-			if sw_tap.is_valid():
-				sw_tap.call("nostat", path, q, ss[b + k])
-			continue
+				ours = _sw_list(run)
+			if not ours.has(q):
+				sw_nostat += 1
+				_hm_now[4] += 1
+				continue
 		want.append(q)
 		want_k.append(k)
 	var locals := PackedInt32Array()
@@ -4124,54 +3615,30 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 				var done: bool = hb is Array and (seqs.has(int(hb[0])) or _sw_shown_now.has(int(hb[0])))
 				if e[1] == path and not done:
 					locals.append(q)
-	var length := float(run.length()) if core_now else 0.0
+	var length := float(run.length())
 	var hi := maxf(length - ST_END_MARGIN, 0.0)
-	var changed := false
-	if script and st_hold > 0:
-		var hon: bool
-		if st_hold == 3:
-			# (2026-11-16) near our player: held while the host's end is held (word flag 1) or its front row
-			# stands at the end (no room). Else our core passed a row the host keeps there on (into a machine
-			# of ours): _sw_lost_rows took it for our player's pick-up and the table dropped it until the
-			# belt's next word (a standing belt: 2 s, every other 2 s)
-			# (2026-11-16, st_far_hold) belts away from our player too: else our core drains a jam the host has
-			var hlen := length if core_now or not (lean and st_far_hold) else float(run.length())
-			hon = (near_me or (lean and st_far_hold)) and ((_sw_wflags & 1) != 0 or (want.size() > 0 and hlen > 0.0 \
-				and (rs[b + want_k[0]] <= 0.005 or vs[b + want_k[0]] <= 0.0) and ss[b + want_k[0]] >= hlen - 0.5))
-		else:
-			hon = near_me if st_hold == 1 else nearw
-		_sw_hold(path, run, hon)
-		if st_hold == 3 and hon:
-			hi = maxf(length - 0.005, 0.0)   # held: our core passes nothing on, the front row at the host's spot
-	# (script, lean) our core's s_of is its spot at its last step, `dt0` ago (the game's drawer and
-	# the pick-up carry it on from there): rows go in, and are compared, at the host's spot at that
-	# moment, else every row we put in is drawn up to a step's way ahead (measured: most of the
-	# re-placed rows were "ahead by < 20 cm")
+	if script and _sw_hold_as_host(path, _sw_wflags, length, ss, vs, rs, b + want_k[0] if not want.is_empty() else -1):
+		hi = maxf(length - 0.005, 0.0)   # held: our core passes nothing on, the front row at the host's spot
+	# (script) our core's s_of is its spot at its last step, `dt0` ago (the game's drawer and the pick-up carry
+	# it on from there): rows go in, and are compared, at the host's spot at that moment, else every row we put
+	# in is drawn up to a step's way ahead
 	var dt0 := -1.0
-	if lean and core_now and st_exact and cnt + want.size() > 0:
+	if script and core_now and ours.size() + want.size() > 0:
 		dt0 = maxf(float(run.lead_seconds(Engine.get_physics_interpolation_fraction(), mp.belt_tick())), 0.0)
 		if dt0 > ST_STEP_MAX:
 			dt0 = 0.0   # not stepping now (asleep): it stands where it is put
-	# (2026-11-16, st_defer) near our player our core's rows are re-placed right after our core stepped:
-	# a row put in moves at the next step only from when it went in, so a row put in `dt0` after the
-	# step is a step's way off one way or the other until put in again (21 cm at 3.22 m/s).
-	# A/B 2026-11-16 (fresh session, 20 s each, one run): off 3.69 / 13.7 cm (gap near mean / p95),
-	# 1 (all of the core part waits) 3.26 / 11.6 cm but 5 % of the drawn rows missing in our core and
-	# word cost p99 1.46 ms, 2 (rows our core lacks at once, re-placing waits) 4.33 / 14.1, p99 1.70 ms
 	var deferred := false
 	if st_defer > 0 and not core_only and near_me and dt0 > ST_DEFER_DT:
-		_sw_defer[id] = [path, seqs, ss, vs, rs, b, ago, keep, me_at, nearw, near_in, _sw_disp(), _sw_wflags]
+		_sw_defer[id] = [path, seqs, ss, vs, rs, b, ago, keep, near_me, _sw_disp(), _sw_wflags]
 		deferred = true
 	# where each wanted row is drawn now on the host's motion (no glide), its speed
 	var tgt := PackedFloat32Array()
 	var tv := PackedFloat32Array()
-	# (st_ins_now) where a row goes IN: the host's spot now. A row put in moves at our core's next step
-	# only from the moment it went in (measured: rows put in at the spot of our core's last step stood
-	# there through the next step, one step behind the host after it: 21 cm at 3.22 m/s); compared
-	# (tgt) still at our core's last step, as s_of is
+	# (st_ins_now) where a row goes IN: the host's spot now. A row put in moves at our core's next step only
+	# from the moment it went in; compared (tgt) still at our core's last step, as s_of is
 	var tin := tgt
 	var ins_now := st_ins_now and dt0 > 0.0
-	# (1.0.9, st_ins_step) a row put in skips our core's next step: in one full step ahead of the
+	# (st_ins_step) a row put in skips our core's next step: in one full step ahead of the
 	# host's spot at our core's last step, it is at the host's spot after that step
 	var ins_step := st_ins_step and not ins_now and dt0 >= 0.0 and core_now
 	var step_s := float(run.last_dt) if ins_step else 0.0
@@ -4203,8 +3670,8 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 		tin = tgt
 	var tq := Time.get_ticks_usec()
 	_us_want += tq - tp
-	if script and not core_only and table != null and is_instance_valid(table):
-		# (script replay) the table first: what is drawn; an item waiting for its row goes this frame
+	if script and not core_only and is_instance_valid(table):
+		# the table first: what is drawn; an item waiting for its row goes this frame
 		var disp := _sw_disp()
 		var la: Array = []
 		if not locals.is_empty():
@@ -4230,22 +3697,15 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 		return
 	if not script:
 		run.np_raw(true)   # our core's own spots below (not the host's motion)
-	var seam := {}
-	# (2026-11-16) near our player: the host's list whole (_sw_host_list), else as before
-	var hl := -1
-	if lean and near_me and st_hostlist == 1:
-		hl = _sw_host_list(path, run, want, tgt, tv, locals, hi, st_pick_off, seam, not (script and _sw_hidden(path)))
-		if hl == 1:
-			changed = true
+	var ev := not (script and _sw_hidden(path))
+	var changed := false
 	var refused := false
-	if hl < 0 and not (locals.is_empty() and ours == want):
+	var seam := {}
+	if not (locals.is_empty() and ours == want):
 		changed = true
-		if script:
-			var rf0 := int(_hm_now[1])
-			_sw_fix(path, run, want, want_k, ss, b, locals, hi, tin, tv, seam, lean and not near_me)
-			refused = int(_hm_now[1]) != rf0
-		else:
-			_sw_fix(path, run, want, want_k, ss, b, locals, hi)
+		var rf0 := int(_hm_now[1])
+		_sw_fix(path, run, want, want_k, ss, b, locals, hi, tin, tv, seam, script and not near_me)
+		refused = int(_hm_now[1]) != rf0
 	tq = Time.get_ticks_usec()
 	_us_fix += tq - tp
 	var held := int(run.count()) - int(seam.get("kept", 0))
@@ -4253,73 +3713,51 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 	_hm_now[3] += want.size()
 	if held < wanted:
 		_hm_now[2] += wanted - held
-	# rows our core has well behind where they are drawn: put there again (near the player
-	# the aim and the pick-up read our core's spot). (script) our core steps on its own: near the
-	# player its spot as the game draws it now against the table's.
-	var lim := (st_pick_off if lean else ST_PICK_OFF) if near_me else ST_STALE_M
-	var exact := script and near_me
-	var dt := 0.0
-	if exact and dt0 < 0.0 and int(run.count()) > 0:
-		dt = float(run.lead_seconds(Engine.get_physics_interpolation_fraction(), mp.belt_tick()))
-	var ev := not (script and _sw_hidden(path))
-	if lean and hl < 0 and not deferred:
+	# rows our core has well behind where they are drawn: put there again (near the player the aim and the
+	# pick-up read our core's spot)
+	var lim := ST_STALE_M
+	if near_me:
+		lim = st_pick_off if script else ST_PICK_OFF
+	if script and not deferred:
 		var rp0 := sw_reput
-		_sw_reput_lean(path, run, ours if not changed else PackedInt32Array([-1]), want, want_k, tgt, tv, ss, rs, b,
-			ago, keep, dt, hi, lim, exact and dt0 < 0.0, near_me, ev, tin)
+		if changed:
+			ours = _sw_list(run)
+		_sw_reput_rows(run, ours, want, tgt, tv, hi, lim, near_me, ev, tin)
 		if sw_reput != rp0:
 			changed = true
-		# (st_hostlist 2) a host row our core refused one by one (an overlap with ours, in jams): the
-		# host's list whole
-		if refused and near_me and st_hostlist == 2:
-			sw_hl_fix_refused += 1
-			if _sw_host_list(path, run, want, tgt, tv, locals, hi, lim, {}, ev) == 1:
-				changed = true
-	# every row of ours the host has, by number (a host row our core lacks must not stop the ones
-	# after it from being looked at)
-	var wmap := {}
-	if not lean:
+		# a host row our core refused one by one (an overlap with ours, in jams): the host's list whole
+		if refused and near_me and _sw_host_list(path, run, want, tgt, tv, locals, hi, lim, ev):
+			changed = true
+	elif not script:
+		var wmap := {}
 		for wj in want.size():
 			wmap[want[wj]] = wj
-	var r := 0
-	while not lean and r < int(run.count()):
-		# by place in the list: taking the front row off moves first() on
-		var i := int(run.first()) + r
-		r += 1
-		var q := int(run.seq_of(i))
-		var wv: Variant = wmap.get(q)
-		if wv == null:
-			continue
-		var wi := int(wv)
-		var s_host := tgt[wi]
-		var v := tv[wi]
-		var k := want_k[wi]
-		if script and s_host >= hi:
-			continue   # at the joint: our core hands it over by itself
-		if exact and dt > 0.0 and v > 0.0 and rs[b + k] > 0.0:
-			# (script) our core's s_of is its spot at its last step, `dt` ago (the game's drawer carries
-			# it on from there): the host's spot at that moment
-			var lead := minf(ago, ago + keep) - dt
-			s_host = ss[b + k] + (v * lead if lead < 0.0 else minf(v * lead, rs[b + k]))
-		s_host = clampf(s_host, 0.0, hi)
-		if absf(float(run.s_of(i)) - s_host) > lim:
-			var st: Variant = _sw_stat_of(q)
-			if st is Array:
-				_sw_drift(float(run.s_of(i)) - s_host, near_me)
-				if sw_tap.is_valid():
-					sw_tap.call("reput" if near_me else "reput_far", path, q, float(run.s_of(i)) - s_host)
-				_rm_row(run, i)
-				_sw_put(run, int(run.first()) + r - 1, s_host, v, q, st, ev)
-				sw_reput += 1
-				if script:
-					changed = true
+		var r := -1
+		while r + 1 < int(run.count()):
+			r += 1
+			# by place in the list: taking the front row off moves first() on
+			var i := int(run.first()) + r
+			var q := int(run.seq_of(i))
+			var wv: Variant = wmap.get(q)
+			if wv == null:
+				continue
+			var s_host := clampf(tgt[int(wv)], 0.0, hi)
+			var off := float(run.s_of(i)) - s_host
+			if absf(off) > lim:
+				var st: Variant = _sw_stat_of(q)
+				if st is Array:
+					_sw_drift(off, near_me)
+					_rm_row(run, i)
+					_sw_put(run, int(run.first()) + r, s_host, tv[int(wv)], q, st)
+					sw_reput += 1
 	tp = Time.get_ticks_usec()
 	_us_reput += tp - tq
 	for wj in want.size():
 		_sw_shown_now[want[wj]] = true
 	if script:
-		var aft: PackedInt32Array = ours if lean and not changed else (run.seqs() if int(run.count()) > 0 else PackedInt32Array())
-		if not lean or near_me:
-			_sw_after[id] = aft   # (lean) kept only near our player (_sw_apply)
+		var aft := _sw_list(run) if changed else ours
+		if near_me:
+			_sw_after[id] = aft   # (only near our player, see _sw_apply)
 		if _sw_core_at.size() > 60000:
 			_sw_core_at.clear()
 		for q in aft:
@@ -4363,7 +3801,7 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 				tab[o + 3] = 0.0
 				tab[o + 4] = 0.0
 				o += 5
-	_sw_after[id] = run.seqs() if int(run.count()) > 0 else PackedInt32Array()
+	_sw_after[id] = _sw_list(run)
 	run.np_raw(false)
 	tab.resize(o)
 	run.np_stream_set(tab, keep, true)
@@ -4371,11 +3809,12 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 
 
 var _sw_wflags := 0           # the flags of the word _sw_belt works on now (1 end held, 4 near, ...)
-var st_defer := 0             # test tools only: 0 = near our player our core's rows made the host's at once, 1 = all of it after our core's next step, 2 = re-placing only
+# test tools only (dev/mp_lagtest.gd): near our player our core's rows made the host's 0 = at once, 1 = after
+# our core's next step (a row put in moves at the next step only from when it went in), 2 = re-placing only
+var st_defer := 0
 const ST_DEFER_DT := 0.010    # s: later than this after our core's step, the core part waits for its next step
 const ST_DEFER_MAX := 120.0   # ms: done anyway after this long
-var _sw_defer := {}           # path instance id -> the belt's word part [path, seqs, ss, vs, rs, b, ago, keep, me_at, nearw, near_in, disp]
-var sw_deferred := 0          # test counter
+var _sw_defer := {}           # path instance id -> [path, seqs, ss, vs, rs, b, ago, keep, near our player, disp, flags]
 
 func _sw_defer_tick() -> void:
 	var disp := _sw_disp()
@@ -4384,68 +3823,47 @@ func _sw_defer_tick() -> void:
 	for id in _sw_defer.keys():
 		var e: Array = _sw_defer[id]
 		var p: Variant = e[0]
-		if p == null or not is_instance_valid(p) or not (p as Node).is_inside_tree():
+		if not is_instance_valid(p) or not (p as Node).is_inside_tree():
 			_sw_defer.erase(id)
 			continue
-		var dd := disp - float(e[11])
+		var dd := disp - float(e[9])
 		var d := float((p as Node).get("run").lead_seconds(frac, pf))
 		if d > ST_DEFER_DT and d <= ST_STEP_MAX and dd < ST_DEFER_MAX:
 			continue   # not stepped yet
 		_sw_defer.erase(id)
-		sw_deferred += 1
-		var tb := Time.get_ticks_usec()
-		_sw_wflags = int(e[12])
-		_sw_belt(p, e[1], e[2], e[3], e[4], int(e[5]), float(e[6]) + dd * 0.001, float(e[7]) - dd * 0.001, e[8], bool(e[9]),
-			int(e[10]), true)
-		_pc_add(1, Time.get_ticks_usec() - tb)
+		_sw_wflags = int(e[10])
+		_sw_belt(p, e[1], e[2], e[3], e[4], int(e[5]), float(e[6]) + dd * 0.001, float(e[7]) - dd * 0.001, e[8], true)
 
 
-# (script replay) our core hands nothing over this belt's end by itself while `on` (the host's words
-# move rows to the next belt): a step-early hand-over put our core's rows ahead of the host's at
-# joints. Off again: the game's own end state (its link).
-var st_hold := 3             # test tools only: 0 no holds, 1 belts near our player, 2 every belt with near words, 3 near our player while the host's front row stands at the end
-var st_core_ms := 250        # (script, lean) our core's rows of belts away from our player: made the host's this often (ms)
-# (2026-11-16) a belt away from our player whose core was made the host's this long ago gets it with
-# its word even when this frame's far-core budget (st_core_frame_us) is used up. A standing belt's word
-# comes every 2 s and the belts late in a word's order found the budget used up word after word: their
-# core never got the host's rows (gate: guest 635 hay wads on belts against the host's 763)
-var st_core_force_ms := 1000 # test tools only (0: as before, the budget alone)
-# (2026-11-16) (st_hold 3) belts away from our player held too while the host's end is held or its
-# front row stands at the end: else our core drains a jam the host has (rows standing at a full
-# machine) into our machine between two words of the belt (2 s): the rows were gone from our core
-var st_far_hold := true      # test tools only
-# (2026-11-16) a belt away from our player: a row of ours near its end, moving, that the host's word
-# has no more on this belt stays (our core hands it on by itself). The host handed it on a moment
-# before our core did and has it on a belt after this one, whose word comes up to 2 s later: taken
-# off here, it was gone from our core until then (gate: guest ~5 % short of the host's rows on
-# moving belts away from its player, most of them taken off at a belt's end)
-var st_end_keep := true      # test tools only
+const ST_CORE_MS := 250       # (script) our core's rows of belts away from our player: made the host's this often
+# ... and made so for sure after this long, even when this frame's budget (ST_CORE_FRAME_US) is used up: a
+# standing belt's word comes every 2 s, and the belts late in a word's order would never get the host's rows
+const ST_CORE_FORCE_MS := 1000
+# A belt away from our player: a row of ours near its end that the host's word has no more on this belt
+# stays, our core hands it on by itself. The host has it on a belt after this one, whose word comes up to 2 s
+# later: taken off here, it would be gone from our core until then.
 const ST_END_KEEP_M := 0.3   # m before the end (and past it) that such a row stays ...
 const ST_END_KEEP_S := 1.0   # ... or as far before it as the row goes in this time
 const ST_END_STAND_M := 0.45 # a standing one (the front of a queue): m before the end ...
 const ST_END_STAND_MS := 2500 # ... for this long at most (a far belt's word comes every 2 s)
-var sw_end_kept := 0         # test counter
 var _sw_core_due := {}       # path instance id -> msec its core rows were last made the host's
-var st_pick_off := ST_PICK_OFF   # (lean) test tools only: near our player, re-placed when further off than this
-var st_joint := false        # (lean) test tools only: a near row the host has at the joint, ours well behind: re-placed
-var st_exact := true         # test tools only: false = rows go in at the host's spot now (as in 51ccea6)
-var st_ins_step := false     # (1.0.9, exact) test tools only: rows go in one core step ahead (a row put in skips the next step)
-var st_ins_now := false      # (exact) test tools only: rows go IN at the host's spot now, compared at our core's last step (A/B: no gain)
+# test tools only (dev/mp_lagtest.gd):
+var st_pick_off := ST_PICK_OFF   # near our player, re-placed when further off than this
+var st_ins_step := false     # rows go in one core step ahead (a row put in skips the next step)
+var st_ins_now := false      # rows go IN at the host's spot now, compared at our core's last step
 const ST_STEP_MAX := 0.1     # s: a run whose last step is longer ago than this does not step now
 
-# (st_far_hold) a belt away from our player: held while the host's end is held (word flag 1) or the
-# host's front row (the word's first) stands at the end
-func _sw_far_hold(path: Node, flags: int, ss: PackedFloat32Array, vs: PackedFloat32Array, rs: PackedFloat32Array,
-		b: int, n: int) -> void:
-	var run: Variant = path.run
+
+# (script) Our core hands nothing over this belt's end by itself while the host's end is held (word flag 1) or
+# the host's front row (at index `at` of the word, -1 none) stands at the end: else it drains a jam the host
+# has, or passes on a row the host keeps there and that row looks like picked up. Off again: the game's own
+# end state. Returns whether it is held.
+func _sw_hold_as_host(path: Node, flags: int, length: float, ss: PackedFloat32Array, vs: PackedFloat32Array,
+		rs: PackedFloat32Array, at: int) -> bool:
 	var on := (flags & 1) != 0
-	if not on and n > 0:
-		var ln := float(run.length())
-		on = ln > 0.0 and (rs[b] <= 0.005 or vs[b] <= 0.0) and ss[b] >= ln - 0.5
-	_sw_hold(path, run, on)
-
-
-func _sw_hold(path: Node, run: Variant, on: bool) -> void:
+	if not on and at >= 0 and length > 0.0:
+		on = (rs[at] <= 0.005 or vs[at] <= 0.0) and ss[at] >= length - 0.5
+	var run: Variant = path.run
 	var id := path.get_instance_id()
 	if on:
 		if not _sw_held.has(id):
@@ -4459,30 +3877,24 @@ func _sw_hold(path: Node, run: Variant, on: bool) -> void:
 			path.call("_sync_run_links")   # the game's own state (it may have changed meanwhile)
 		elif bool(run.end_held) != bool(e[1]):
 			run.set_end_held(bool(e[1]))
+	return on
 
 
-# (lean) _sw_belt's re-placing on the core's list as two arrays (seqs, positions): a row of ours
-# whose spot is further than `lim` from the host's goes there again (remove + insert at its place).
-# cur: the core's list when nothing changed it since it was read ([-1]: read it again).
-func _sw_reput_lean(path: Node, run: Variant, cur: PackedInt32Array, want: PackedInt32Array, want_k: PackedInt32Array,
-		tgt: PackedFloat32Array, tv: PackedFloat32Array, ss: PackedFloat32Array, rs: PackedFloat32Array, b: int,
-		ago: float, keep: float, dt: float, hi: float, lim: float, exact: bool, near_me: bool, ev: bool,
-		tin := PackedFloat32Array()) -> void:
+# (script) a row of ours (cur: our core's list) whose spot is further than `lim` from the host's goes there
+# again (remove + insert at its place)
+func _sw_reput_rows(run: Variant, cur: PackedInt32Array, want: PackedInt32Array, tgt: PackedFloat32Array,
+		tv: PackedFloat32Array, hi: float, lim: float, near_me: bool, ev: bool, tin: PackedFloat32Array) -> void:
 	var n := int(run.count())
 	if n == 0 or want.is_empty():
 		return
-	if cur.size() == 1 and cur[0] == -1:
-		cur = run.seqs()
 	var pos: PackedFloat64Array = run.positions()
 	if cur.size() != n or pos.size() != n:
 		return
 	var same := cur == want
-	var now_in := tin.size() == tgt.size() and tin != tgt   # (st_ins_now) rows go in at the host's spot now
 	var wmap := {}
 	if not same:
 		for wj in want.size():
 			wmap[want[wj]] = wj
-	var script := _sw_script
 	for r in n:
 		var q := cur[r]
 		var wi := r
@@ -4491,58 +3903,35 @@ func _sw_reput_lean(path: Node, run: Variant, cur: PackedInt32Array, want: Packe
 			if wv == null:
 				continue
 			wi = int(wv)
-		var s_host := tgt[wi]
-		var v := tv[wi]
-		var k := want_k[wi]
-		if script and s_host >= hi:
-			# at the joint: our core hands it over by itself; (st_joint) unless it is well behind there
-			if not (st_joint and near_me and pos[r] < hi - lim):
-				continue
-		if exact and dt > 0.0 and v > 0.0 and rs[b + k] > 0.0:
-			# (script) our core's s_of is its spot at its last step, `dt` ago (the game's drawer carries
-			# it on from there): the host's spot at that moment
-			var lead := minf(ago, ago + keep) - dt
-			s_host = ss[b + k] + (v * lead if lead < 0.0 else minf(v * lead, rs[b + k]))
-		s_host = clampf(s_host, 0.0, hi)
+		if tgt[wi] >= hi:
+			continue   # at the joint: our core hands it over by itself
+		var s_host := clampf(tgt[wi], 0.0, hi)
 		if absf(pos[r] - s_host) <= lim:
 			continue
 		var st: Variant = _sw_stat_of(q)
 		if not (st is Array):
 			continue
 		_sw_drift(pos[r] - s_host, near_me)
-		if sw_tap.is_valid():
-			sw_tap.call("reput" if near_me else "reput_far", path, q, pos[r] - s_host)
-		if near_me and st_rebuild and _sw_rebuild(path, run, cur, pos, same, wmap, want_k, tgt, tv, ss, rs, b, ago, keep, dt,
-				hi, exact, ev, tin):
+		if near_me and _sw_rebuild(run, cur, pos, same, wmap, tgt, tv, hi, ev, tin):
 			sw_reput += 1
 			return
 		var n0 := int(run.count())
 		_rm_row(run, int(run.first()) + r)
-		_sw_put(run, int(run.first()) + r, clampf(tin[wi], 0.0, hi) if now_in else s_host, v, q, st, ev)
+		_sw_put(run, int(run.first()) + r, clampf(tin[wi], 0.0, hi), tv[wi], q, st, ev)
 		sw_reput += 1
 		if int(run.count()) != n0:
 			return   # it did not go back in: the places after it moved
 
 
-# (2026-11-15, script, near our player) a row put back INTO a moving group of our core's list came out
-# where the group's offset plus the spot we gave says (measured: a row at s 4.27 on a 3.3 m belt, its
-# neighbour at -1.0; most of "our core ahead near the belt's end"). So near our player the whole list
-# goes in again, front first, each row at the host's spot (a list put in from empty keeps each spot).
-# Rows the host does not have (our catches, seam rows) stay where they are. False: not done (a row's
-# fields not known).
-var st_rebuild := true        # test tools only: false = near our player one row at a time (as before)
-var st_spacing := true        # test tools only: false = rows put in again may be closer than the host has them
-# (A/B/A 2026-11-16, one long session, 20 s each: st_spacing + st_hold 3 + st_hostlist 2 on / all off / on:
-# core gap near p95 15.7 / 23.3 / 6.4 cm; off brings back "same end g0 behind" (rows of a jam behind), 1375 rows)
-var sw_rebuilds := 0          # test counter
-
-func _sw_rebuild(path: Node, run: Variant, cur: PackedInt32Array, pos: PackedFloat64Array, same: bool, wmap: Dictionary,
-		want_k: PackedInt32Array, tgt: PackedFloat32Array, tv: PackedFloat32Array, ss: PackedFloat32Array,
-		rs: PackedFloat32Array, b: int, ago: float, keep: float, dt: float, hi: float, exact: bool, ev: bool,
-		tin: PackedFloat32Array) -> bool:
+# (script, near our player) A row put back INTO a moving group of our core's list comes out where the group's
+# offset plus the spot we gave says, not at that spot. So the whole list goes in again, front first, each row
+# at the host's spot (a list put in from empty keeps each spot). Rows the host does not have (our catches,
+# seam rows) stay where they are. False: not done (a row's fields not known).
+func _sw_rebuild(run: Variant, cur: PackedInt32Array, pos: PackedFloat64Array, same: bool, wmap: Dictionary,
+		tgt: PackedFloat32Array, tv: PackedFloat32Array, hi: float, ev: bool, tin: PackedFloat32Array) -> bool:
 	var n := cur.size()
 	var f := int(run.first())
-	var now_in := tin.size() == tgt.size() and tin != tgt
+	var now_in := tin != tgt
 	# (st_ins_now) a row kept where our core has it goes in where our core draws it now
 	var dtn := 0.0
 	if now_in:
@@ -4567,27 +3956,20 @@ func _sw_rebuild(path: Node, run: Variant, cur: PackedInt32Array, pos: PackedFlo
 		var s: float
 		var v: float
 		if wi < 0 or tgt[wi] >= hi:
-			# not the host's (yet), or at the joint (our core hands it over by itself, as _sw_reput_lean
-			# leaves it): where our core has it
+			# not the host's (yet), or at the joint (our core hands it over by itself): where our core has it
 			s = pos[r]
 			v = maxf(float(run.speed_of(f + r)), 0.0) if wi < 0 else tv[wi]
-			if now_in and dtn > 0.0:
+			if dtn > 0.0:
 				var cv := maxf(float(run.speed_of(f + r)), 0.0)
 				if cv > 0.0:
 					s = minf(s + minf(cv * dtn, maxf(float(run.row_room(f + r)), 0.0)), maxf(hi, pos[r]))
 		else:
-			s = tin[wi] if now_in else tgt[wi]
+			s = clampf(tin[wi], 0.0, hi)
 			v = tv[wi]
-			var k := want_k[wi]
-			if exact and dt > 0.0 and v > 0.0 and rs[b + k] > 0.0:
-				var lead := minf(ago, ago + keep) - dt
-				s = ss[b + k] + (v * lead if lead < 0.0 else minf(v * lead, rs[b + k]))
-			s = clampf(s, 0.0, hi)
-		if st_spacing and wi >= 0:
-			# (2026-11-16) never closer to the row ahead than the host has them (a row kept where our
-			# core has it at the joint, behind the host's spot, and the next one at the host's spot
-			# overlapped: measured rows 4 cm apart in a jam the host had 29 cm apart; our core then
-			# moved the rows behind as a group past the host's standing ones)
+		if wi >= 0:
+			# never closer to the row ahead than the host has them: a row kept where our core has it at the joint,
+			# behind the host's spot, and the next one at the host's spot would overlap, and our core then moves
+			# the rows behind as a group past the host's standing ones
 			var th := tgt[wi]
 			if prev_t != INF and prev_t >= th:
 				s = minf(s, prev - (prev_t - th))
@@ -4602,33 +3984,23 @@ func _sw_rebuild(path: Node, run: Variant, cur: PackedInt32Array, pos: PackedFlo
 		_rm_row(run, i)
 	for r in n:
 		_sw_put(run, int(run.first()) + r, to_s[r], to_v[r], cur[r], sts[r], ev)
-	sw_rebuilds += 1
 	return true
 
 
-# (2026-11-16, script, lean, near our player) our core's list made the HOST's in one go: the host's
-# rows in its order at its spots (tgt), the ones our core lacks put in, the ones the host does not
-# have dropped (our catches and rows our core handed over the joint a step early stay where they
-# are). Only when the list differs (rows / order) or a row is further off than `lim`; then the whole
-# list goes out and in again front first (one by one a front row put in among ours was refused as
-# an overlap in jams, and a row put into a moving group comes out at the group's offset).
-# -1: not done (a row's fields not known: the old path), 0: as the host's already, 1: rebuilt.
-const ST_START_S := 0.215     # the stock core does not hold a row further back than this at a belt's start (measured)
-# st_hostlist (test tools only): 0 = _sw_fix + _sw_reput_lean near our player (as before); 1 = the host's
-# list whole on every word (A/B 2026-11-16, one session: core gap near p95 20.5 vs 14.1 cm: every list
-# put in again costs each row up to a step, 4.6x the rebuilds); 2 = only after _sw_fix had a row refused
-var st_hostlist := 2
-var sw_hl_fix_refused := 0   # test counter: words where _sw_fix had a row refused near our player
-var sw_hostlists := 0        # test counter: lists made the host's whole
-var sw_hl_refused := 0       # test counter: rows the core did not take back in
+# (script, near our player) Our core's list made the HOST's in one go, for when it refused a row one by one: the
+# host's rows in its order at its spots (tgt), the ones our core lacks put in, the ones the host does not have
+# dropped (our catches and rows our core handed over the joint a step early stay where they are). Only when the
+# list differs (rows / order) or a row is further off than `lim`; then the whole list goes out and in again
+# front first. True: rebuilt.
+const ST_START_S := 0.215     # the stock core does not hold a row further back than this at a belt's start
 
 func _sw_host_list(path: Node, run: Variant, want: PackedInt32Array, tgt: PackedFloat32Array, tv: PackedFloat32Array,
-		locals: PackedInt32Array, hi: float, lim: float, seam: Dictionary, ev: bool) -> int:
+		locals: PackedInt32Array, hi: float, lim: float, ev: bool) -> bool:
 	var n := int(run.count())
-	var cur: PackedInt32Array = run.seqs() if n > 0 else PackedInt32Array()
+	var cur := _sw_list(run)
 	var pos: PackedFloat64Array = run.positions() if n > 0 else PackedFloat64Array()
 	if cur.size() != n or pos.size() != n:
-		return -1
+		return false
 	var f := int(run.first())
 	var idx := {}   # seq -> place in our list
 	for r in n:
@@ -4638,16 +4010,12 @@ func _sw_host_list(path: Node, run: Variant, want: PackedInt32Array, tgt: Packed
 		wset[q] = true
 	# rows of ours that are not the host's and stay where they are, front first
 	var stay := PackedInt32Array()
-	var kept := 0
 	for r in n:
 		var q := cur[r]
 		if wset.has(q):
 			continue
-		if locals.has(q):
+		if locals.has(q) or (pos[r] < ST_SEAM_M and _sw_on_up(path, q)):
 			stay.append(r)
-		elif pos[r] < ST_SEAM_M and _sw_on_up(path, q):
-			stay.append(r)
-			kept += 1
 	var out_q := PackedInt32Array()
 	var out_s := PackedFloat32Array()
 	var out_v := PackedFloat32Array()
@@ -4655,7 +4023,6 @@ func _sw_host_list(path: Node, run: Variant, want: PackedInt32Array, tgt: Packed
 	var p := 0
 	var prev := INF
 	var prev_t := INF
-	var skip := 0
 	for wi in want.size():
 		var q := want[wi]
 		var s := tgt[wi]
@@ -4664,8 +4031,7 @@ func _sw_host_list(path: Node, run: Variant, want: PackedInt32Array, tgt: Packed
 		if s >= hi:
 			# at the joint: where our core has it (it hands it over by itself), unless well behind
 			if r < 0:
-				if _sw_on_down(path, q):
-					skip += 1   # our core has it on the next belt already: it stays there
+				if _sw_on_down(path, q):   # our core has it on the next belt already: it stays there
 					continue
 				s = hi
 			else:
@@ -4679,10 +4045,9 @@ func _sw_host_list(path: Node, run: Variant, want: PackedInt32Array, tgt: Packed
 			prev = out_s[out_s.size() - 1]
 			prev_t = INF
 			p += 1
-		if st_spacing:
-			if prev_t != INF and prev_t >= tgt[wi]:
-				s = minf(s, prev - (prev_t - tgt[wi]))   # never closer than the host has them (_sw_rebuild)
-			prev_t = tgt[wi]
+		if prev_t != INF and prev_t >= tgt[wi]:
+			s = minf(s, prev - (prev_t - tgt[wi]))   # never closer than the host has them (_sw_rebuild)
+		prev_t = tgt[wi]
 		s = minf(s, prev)   # front first: never past the row ahead
 		prev = s
 		if r < 0 or (absf(pos[r] - s) > lim and not (s < ST_START_S and pos[r] >= s and pos[r] <= ST_START_S + 0.01)):
@@ -4696,15 +4061,13 @@ func _sw_host_list(path: Node, run: Variant, want: PackedInt32Array, tgt: Packed
 		out_v.append(maxf(float(run.speed_of(f + stay[p])), 0.0))
 		prev = out_s[out_s.size() - 1]
 		p += 1
-	seam["kept"] = kept
-	seam["skip"] = skip
 	if not need and out_q == cur:
-		return 0
+		return false
 	var sts: Array = []
 	for q in out_q:
 		var st: Variant = _sw_stat_of(q)
 		if not (st is Array):
-			return -1
+			return false
 		sts.append(st)
 	var oset := {}
 	for q in out_q:
@@ -4712,8 +4075,6 @@ func _sw_host_list(path: Node, run: Variant, want: PackedInt32Array, tgt: Packed
 	for r in n:
 		var q := cur[r]
 		if not oset.has(q):
-			if sw_tap.is_valid():
-				sw_tap.call("rm", path, q, pos[r])
 			sw_removed += 1
 			_sw_forget(q, path)
 			_sw_gone[q] = [Engine.get_process_frames(), Time.get_ticks_msec()]
@@ -4724,32 +4085,28 @@ func _sw_host_list(path: Node, run: Variant, want: PackedInt32Array, tgt: Packed
 		if not idx.has(q):
 			_sw_take_elsewhere(path, q)
 			sw_inserted += 1
-			var gone: Variant = _sw_gone.get(q)
-			if gone is Array:
-				if int(gone[0]) != Engine.get_process_frames() and Time.get_ticks_msec() - int(gone[1]) <= 1000:
-					sw_blinks += 1
-				_sw_gone.erase(q)
-		var c0 := int(run.count())
-		_sw_put(run, int(run.first()) + c0, out_s[j], out_v[j], q, sts[j], ev)   # at the back: front first
-		if int(run.count()) == c0:
-			sw_hl_refused += 1
-	sw_hostlists += 1
-	return 1
+			_sw_note_back(q)
+		_sw_put(run, int(run.first()) + int(run.count()), out_s[j], out_v[j], q, sts[j], ev)   # at the back: front first
+	return true
 
 
-# The belt's own surface (it scrolls at the belt speed, or shows stopped while the belt is jammed
-# or held by a machine): as the host's. Our runs never step, so the game's own stall check sees no
-# row move and stopped every busy belt after 0.35 s (measured, see the work log step 86); the
-# host's state goes with each word (flag 16), and the stall clock is set so the check agrees with
-# it until the next word (far belts: 2 s later).
-var st_deck := true
+# row q goes in again: drawn gone in between when it was a word of an earlier frame that took it off
+func _sw_note_back(q: int) -> void:
+	var gone: Variant = _sw_gone.get(q)
+	if gone == null:
+		return
+	if int(gone[0]) != Engine.get_process_frames() and Time.get_ticks_msec() - int(gone[1]) <= 1000:
+		sw_blinks += 1
+	_sw_gone.erase(q)
 
+
+# The belt's own surface (it scrolls at the belt speed, or shows stopped while the belt is jammed or held by a
+# machine): as the host's. The game's own stall check goes by our core's rows, so the host's state goes with
+# each word (flag 16), and the stall clock is set so the check agrees with it until the next word.
 var _deck_ok := {}            # path instance id -> -1 no deck fields, 0 held at the last word, else msec of the last write
-const ST_DECK_MS := 500       # (lean) a belt that is not held: its deck written at most this often
+const ST_DECK_MS := 500       # (script) a belt that is not held: its deck written at most this often
 
 func _sw_deck(path: Node, flags: int) -> void:
-	if not st_deck:
-		return
 	var id := path.get_instance_id()
 	var okv: Variant = _deck_ok.get(id)
 	if okv == null:
@@ -4759,8 +4116,8 @@ func _sw_deck(path: Node, flags: int) -> void:
 		return
 	var held := (flags & 16) != 0
 	var now := Time.get_ticks_msec()
-	if _sw_script and st_lean and not held and int(okv) > 0 and now - int(okv) < ST_DECK_MS:
-		return   # (lean) not held, written a moment ago: the stall clock we set holds 5 s
+	if _sw_script and not held and int(okv) > 0 and now - int(okv) < ST_DECK_MS:
+		return   # not held, written a moment ago: the stall clock we set holds 5 s
 	_deck_ok[id] = 0 if held else now
 	path.set("_stall_time", 1.0 if held else -5.0)
 	if bool(path.get("_deck_held_by_machine")):
@@ -4772,72 +4129,48 @@ func _sw_deck(path: Node, flags: int) -> void:
 
 # Rows our core lost since our last word for this belt, not by our hand: our player took them (the
 # carry tool takes the row, its item is noticed a moment later): not put back for TAKEN_MS.
-func _sw_lost_rows(path: Node, have: Dictionary = {}) -> void:
-	var was: Variant = _sw_after.get(path.get_instance_id())
-	if not (was is PackedInt32Array) or (was as PackedInt32Array).is_empty():
+func _sw_lost_rows(path: Node) -> void:
+	var id := path.get_instance_id()
+	var was: PackedInt32Array = _sw_after.get(id, PackedInt32Array())
+	if was.is_empty():
 		return
-	# lean: the core's list as it is (no Dictionary), and nothing to do when it is the same as after
-	# our last word, or (script) when the belt is not near our player
-	var lean := st_lean and have.is_empty()
-	var cur := PackedInt32Array()
-	var hv := have
-	if hv.is_empty():
-		var run: Variant = path.run
-		if int(run.count()) > 0:
-			cur = run.seqs()
-		if lean:
-			if cur == was:
-				return   # the same rows as after our last word: none lost
-		else:
-			hv = {}
-			for q in cur:
-				hv[q] = true
+	var cur := _sw_list(path.run)
+	if cur == was:
+		return
+	_sw_after[id] = cur
 	var tnow := Time.get_ticks_msec()
 	if _taken.size() > 64:
 		for t0 in _taken.keys():
 			if tnow - int(_taken[t0]) >= TAKEN_MS:
 				_taken.erase(t0)
-	var dn_seqs: Variant = null   # (script replay) our core hands rows over joints itself
-	var near := true
 	if _sw_script:
 		# our core moves rows on by itself; only our player takes rows, and only near it
-		var me: Variant = world.get("player") if world != null and is_instance_valid(world) else null
-		near = me != null and is_instance_valid(me) and _near(path, [(me as Node3D).global_position], ST_PICK_M)
-		if lean and not near:
-			_sw_after[path.get_instance_id()] = cur
+		var me: Variant = world.get("player") if is_instance_valid(world) else null
+		if not is_instance_valid(me) or not _near(path, [(me as Node3D).global_position], ST_PICK_M):
 			return
-	for q0 in was:
-		if not (cur.has(q0) if lean else hv.has(q0)) and q0 < ST_LOCAL_SEQ:
-			if _sw_script:
-				if not near:
-					continue
-				if _sw_gone.has(q0):
-					continue   # our own list sync took it off (on another belt it had gone on to)
-				var at0: Variant = _sw_core_at.get(q0)
-				if at0 != null and int(at0) != path.get_instance_id():
-					continue   # a later word saw it on another belt of ours
-				if dn_seqs == null:
-					dn_seqs = _sw_down_seqs(path)
-				if (dn_seqs as PackedInt32Array).has(q0):
-					sw_handed += 1
-					continue
-				# maybe our player took it (mp_props tells note_taken a moment later): not drawn, not
-				# put back for ST_SUSPECT_MS
-				_sw_suspect[q0] = tnow
-				sw_suspect += 1
-				if table != null and is_instance_valid(table):
-					table.call("taken", q0)
-				if sw_tap.is_valid():
-					sw_tap.call("vanish", path, q0, 0.0)
-				continue
+	var dn_seqs: Variant = null   # read when first needed
+	for q in was:
+		if cur.has(q) or q >= ST_LOCAL_SEQ:
+			continue
+		if not _sw_script:
 			_hm_now[0] += 1
-			if not _taken.has(q0):
-				_taken[q0] = tnow
-				if _sw_script and table != null and is_instance_valid(table):
-					table.call("taken", q0)
-			if sw_tap.is_valid():
-				sw_tap.call("vanish", path, q0, 0.0)
-	_sw_after[path.get_instance_id()] = cur if lean else PackedInt32Array(hv.keys())
+			if not _taken.has(q):
+				_taken[q] = tnow
+			continue
+		if _sw_gone.has(q):
+			continue   # our own list sync took it off (on another belt it had gone on to)
+		var at: Variant = _sw_core_at.get(q)
+		if at != null and int(at) != id:
+			continue   # a later word saw it on another belt of ours
+		if dn_seqs == null:
+			dn_seqs = _sw_down_seqs(path)
+		if (dn_seqs as PackedInt32Array).has(q):
+			continue   # our core handed it over the joint
+		# maybe our player took it (mp_props tells note_taken a moment later): not drawn, not put back for
+		# ST_SUSPECT_MS
+		_sw_suspect[q] = tnow
+		if is_instance_valid(table):
+			table.taken(q)
 
 
 # (script replay) we took row q off our core's belt `path`: the belt our last word saw it on (it
@@ -4865,7 +4198,7 @@ func _sw_stays_at_end(path: Node, run: Variant, i: int, to_end: float) -> bool:
 		return false
 	var v := float(run.speed_of(i))
 	if v > 0.0:
-		return st_end_keep and not bool(run.end_held) and to_end <= maxf(ST_END_KEEP_M, v * ST_END_KEEP_S) \
+		return not bool(run.end_held) and to_end <= maxf(ST_END_KEEP_M, v * ST_END_KEEP_S) \
 				and not _sw_next_paths(path).is_empty()
 	return to_end <= ST_END_STAND_M and not _sw_next_paths(path).is_empty() and _sw_stand_ok(path, int(run.seq_of(i)))
 
@@ -4926,7 +4259,6 @@ func _sw_take_elsewhere(path: Node, q: int) -> void:
 			continue
 		while at >= 0:
 			_rm_row(r, int(r.first()) + at)
-			sw_moved += 1
 			at = ss.rfind(q, at - 1) if at > 0 else -1
 		var aft: Variant = _sw_after.get(p.get_instance_id())
 		if aft is PackedInt32Array:
@@ -4958,11 +4290,11 @@ func _sw_down_seqs(path: Node) -> PackedInt32Array:
 func _sw_next_paths(path: Node) -> Array:
 	var out: Array = []
 	var dn: Variant = path.get("downstream")
-	if dn != null and is_instance_valid(dn) and dn != path and ("run" in dn):
+	if is_instance_valid(dn) and dn != path and ("run" in dn):
 		out.append(dn)
 	for k in (_down.get(_key_of(path), []) as Array):
 		var p: Variant = _paths.get(k)
-		if p != null and is_instance_valid(p) and p != path and not out.has(p):
+		if is_instance_valid(p) and p != path and not out.has(p):
 			out.append(p)
 	return out
 
@@ -4971,7 +4303,7 @@ func _sw_next_paths(path: Node) -> Array:
 # itself a step before the host did)
 func _sw_on_down(path: Node, q: int) -> bool:
 	var dn: Variant = path.get("downstream")
-	if dn == null or not is_instance_valid(dn) or dn == path or not ("run" in dn):
+	if not is_instance_valid(dn) or dn == path or not ("run" in dn):
 		return false
 	var r: Variant = dn.run
 	var n := int(r.count()) if r != null else 0
@@ -4987,7 +4319,7 @@ func _sw_on_down(path: Node, q: int) -> bool:
 # (script replay) the host still has row q on the belt before this one (the table's last word for
 # it, or a row it keeps drawn over the joint): our core handed it on a step early
 func _sw_on_up(path: Node, q: int) -> bool:
-	if table == null or not is_instance_valid(table):
+	if not is_instance_valid(table):
 		return false
 	var wh: Variant = table.get("_where")
 	if not (wh is Dictionary):
@@ -5001,12 +4333,12 @@ func _sw_on_up(path: Node, q: int) -> bool:
 # our core's list made the host's: rows it does not have go, missing ones are put in at the
 # host's spot, in the host's order (our own catches stay where they are)
 func _sw_fix(path: Node, run: Variant, want: PackedInt32Array, want_k: PackedInt32Array, ss: PackedFloat32Array, b: int,
-		locals: PackedInt32Array, hi: float, tgt := PackedFloat32Array(), tv := PackedFloat32Array(), seam := {},
-		far := false) -> void:
+		locals: PackedInt32Array, hi: float, tgt: PackedFloat32Array, tv: PackedFloat32Array, seam: Dictionary,
+		far: bool) -> void:
 	# (script replay) tgt / tv: where each wanted row is now and its speed (our core keeps stepping);
 	# seam gets "kept" / "skip": rows at a joint our core has on the other belt than the host
-	# far: a belt away from our player (st_end_keep)
-	var script := tgt.size() == want.size() and tv.size() == want.size() and _sw_script
+	# far: a belt away from our player (_sw_stays_at_end)
+	var script := _sw_script
 	var ev := not (script and _sw_hidden(path))
 	var wset := {}
 	for q in want:
@@ -5030,17 +4362,13 @@ func _sw_fix(path: Node, run: Variant, want: PackedInt32Array, want_k: PackedInt
 			var stays := false
 			if s < ST_SEAM_M and _sw_on_up(path, q):
 				stays = true
-				sw_seam_kept += 1
 				seam["kept"] = int(seam.get("kept", 0)) + 1
 			elif far and _sw_stays_at_end(path, run, i, hi - s):
 				stays = true
-				sw_end_kept += 1
 			if stays:
 				keep[q] = true
 				seen[q] = true
 				continue
-		if sw_tap.is_valid():
-			sw_tap.call("rm", path, q, float(run.s_of(i)))
 		_rm_row(run, i)   # not the host's (any more), or twice
 		sw_removed += 1
 		if script:
@@ -5060,8 +4388,6 @@ func _sw_fix(path: Node, run: Variant, want: PackedInt32Array, want_k: PackedInt
 			order.append(q)
 	if left != order:
 		sw_rebuilt += 1
-		if sw_tap.is_valid():
-			sw_tap.call("rebuild", path, left.size(), 0.0)
 		for i in range(f + cnt - 1, f - 1, -1):
 			if not keep.has(int(run.seq_of(i))):
 				_rm_row(run, i)
@@ -5079,7 +4405,6 @@ func _sw_fix(path: Node, run: Variant, want: PackedInt32Array, want_k: PackedInt
 			at += 1
 			continue
 		if script and s >= hi - ST_SEAM_M and _sw_on_down(path, q):
-			sw_seam_skip += 1
 			seam["skip"] = int(seam.get("skip", 0)) + 1
 			continue   # our core has it on the next belt already: it stays there
 		# our own catches stay where they are: a new row goes behind the ones further on
@@ -5092,14 +4417,7 @@ func _sw_fix(path: Node, run: Variant, want: PackedInt32Array, want_k: PackedInt
 			_sw_take_elsewhere(path, q)
 		_sw_put(run, at, s, tv[wi] if script else 0.0, q, st, ev)
 		sw_inserted += 1
-		var gone: Variant = _sw_gone.get(q)
-		if gone is Array:
-			# taken off by an earlier word (another frame), back now: drawn gone in between
-			if int(gone[0]) != Engine.get_process_frames() and Time.get_ticks_msec() - int(gone[1]) <= 1000:
-				sw_blinks += 1
-			_sw_gone.erase(q)
-		if sw_tap.is_valid():
-			sw_tap.call("ins", path, q, s)
+		_sw_note_back(q)
 		at += 1
 
 

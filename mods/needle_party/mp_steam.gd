@@ -1,19 +1,12 @@
-# Steam side of the multiplayer mod.
-#
-# Older demos shipped without the Steam API, so the mod loads the GodotSteam
-# GDExtension at runtime (GDExtensionManager.load_extension) and initialises
-# Steam under the demo's app id. The full game and newer demos bring Steam
-# themselves; then the mod reuses the session the game already started. That buys us Steam's relay network: players
-# connect through Steam instead of a direct IP, so nobody has to open a port,
-# and friends can be invited straight from the Steam overlay.
+# Steam side of the multiplayer mod: players connect over Steam's relay network, so nobody has to
+# open a port, and friends can be invited from Steam. The full game and newer demos start Steam
+# themselves and the mod uses that session; for older demos it loads the GodotSteam GDExtension.
 extends Node
 
 const DEMO_APP_ID := 5165210  # Find The Needle Demo
 const FULL_APP_ID := 5160800  # Find The Needle (full game)
 
-# Worked out in setup(): the full game and newer demos start Steam themselves
-# through their SteamLink autoload, so the mod uses whatever app id the game
-# runs under instead of forcing the demo's.
+# worked out in setup(): what the game itself runs under
 var APP_ID := DEMO_APP_ID
 
 var available := false      # extension loaded and Steam initialised
@@ -22,14 +15,12 @@ var steam: Object = null
 var steam_id := 0
 var persona := ""
 var lobby_id := 0
-var lobby_owner := 0
 
 signal lobby_created(ok: bool, id: int)
 signal lobbies_found(rows: Array)
 signal lobby_joined(ok: bool, id: int, reason: String)
 signal join_requested(id: int)
 signal invite_received(inviter: int, id: int)
-signal lobby_members_changed()
 
 
 func setup(base_dir: String) -> Dictionary:
@@ -40,18 +31,14 @@ func setup(base_dir: String) -> Dictionary:
 	if not ClassDB.class_exists("SteamMultiplayerPeer") and not Engine.has_singleton("Steam"):
 		var path := base_dir + "/steam/godotsteam.gdextension"
 		if not FileAccess.file_exists(path):
-			load_status = "no encuentro %s" % path
-			return {"ok": false, "status": load_status}
+			return _setup_failed("no encuentro %s" % path)
 		var st: int = GDExtensionManager.load_extension(path)
 		if st != GDExtensionManager.LOAD_STATUS_OK and st != GDExtensionManager.LOAD_STATUS_ALREADY_LOADED:
-			load_status = "la librería de Steam no cargó (código %d)" % st
-			return {"ok": false, "status": load_status}
+			return _setup_failed("la librería de Steam no cargó (código %d)" % st)
 	if not Engine.has_singleton("Steam"):
-		load_status = "la librería cargó pero no registró Steam"
-		return {"ok": false, "status": load_status}
+		return _setup_failed("la librería cargó pero no registró Steam")
 	steam = Engine.get_singleton("Steam")
 	if _game_started_steam():
-		# the game's SteamLink already initialised Steam under its own app id;
 		# initialising again under another id would point Steam at the wrong game
 		print("[MPMod] steam: started by the game (app %d)" % APP_ID)
 	else:
@@ -64,8 +51,7 @@ func setup(base_dir: String) -> Dictionary:
 			code = int(res.get("status", -1))
 			verbal = str(res.get("verbal", ""))
 		if code != 0:
-			load_status = "Steam no arrancó: %s" % verbal
-			return {"ok": false, "status": load_status}
+			return _setup_failed("Steam no arrancó: %s" % verbal)
 	steam_id = int(steam.call("getSteamID"))
 	persona = str(steam.call("getPersonaName"))
 	available = true
@@ -74,6 +60,11 @@ func setup(base_dir: String) -> Dictionary:
 	_connect_signals()
 	set_process(true)
 	return {"ok": true, "status": load_status}
+
+
+func _setup_failed(text: String) -> Dictionary:
+	load_status = text
+	return {"ok": false, "status": text}
 
 
 func _ready() -> void:
@@ -88,14 +79,11 @@ func _process(_delta: float) -> void:
 
 # Steam's networking defaults, set before any connection is made.
 #
-# ICE off: connections go through Steam's relays only, never straight between
-# the two PCs. A player's crash dump put the crash some guests get a while
-# after joining on an assert in Steam's own ICE code (m_pTransportICE, in
-# steamnetworkingsockets_p2p_ice.cpp), and that takes the whole game down.
-# Relays cost a few ms and also keep everyone's IP address private.
+# ICE off: relays only, never straight between the two PCs. Steam's own ICE code crashed guests a
+# while after joining, and relays keep everyone's IP address private.
 #
-# A bigger send buffer: the world goes to a guest in one go and the default
-# 512 KB is less than a big yard, so Steam refused the rest of it.
+# A bigger send buffer: the world goes to a guest in one go, and Steam refuses what does not fit
+# into the default 512 KB.
 const SEND_BUFFER := 8 << 20
 # Steam's default limit of 256 KB/s per player is too little for a very big world. Not more than
 # this: Steam does not measure the line, and a burst has to fit through a home upload.
@@ -153,9 +141,8 @@ func _game_started_steam() -> bool:
 	return steam != null and bool(steam.call("isSteamRunning")) and int(steam.call("getSteamID")) != 0
 
 
-# Lets Steam identify the game when it is launched outside the Steam client.
-# Steam reads these the same way it reads a steam_appid.txt, and this way
-# nothing is written into the game folder.
+# Lets Steam identify the game when it is launched outside the Steam client, like a
+# steam_appid.txt but without writing into the game folder.
 func _set_app_id() -> void:
 	for key in ["SteamAppId", "SteamGameId"]:
 		if OS.get_environment(key) == "":
@@ -168,7 +155,6 @@ func _connect_signals() -> void:
 	_link("lobby_joined", _on_lobby_joined)
 	_link("join_requested", _on_join_requested)
 	_link("join_game_requested", _on_join_game_requested)
-	_link("lobby_chat_update", _on_lobby_chat_update)
 	_link("lobby_invite", _on_lobby_invite)
 
 
@@ -228,22 +214,11 @@ func leave_lobby() -> void:
 		# or friends can still "join game" a lobby that is gone
 		steam.call("clearRichPresence")
 		lobby_id = 0
-		lobby_owner = 0
 
 
 func invite_overlay() -> void:
 	if lobby_id != 0:
 		steam.call("activateGameOverlayInviteDialog", lobby_id)
-
-
-func lobby_members() -> Array:
-	var out: Array = []
-	if lobby_id == 0:
-		return out
-	var n := int(steam.call("getNumLobbyMembers", lobby_id))
-	for i in n:
-		out.append(int(steam.call("getLobbyMemberByIndex", lobby_id, i)))
-	return out
 
 
 func name_of(id: int) -> String:
@@ -257,12 +232,6 @@ func set_lobby_data(key: String, value: String) -> void:
 		steam.call("setLobbyData", lobby_id, key, value)
 
 
-func get_lobby_data(key: String) -> String:
-	if lobby_id == 0:
-		return ""
-	return str(steam.call("getLobbyData", lobby_id, key))
-
-
 func _on_lobby_created(connect_code: int, id: int) -> void:
 	if connect_code == 1 and not _creating:
 		steam.call("leaveLobby", id)
@@ -270,7 +239,6 @@ func _on_lobby_created(connect_code: int, id: int) -> void:
 	_creating = false
 	if connect_code == 1:
 		lobby_id = id
-		lobby_owner = steam_id
 		set_lobby_data("game", "find_the_needle_mp")
 		set_lobby_data("host", persona)
 		for k in public_info:
@@ -313,7 +281,6 @@ func _on_lobby_joined(id: int, _perms: int, _locked: bool, response: int) -> voi
 		return
 	if response == 1:
 		lobby_id = id
-		lobby_owner = int(steam.call("getLobbyOwner", id))
 		lobby_joined.emit(true, id, "")
 	else:
 		lobby_joined.emit(false, id, "code %d" % response)
@@ -323,9 +290,8 @@ func _on_join_requested(id: int, _friend_id: int) -> void:
 	join_requested.emit(id)
 
 
-# Somebody sent us an invite. Before, this joined at once, which pulled a
-# player straight out of the game they were in; now it is offered and the
-# player chooses (F10 or JOIN in the panel).
+# Somebody sent us an invite. The player chooses (F10 or JOIN in the panel): joining at once would
+# pull them out of the game they are in.
 func _on_lobby_invite(inviter: int, id: int, _game: int) -> void:
 	if id != 0 and id != lobby_id:
 		invite_received.emit(inviter, id)
@@ -338,7 +304,7 @@ func _on_lobby_invite(inviter: int, id: int, _game: int) -> void:
 const FRIEND_FLAG_IMMEDIATE := 4
 
 # Online friends, the ones in Find The Needle first, then by name.
-# Each: {id, name, playing (bool), state (0 offline .. 6)}
+# Each: {id, name, playing (bool)}
 func friends() -> Array:
 	var out: Array = []
 	if not available:
@@ -349,15 +315,13 @@ func friends() -> Array:
 		var fid := int(steam.call("getFriendByIndex", i, FRIEND_FLAG_IMMEDIATE))
 		if fid == 0:
 			continue
-		var state := int(steam.call("getFriendPersonaState", fid))
-		if state == 0:
+		if int(steam.call("getFriendPersonaState", fid)) == 0:
 			continue  # offline
 		var playing := false
 		var g: Variant = steam.call("getFriendGamePlayed", fid)
 		if g is Dictionary:
-			playing = int((g as Dictionary).get("id", 0)) in [mine, APP_ID, FULL_APP_ID]
-		out.append({"id": fid, "name": str(steam.call("getFriendPersonaName", fid)),
-			"playing": playing, "state": state})
+			playing = int(g.get("id", 0)) in [mine, APP_ID, FULL_APP_ID]
+		out.append({"id": fid, "name": str(steam.call("getFriendPersonaName", fid)), "playing": playing})
 	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		if a["playing"] != b["playing"]:
 			return a["playing"]
@@ -371,22 +335,13 @@ func invite(friend_id: int) -> bool:
 	return bool(steam.call("inviteUserToLobby", lobby_id, friend_id))
 
 
-func _on_lobby_chat_update(_id: int, _changed: int, _making: int, _state: int) -> void:
-	lobby_members_changed.emit()
-
-
 # ---------------------------------------------------------------- peers
 
 # A MultiplayerPeer that talks over Steam's relay instead of a UDP socket.
 #
-# GodotSteam's peer only opens steam/multiplayer_peer/max_channels channels
-# (4 by default), counted after its own reserved ones, while the mod sends on
-# RPC channels 0-3. Everything past the limit was pushed onto channel 0 with a
-# warning per packet (thousands per session in players' logs), so poses, hay
-# and machine updates queued up behind the reliable traffic: lag and desync.
-# The installer also writes this into override.cfg, which covers builds that
-# read it once at startup; setting it here covers the ones that read it when
-# the peer is made. Every player runs the same version, so both ends agree.
+# GodotSteam's peer opens only 4 channels by default, its own reserved ones included. What goes over
+# the limit lands on channel 0 and waits behind the reliable traffic there: lag and desync. The
+# installer also writes this into override.cfg, for builds that read it only at startup.
 const MAX_CHANNELS := 16
 
 func make_peer() -> MultiplayerPeer:
