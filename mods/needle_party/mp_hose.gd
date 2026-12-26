@@ -143,7 +143,7 @@ func _lay_on_belt(delta: float) -> void:
 
 # The outlet does this in the physics tick that is off while it waits.
 func _look_around(out: Node3D, land: Vector3, delta: float) -> void:
-	if not mp.belt_show._has_all(out, LOOK_CALLS):
+	if not _has_all(out, LOOK_CALLS):
 		return
 	out.call("_swing", delta)
 	_look_t -= delta
@@ -203,6 +203,10 @@ func _free_deck(belt: Node3D, at_s: float, reach: float) -> float:
 	return -1.0
 
 
+func _has_all(o: Object, names: Array) -> bool:
+	return names.all(func(m: String) -> bool: return o.has_method(m))
+
+
 func _belt_at(at: Vector3) -> Node3D:
 	var best: Node3D = null
 	var best_d := BELT_AIM_SLACK
@@ -213,7 +217,7 @@ func _belt_at(at: Vector3) -> Node3D:
 			var span := float(p._half_len) + 2.0 * BELT_AIM_SLACK + Cfg.BELT_WIDTH
 			if at.distance_squared_to(p._mid) > span * span:
 				continue
-		if not mp.belt_show._has_all(p, BELT_CALLS):
+		if not _has_all(p, BELT_CALLS):
 			continue
 		var near: Dictionary = p._nearest(at)
 		var on: Vector3 = p._point_at(float(near["s"]))

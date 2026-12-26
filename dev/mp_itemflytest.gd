@@ -112,12 +112,13 @@ func carried() -> void:
 		w("carried: %d frames, not seen in %d, from the farmer on average %.2f m, worst %.2f m" % [n, unseen, sum / maxi(n - unseen, 1), worst])
 
 
-func _ready() -> void:
+# Our name, the log, and into a fresh Day-0 game: the host starts it, the guest joins once the host's
+# log says `up`.
+func enter(default_port: int, up: String) -> void:
 	role = OS.get_environment("MP_SELFTEST")
 	other = "guest" if role == "host" else "host"
 	dir = OS.get_environment("MP_SYNC")
-	if OS.get_environment("MP_PORT") != "":
-		port = int(OS.get_environment("MP_PORT"))
+	port = int(OS.get_environment("MP_PORT")) if OS.has_environment("MP_PORT") else default_port
 	o = FileAccess.open(dir + "/fly_" + role + ".txt", FileAccess.WRITE)
 	await sleep(4.0)
 	SaveManager.block_save = true
@@ -127,12 +128,27 @@ func _ready() -> void:
 		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
 		Loading.enter_scene("res://scenes/main.tscn")
 	else:
-		await wait_for("host", "ready", 60.0)
+		await wait_for("host", up, 60.0)
 		mp.join("127.0.0.1", port)
 	var t := 0.0
 	while t < 60.0 and not (mp.world_sync != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
 		await sleep(0.5)
 		t += 0.5
+
+
+func meet(word: String, limit := 60.0) -> void:
+	w("@" + word + ";")
+	await wait_for(other, "@" + word + ";", limit)
+
+
+func build_keys() -> Array:
+	var out: Array = mp.world_sync._scan_builds().keys()
+	out.sort()
+	return out
+
+
+func _ready() -> void:
+	await enter(7805, "ready")
 	mp.world_sync.world.get("player").global_position = DROP + Vector3(3 if role == "guest" else -40, -7, 3)
 	w("ready")
 	await wait_for(other, "ready", 60.0)

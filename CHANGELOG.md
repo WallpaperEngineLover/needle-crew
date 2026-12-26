@@ -1,6 +1,33 @@
 # Changelog (NEEDLE CREW)
 
 ## 1.0.11 (not released yet)
+Every player needs this version (protocol 26).
+- Fixed: **belt lines and pipes a guest built disappeared, and sometimes came back a minute later.** When
+  one piece of a line was taken out or swapped (a splitter put into it is enough), every other PC took
+  down the whole line. If that was the host's, the building check later removed it for the guest as well.
+  Only the piece itself goes now.
+- Fixed: two players who built a belt or pipe at the same moment got one line number for both. Taking
+  one of them down took the other one too.
+- Fixed: two players who made the same change to one building at the same moment both lost it, and what a
+  player built while another player's building was still being put up could stay unknown to the others.
+- Fixed: a door, window or belt port put into a wall, floor marks, tile finishes and the paint of single
+  parts did not show for the other players until something else redrew them.
+- A building of a guest's that the host has lost is sent to the host again, not taken down.
+- Items in flight no longer stop in the air and jump when a message is lost or late: they fly on with the
+  speed they had.
+- A guest gets much less data: about 90 KB/s instead of 356 in a yard with 560 buildings while three
+  players build, which is more than Steam sends by default, so everything came later and later. Machine
+  values and digging are packed, money and statistics only go out when they changed, items nobody is
+  within 35 m of are sent less often. A full silo's list no longer goes out at every wad, a machine's
+  refresh leaves out what has arrived already, and a belt says only which items came and went.
+- Less stutter when another player takes a belt line down or changes it (up to 79 ms, now 23): its
+  pieces go in one step.
+- Fixed: straw in the air came late over Steam. A lost message held up all the ones after it.
+- Taken over from NEEDLE PARTY 1.3.2 to 1.3.5 (Luna and Lolfa), listed below under their own numbers.
+  Among them: twice the send rate over Steam, and a guest who does not keep up gets fewer belt
+  updates (everything could come many seconds late in a big yard); hay a guest puts into a machine by hand
+  arrives; a guest's machines no longer work on their own beside the host's; paint boards on the new game version.
+  Their anonymous logs are not in it.
 - Fixed: hay and items on belts moved a little, stood and jumped for a guest (issue #14). A guest worked
   out by itself how far a row goes until the host's next update. In a queue that ran out early, so the
   row stood, and the next update made it jump. Guests now show belts a little later than the host
@@ -9,10 +36,7 @@
   usual, and a row that a splitter or a queue lets go sets off on time instead of up to 1 m late.
   Measured in a big factory with a guest at 40 fps, per 100 s of moving hay: stops 112 -> 22, leaps
   237 -> 8; leaps of over 25 cm in 30 s: 3354 -> 25, all at joints, where the game itself has them too.
-  Everybody needs this version (protocol 22).
-- The host sends belts 20 times a second at most (it was up to once a frame), and Steam may send
-  twice as much per second to a player (512 KB/s, as NEEDLE PARTY 1.3.4 does).
-- The mod waits for the game's factory step before it changes belt rows (as NEEDLE PARTY 1.3.2 does).
+- The host sends belts 20 times a second at most (it was up to once a frame).
 - Fixed: pressing F8 (RESYNC) more than once crashed the guests' games, which looked like them being
   disconnected. A second world arrived while the first was still loading. A guest now finishes loading
   first and then enters the newest world, also after a new pile. The old yard stands still
@@ -23,10 +47,11 @@
   behind its player. Over Steam 60 moving items were sent at a time, by turns through the whole
   yard. Carried items, the ones near a player and fast ones now go first, twice as many fit, a
   lost message no longer holds up the others, and guests see the flight at its real speed.
+- Fixed: over a slow connection a belt or pipe a guest had just built could disappear again on
+  their side: a building list the host had written before that overruled it.
 - mp_trace.log now says why a session was left.
 - New: the yard vac's hose and the outlet at its end are now seen by everybody, with the hay it
-  throws (issue #9). They were drawn only for the player who put them down. Every player needs
-  this version (protocol 21).
+  throws (issue #9). They were drawn only for the player who put them down.
 - Fixed: hay a player blew into another player's bucket or wheelbarrow, by the vac's hose or
   straight from the vac, was lost: it was only counted on their own side. It now goes to the player
   who has the container.
@@ -53,8 +78,7 @@
 - Fixed: a machine turned on its spot lost its clock and the needles in its clock socket for the others.
 - Fixed: a power tag, plug, colour or clock set right after a machine was put down or moved could be
   missing for the others: it reached them before the machine did.
-- Less desync: with many loose items moving at once, guests hear of three times as many per second
-  (not over Steam, where every one of these messages is sent again until it arrives),
+- Less desync: with many loose items moving at once, guests hear of more of them per second,
   and the contents of all buckets and barrows get their turn (a few that changed all the time kept
   the rest waiting).
 - Fixed: SMOOTH BELTS was off since the game update of 20 December. The game has a new belt drawer
@@ -200,6 +224,152 @@
 # Changelog
 
 All versions need every player on the same version; older ones are refused when joining.
+
+## 1.3.5 (24 December 2026)
+
+- Fixed: **a guest could not fill machines by hand** (compressor, silo, smelter, generator and every other machine with
+  an opening). The hay disappeared for the guest and never arrived in the host's machine. Loose hay from the
+  pitchfork now arrives too when the host is far away. Tested in hidden copies with compressors and a silo, hay tufts
+  and loose hay; not yet in a real Steam session.
+- Fixed: after the host's own game stood for a few seconds (loading, a long freeze), the host took every guest for
+  "late" for about a second and left out belt updates for guests without exact belts. Now a guest counts as late only
+  when it really does not answer, and an answer that gets lost on the way no longer counts against it.
+- Changed: when a guest's belt catches a thrown item right after the guest built something, the item is handed to the
+  host one frame later, outside the game's own belt work. (One guest's game crashed in such a moment; it is not known
+  whether this was the cause.)
+- Fixed: in a rare moment a thrown item that landed on a guest's belt was not handed to the host.
+
+## 1.3.4 (23 December 2026)
+
+- Players now read **who has to update**. When two versions do not fit, both the guest and the host see a message with
+  both versions and what to do (F9, then UPDATE NOW), in all 12 languages. Before, the guest often only read "The host
+  closed the game" and the host read nothing. Players who still have 1.3.0, 1.3.1, 1.3.2 or 1.3.3 see it too when they
+  join a host with this version (tested with 1.3.0, 1.3.1 and 1.3.3 in hidden copies).
+- The note that a new version is out is in your language now. It comes again when you host or join, and after an update
+  it says that the game has to be started again.
+- A guest who joins a host that cannot read its version no longer waits forever.
+- Fixed: in very big worlds over Steam a guest could see everything many seconds late (36 s in one report). The mod may
+  now send up to twice as much per second, and when a guest still does not keep up, the host leaves out repeated belt
+  updates instead of piling them up. Measured in hidden copies on a narrowed line; the higher Steam limit is not yet tested
+  in a real Steam session. With exact belts on, a guest on a line that is too slow can still fall behind.
+- Fixed: in such a world, parts a guest had just built could disappear again for the guest while they stayed for the
+  host.
+- Fixed: two rare error lines on belts (a row taken off while the game's factory step still ran, an item already gone
+  when it was handed over).
+
+## 1.3.3 (22 December 2026)
+
+- Fixed (game V20): **the host's game crashed as soon as a guest joined a world with a paint board in it.** 1.3.1 and
+  1.3.2 have this fault (seen in five crash logs since 17 December). The game's paint boards keep a picture now
+  instead of a list of strokes, and the mod still asked for the list. Painting while a guest was there hit the same
+  fault.
+- What is painted on a board reaches the other player again on game V20, in both directions. When both paint on one
+  board at the same moment, both strokes stay; only where they paint over the same spot one of them wins, and both
+  players see the same. A board that is moved keeps its picture for the other player, and a guest's strokes are in
+  the host's save. Tested in hidden copies, not yet in a real session.
+- A painting shown from a player's own sketchbook is still seen by that player only. In a session a guest's own
+  sketchbook is not at hand, and a painting the guest keeps there is not in its own game later.
+
+## 1.3.2 (20 December 2026)
+
+- Game update of 20 December (V20.5, game build 27537364): tested with the test gate and the update tests in
+  hidden copies, and in a real two-PC Steam session. A guest's exact belts run on it without the five-minute
+  trial watch.
+- Game update of 17 December (V20.4, game build 27482856): the mod loads fully again. On 1.3.1 its belt
+  parts failed to load there, and the guest's exact belts switched off. Tested with the test gate in
+  hidden copies.
+- Fixed (V20.4): on a guest, the machines the game now runs on its new factory core (briquette presses,
+  pelletizers, wrappers, paper machines and more) also worked on their own, and what they made reached the
+  host as extra items: with a guest, those machines made about twice as much. A guest's machines now follow
+  the host only, as before.
+- Fixed (V20.4): with smooth belts turned off on a guest, the items on most belts were not drawn at all.
+- On V20.4 the mod's own smooth belt drawing is off (the game's belt drawer changed): the game's normal
+  belt drawing is shown. A guest's exact belts are not affected.
+- Fixed: a guest who joined while the host stood up high (on a raised belt) started at the yard's spawn
+  point, far from the host. The guest now lands on the floor next to the host.
+- Fixed: when the connection dropped, a guest sent its messages to itself for a moment, and a host sent
+  some messages to itself (errors in the log).
+- New: a guest on another game version than the host is told so after joining, with both versions.
+  Update both games in Steam. Nothing is refused.
+- Fixed (game V20.4): a guest changed belt rows and machine settings while the game's own factory thread was still
+  working on them (in about 4 of 10 frames). The game then printed a belt error now and then, and it may have caused a
+  crash of the game's belt code. The mod now waits for the game's factory step first.
+- Fixed: on a guest, an item the host's belt took stayed a real item for up to 0.7 s, until the belt showed it.
+  It could be picked up there, and for that moment the guest had items the host no longer had. Now only a
+  picture of it waits there.
+- Fixed (game V20.4): on a guest, the game's straw could break when the host's straw went away while the game's
+  belts were still working: the next shovel scoop printed errors ("already has a parent") and two straws shared
+  one body. The mod now waits for the game's factory step before it takes or makes a straw.
+- Fixed: when the other player tore down or built something on a building you held up with the build tool's move
+  mode, putting it back printed errors ("Freed object"). The lift is now cancelled first, while everything is still there.
+- Fixed (game V20.4): when an item of the other player landed on a belt (or went away) while the game's belts were
+  still working, the game could not put the items at the belt ends into the world: "Parent node is busy" and
+  "!is_inside_tree()" errors, many per minute in long sessions. The mod now waits for the game's factory step before
+  it takes an item out of the world or puts one in.
+- Fixed (game V20.4): on a guest, the mod set its power and machine values (generators' power, paper machines,
+  compressors) while the game's factory step could still run; the game then finished the step inside the mod's
+  work, and its belt watch and scanners printed errors ("k < 0", "!is_inside_tree()"). The guest's machine
+  work now waits for the game's factory step first, as its belts already did.
+- Fixed (game V20.4): when a guest joined, the host read its whole world for the guest while the game's
+  factory step could still run. Two hosts crashed right there on 17 and 18 December (not reproduced). The
+  world is now read once the factory step is done.
+- Fixed: when the host tore down a building (seen with a depot) while a build change of the guest came in,
+  the list of buildings was read with that building half gone ("!is_inside_tree()" in a power pole). The
+  mod now waits until it is gone (up to 0.6 s).
+- Fixed: an item the game made but could not put into the world (the game's own folding of items) printed
+  "!is_inside_tree()" errors in the mod. The mod now takes such an item on when it gets into the world.
+- Fixed (game V20): of the new paint and finish settings only the main colour reached the other player.
+  Now also: a wall's, roof's or platform's finish, paint and finish per part, wall bays swapped for a door,
+  window or belt port, glass, a platform's tile finishes, tile paints and floor marks, and the colours and
+  brightness of fairy lights. Tested both ways in hidden copies (33 of 33 cases), not yet in a real session.
+- Improved: with many walls, roofs or platforms near the host, the host checked their paint and look ten times a
+  second (frames over 4 ms several times a second with 400 walls near). Paint, finish and the like are now checked
+  every half second, spread over the frames; a change still reaches the other player within about 2 s.
+- Improved: on a guest, items put on a belt to match the host sat out of order on about 1 belt in 30; now
+  much less often, and only for a moment. The game sometimes printed a belt error after it.
+- Fixed: an error in the log when the pause setting changed while a world was closing.
+- Fixed: an error in the log when a guest closed the game during a session.
+- Fixed: a crash a few seconds after the game started (or while playing) when the game's own log file had grown very big (over 2 GB, after a run with very many errors). A big log no longer costs a lot of memory when the anonymous log is made.
+- Tested on the game update of 21 November (game build 26825799): smooth belts and a guest's exact
+  belts now run on it as on the build before, without the five-minute trial watch.
+- Fixed (game update of 21 November): on a guest, belts far from its player kept some items twice
+  (on two belts, or twice on one) and items the host had passed on long ago, about 70 to 90 too many
+  in a big yard. The guest's belts now hold each item once, as the host's do. The front item of a jam
+  far away also no longer drops out of the guest's belt for up to 2 s when the host passes it on.
+- Fixed: in a public game, a player of another multiplayer mod who joined stayed connected until they left,
+  and the host's log filled with errors. The host now cuts such a connection after 10 seconds.
+- Fixed: when a wrong item waited at a machine's input (for example a bucket on a briquette press's
+  eco brick belt), a guest's machine said "no eco bricks" instead of "wrong load: take the bucket off".
+  Guests now see the same warning as the host.
+- Fixed: on a slow PC (around 20 frames a second) a guest's exact belts fell seconds behind the
+  host and then switched off for the rest of the session. They now keep up and stay on.
+- Fixed: when a guest's exact belts were off, an item on a belt could now and then vanish on the
+  guest's screen (a row taken off twice).
+- Fixed: in big worlds a guest's exact belts switched off after a while (about half an hour) with
+  "rows without their fields". They now stay on.
+- Fixed: when the game would not put a loose needle back on a guest's screen, the guest asked the
+  host about it five times a second (and the game logged a warning each time). It now asks again
+  after a pause that grows from 5 s to a minute.
+- Fixed: after the world was sent again during a session (a new pile, RESYNC), a guest's exact belts
+  came on and switched off again about a second later ("rows without their fields"). They now stay on.
+- Fixed: on belts far from a guest (beyond about 45 m) a few items went missing on the guest's screen
+  for up to two seconds where one belt hands them to the next.
+- Fixed: the anonymous logs (logging only): the mod's work per frame after loading a world again, belt
+  minute lines with negative numbers, a belt note every two seconds in big yards, and every item listed as
+  deleted when a guest left.
+- Fixed: when a machine on the host took an item in the same moment a guest grabbed it, the item could
+  come back and be counted by the machine a second time.
+- Fixed: a building the other player put down had another price on your PC (it counted as the first of
+  its kind), and upgrades of depot drones, arms and scanners did not always reach the other PC. What a
+  building cost is now the same everywhere (and goes into the host's save that way). Untested: the refund.
+- Fixed: on a guest in a big yard the machines caused a short hitch every two seconds (7-16 ms on slow
+  PCs). That work is now spread over several frames.
+- Faster: when the other player builds or tears down a belt, a guest's hitch for the belts is now about a
+  fifth as long (only the belts that changed are looked at again).
+- Faster: the host no longer has a short belt hitch every second while a guest plays (3-12 ms, now
+  spread over several frames).
+- Faster: in a big yard the host's machines cause smaller hitches while a guest plays (the work every
+  2 seconds and ten times a second is now lighter or spread over several frames).
 
 ## 1.3.1 (17 November 2026)
 

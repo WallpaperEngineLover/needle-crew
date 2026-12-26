@@ -98,6 +98,9 @@ func _beltw(k: String, e: Dictionary, lag: int, path: Variant) -> void:
 
 # Hand the belt ends back, in case the world outlives the session.
 func shutdown() -> void:
+	# replay on or not: an ask can still be on its way
+	if mp != null and is_instance_valid(mp) and mp.is_inside_tree() and mp.active() and not mp.is_host and mp.linked():
+		mp.to_host(&"_rx_belt_stream_ask", [false])
 	if replay_on:
 		replay_on = false
 		_sw_release_all()
@@ -143,7 +146,8 @@ func _process_inner(delta: float) -> void:
 			set_replay(false)   # left the session: our belts run on their own again at once
 		return
 	if not mp.is_host:
-		mp.factory_join()   # rows are put in and taken off below
+		# everything below changes belt rows: not while the game's factory thread still steps
+		mp.factory_join()
 		# (belt replay, L2) the switch, read every frame (F9 panel, dev command)
 		if _sw_quiet and not replay_on:
 			_sw_quiet_tick()   # (F59) off after a silence of the host: on again by itself
@@ -223,11 +227,18 @@ func send_all(pid: int = 0) -> void:
 	# (belt replay, L2) guests that take the belt stream get no words of this kind; with none
 	# of them this is exactly the way before
 	var to: Array = []
-	if pid == 0 and not _st_peers.is_empty():
+	if pid == 0:
+		var everyone := true
 		for id in mp.players:
-			if int(id) != 1 and not _st_peers.has(int(id)):
+			if int(id) == 1:
+				continue
+			if _st_peers.has(int(id)) or not mp.keeps_up(int(id)):
+				everyone = false
+			else:
 				to.append(int(id))
-		if to.is_empty():
+		if everyone:
+			to.clear()
+		elif to.is_empty():
 			return
 	var t0 := Time.get_ticks_usec()
 	var full := pid > 0 or _since >= FULL_TICK
@@ -465,7 +476,7 @@ func _unpack(packed: PackedByteArray, raw_size: int) -> void:
 	for pk in (data as Dictionary).get("pk", []):
 		if pk is Array and (pk as Array).size() == 3:
 			_picks[String(pk[0])] = [int(pk[1]), String(pk[2]), t_pk]
-	if BeltPath._live.size() != _paths_n:
+	if _map_due():
 		_map_paths()
 	_recheck_outlets()
 	_guest_spots = _player_spots()
@@ -539,81 +550,282 @@ var _down := {}    # belt key -> keys of belts it hands onto (all branches)
 var _sib := {}     # belt key -> other branches of the same fork
 
 func _map_paths() -> void:
+	var tm := Time.get_ticks_usec()
+	var stepped := _paths_n != -1 and not _paths.is_empty() and _map_paths_step()
+	if not stepped:
+		_map_paths_inner()
+	if not stepped or _sw_map_touch.size() > 4000:
+		_sw_map_full = true
+		_sw_map_touch.clear()
+		_sw_map_gone.clear()
+	_live_sum = _live_sum_now()
+	_live_sum_at = Time.get_ticks_msec()
+	mp.perf("belts.map", Time.get_ticks_usec() - tm)
+
+
+const MAP_STEP_MAX := 48  # more belts came and went than this: every belt mapped again
+var _sw_map_full := true  # _sw_map has to take over every belt, else only these keys
+var _sw_map_touch := {}
+var _sw_map_gone := {}
+var _in_map := {}    # belt instance id -> its key when it was mapped (also a belt that lost a doubled key)
+var _map_dups := false   # the last whole map met two belts with one key: maps stay whole
+var _by_start := {}  # first point as text -> belt keys starting there
+var _by_end := {}    # last point as text -> belt keys ending there
+var _key_info := {}  # belt key -> its _map_key entry
+var _key_dn := {}    # belt key -> _next_id when it was linked
+var _live_sum := 0   # the live belts' ids added up: a remove and an add in one frame keep the count
+var _live_sum_at := 0
+
+
+func _live_sum_now() -> int:
+	var s := 0
+	for item in BeltPath._live:
+		if is_instance_valid(item):
+			s += item.get_instance_id() & 0xFFFFFFF
+	return s
+
+
+# belts to map: their number changed, or (looked at once a second) not the same belts any more
+func _map_due() -> bool:
+	if BeltPath._live.size() != _paths_n:
+		return true
+	var now := Time.get_ticks_msec()
+	if now - _live_sum_at < 1000:
+		return false
+	_live_sum_at = now
+	return _live_sum_now() != _live_sum
+
+
+func _list_add(d: Dictionary, at: String, k: String) -> void:
+	if not d.has(at):
+		d[at] = [k]
+	elif not d[at].has(k):
+		d[at].append(k)
+
+
+func _list_drop(d: Dictionary, at: String, k: String) -> void:
+	if d.has(at):
+		d[at].erase(k)
+		if d[at].is_empty():
+			d.erase(at)
+
+
+func _mark(touch: Dictionary, keys: Array) -> void:
+	for k in keys:
+		touch[k] = true
+
+
+func _mark_forks(touch: Dictionary) -> void:
+	for fk in _fork_routes:
+		touch[fk] = true
+		_mark(touch, _fork_routes[fk])
+
+
+var _mk := {}        # belt instance id -> [first point, last point, key, first as text, last as text]
+var _hold_sig := {}  # belt key -> what its holds were set from
+
+
+# a belt's _mk entry, made again when its line moved; [] without a line
+func _map_key(item: Node) -> Array:
+	var line: Variant = item.get("_line")
+	if line == null or line.size() < 2:
+		return []
+	var p0: Variant = line[0]
+	var p1: Variant = line[line.size() - 1]
+	var e: Array = _mk.get(item.get_instance_id(), [])
+	if not e.is_empty() and e[0] == p0 and e[1] == p1:
+		return e
+	var out := [p0, p1, _key(p0, p1), str(p0), str(p1)]
+	_mk[item.get_instance_id()] = out
+	return out
+
+
+# instance id of the belt the game linked this one on to (0: none)
+func _next_id(item: Node) -> int:
+	var dn: Variant = item.get("downstream")
+	return dn.get_instance_id() if is_instance_valid(dn) else 0
+
+
+# one belt's next belts, the ones before (in their lists) and its fork siblings, from the tables
+func _relink(k: String) -> void:
+	var item: Node = _paths[k]
+	var e: Array = _key_info[k]
+	for d in _down.get(k, []):
+		_list_drop(_up, d, k)
+	var down: Array = _by_start.get(e[4], []).filter(func(x): return x != k)
+	_key_dn[k] = _next_id(item)
+	if _key_dn[k] != 0:
+		var de := _map_key(item.get("downstream"))
+		if not de.is_empty() and not down.has(de[2]):
+			down.append(de[2])
+	_down[k] = down
+	for d in down:
+		_list_add(_up, d, k)
+	_sib[k] = _by_start.get(e[3], []).filter(func(x): return x != k)
+
+
+# Only the belts that came, went or were linked again, and their neighbours. False: the whole map
+# has to decide (too many, or two belts with one key).
+func _map_paths_step() -> bool:
+	if _map_dups:
+		return false
+	var live := {}
+	var added: Array = []
+	var gone_ids := {}
+	var touch := {}
+	for item in BeltPath._live:
+		if not is_instance_valid(item) or not item.is_inside_tree():
+			continue
+		var id: int = item.get_instance_id()
+		live[id] = true
+		# (not _mk: a belt is in there too once it was another belt's downstream)
+		if not _in_map.has(id):
+			added.append(item)
+			continue
+		var was: String = _in_map[id]
+		var e := _map_key(item)
+		if e.is_empty() or e[2] != was:
+			gone_ids[id] = true   # its line moved: as gone and new
+			added.append(item)
+		elif _key_dn.get(was, 0) != _next_id(item):
+			touch[was] = true
+	for id in _in_map:
+		if not live.has(id):
+			gone_ids[id] = true
+	if added.size() + gone_ids.size() > MAP_STEP_MAX:
+		return false
+	_mark_forks(touch)
+	var removed := {}
+	for id in gone_ids:
+		var k: String = _in_map[id]
+		_in_map.erase(id)
+		_mk.erase(id)
+		if not _paths.has(k):
+			continue
+		var p: Variant = _paths[k]
+		if is_instance_valid(p) and p.get_instance_id() != id:
+			continue   # the key is another belt's
+		var e: Array = _key_info[k]
+		removed[k] = true
+		_paths.erase(k)
+		_list_drop(_by_start, e[3], k)
+		_list_drop(_by_end, e[4], k)
+		_mark(touch, _by_start.get(e[3], []))
+		_mark(touch, _by_end.get(e[3], []))
+		_mark(touch, _up.get(k, []))
+		for d in _down.get(k, []):
+			touch[d] = true
+			_list_drop(_up, d, k)
+		for table_of in [_down, _up, _sib, _hold_sig, _key_info, _key_dn]:
+			table_of.erase(k)
+	for item in added:
+		var e := _map_key(item)
+		if e.is_empty():
+			continue
+		var k: String = e[2]
+		var have: Variant = _paths.get(k)
+		if is_instance_valid(have) and have != item:
+			return false
+		_paths[k] = item
+		_in_map[item.get_instance_id()] = k
+		_key_info[k] = e
+		_list_add(_by_start, e[3], k)
+		_list_add(_by_end, e[4], k)
+		_mark(touch, _by_start[e[3]])
+		_mark(touch, _by_end.get(e[3], []))
+		_mark(touch, _by_start.get(e[4], []))
+	for k in touch.keys():
+		if _paths.has(k):
+			_relink(k)
+		else:
+			touch.erase(k)
+	_map_forks()
+	_mark_forks(touch)
+	_line_cache.clear()
+	_paths_n = BeltPath._live.size()
+	for k in touch:
+		_hold_one(k)
+	if not _sw_map_full:
+		_sw_map_touch.merge(touch)
+		_sw_map_gone.merge(removed)
+	return true
+
+
+func _map_paths_inner() -> void:
+	# a reset (replay on / off, a new world) sets every belt's holds again
+	if _paths_n == -1:
+		_hold_sig.clear()
 	_paths_n = BeltPath._live.size()
 	_paths.clear()
 	_line_cache.clear()
 	_up.clear()
 	_down.clear()
 	_sib.clear()
-	var by_start := {}
-	var by_end := {}
+	_key_dn.clear()
+	_in_map.clear()
+	_by_start.clear()
+	_by_end.clear()
+	_key_info.clear()
+	_map_dups = false
+	var mk_now := {}
 	for item in BeltPath._live:
 		if not is_instance_valid(item) or not item.is_inside_tree():
 			continue
-		var k := _key_of(item)
-		if k == "":
+		var e := _map_key(item)
+		if e.is_empty():
 			continue
+		var k: String = e[2]
+		mk_now[item.get_instance_id()] = e
+		_in_map[item.get_instance_id()] = k
+		if _paths.has(k) and _paths[k] != item:
+			# two belts with one key: the later one is mapped, the other leaves the tables
+			_map_dups = true
+			_list_drop(_by_start, _key_info[k][3], k)
+			_list_drop(_by_end, _key_info[k][4], k)
 		_paths[k] = item
-		var line: Array = item.get("_line")
-		var a := str(line[0])
-		var b := str(line[line.size() - 1])
-		if not by_start.has(a):
-			by_start[a] = []
-		by_start[a].append(k)
-		if not by_end.has(b):
-			by_end[b] = []
-		by_end[b].append(k)
+		_key_info[k] = e
+		_list_add(_by_start, e[3], k)
+		_list_add(_by_end, e[4], k)
+	_mk = mk_now   # belts that are gone drop out
 	for k in _paths:
-		var item: Node = _paths[k]
-		var line: Array = item.get("_line")
-		var a := str(line[0])
-		var b := str(line[line.size() - 1])
-		var down: Array = (by_start.get(b, []) as Array).filter(func(x): return x != k)
-		var d: Variant = item.get("downstream")
-		if d != null and is_instance_valid(d):
-			var dk := _key_of(d)
-			if dk != "" and not down.has(dk):
-				down.append(dk)
-		_down[k] = down
-		for dk in down:
-			if not _up.has(dk):
-				_up[dk] = []
-			if not (_up[dk] as Array).has(k):
-				_up[dk].append(k)
-		_sib[k] = (by_start.get(a, []) as Array).filter(func(x): return x != k)
+		_relink(k)
 	_map_forks()
 	for k in _paths:
-		var item: Node = _paths[k]
-		# An end that leads into a machine (no next belt) holds what reaches it: it goes in
-		# with the host's next word, never on our own guess (our machines are frozen). A
-		# joint to the next belt hands rides on as the game does: held there too, every
-		# ride stopped at each joint until the next word and then jumped half a metre on.
-		# (dev/belt_api.md) The core's own switch, not hold_records(Callable()) on the whole
-		# conveyor: the run keeps its jam/free bookkeeping and only its end stays shut.
-		# Only an end with no belt after it at all: a joint, a fork's branch included, is
-		# _sync_run_links' (it sets end_held/outlet from the scene) and is not fought.
-		var leads_on: Variant = item.get("downstream")
-		var no_belt_after: bool = (leads_on == null or not is_instance_valid(leads_on)) 				and (_down.get(k, []) as Array).is_empty()
-		if no_belt_after:
-			if not item.get_meta("np_held", false):
-				item.run.set_end_held(true)
-				item.set_meta("np_held", true)
-		elif item.get_meta("np_held", false):
-			item.remove_meta("np_held")
-			item.run.set_end_held(false)
-		# a splitter's feeder: rows wait at the mouth until the host names their route
-		if _fork_routes.has(k) and not item.get_meta("np_fork_held", false):
+		_hold_one(k)
+	for k in _hold_sig.keys():
+		if not _paths.has(k):
+			_hold_sig.erase(k)
+
+
+# one belt's holds, set again only when its next belts, downstream or fork changed since
+func _hold_one(k: String) -> void:
+	var item: Node = _paths[k]
+	var down: Array = _down.get(k, [])
+	var next_id := _next_id(item)
+	var sig := [down.duplicate(), next_id, _fork_routes.has(k), item.get_instance_id()]
+	if _hold_sig.get(k) == sig:
+		return
+	_hold_sig[k] = sig
+	# An end with no belt after it leads into a machine, and ours are frozen: what reaches it waits
+	# for the host's next word. Joints and forks are the game's own (_sync_run_links).
+	if next_id == 0 and down.is_empty():
+		if not item.get_meta("np_held", false):
 			item.run.set_end_held(true)
-			item.set_meta("np_fork_held", true)
-		# (dev/belt_joints.md) our core hands rows over seams itself and says so
-		if item.has_signal("caught_record") and not item.caught_record.is_connected(_on_caught):
-			item.caught_record.connect(_on_caught.bind(item))
-		# A ride that goes over an open end falls and lands as an item. The host's did
-		# that too, so it was there twice; what really falls reaches us as an item.
-		if item.has_method("_on_run_fell_off") and item.run.has_signal("fell_off") \
-		and item.run.fell_off.is_connected(item._on_run_fell_off):
-			item.run.fell_off.disconnect(item._on_run_fell_off)
-		_hold_outlet(item)
+			item.set_meta("np_held", true)
+	elif item.get_meta("np_held", false):
+		item.remove_meta("np_held")
+		item.run.set_end_held(false)
+	# a splitter's feeder: rows wait at the mouth until the host names their route
+	if _fork_routes.has(k) and not item.get_meta("np_fork_held", false):
+		item.run.set_end_held(true)
+		item.set_meta("np_fork_held", true)
+	if item.has_signal("caught_record") and not item.caught_record.is_connected(_on_caught):
+		item.caught_record.connect(_on_caught.bind(item))
+	# a ride over an open end falls on the host too and reaches us as an item: not a second one here
+	if item.has_method("_on_run_fell_off") and item.run.has_signal("fell_off") \
+	and item.run.fell_off.is_connected(item._on_run_fell_off):
+		item.run.fell_off.disconnect(item._on_run_fell_off)
+	_hold_outlet(item)
 
 
 # (1.2.19) A belt that cannot pass its rows on as rows (no belt after it, or one that only
@@ -712,7 +924,7 @@ func _drain(all := false) -> void:
 			continue
 		var path: Variant = _paths.get(k)
 		if path == null or not is_instance_valid(path) or not path.is_inside_tree():
-			if BeltPath._live.size() != _paths_n:
+			if _map_due():
 				_map_paths()
 			path = _paths.get(k)
 			if path == null or not is_instance_valid(path):
@@ -1092,7 +1304,7 @@ func _move_row(from_run: Variant, seq: int, to_key: String, at: float) -> bool:
 		if int(from_run.seq_of(i)) == seq:
 			var rec: Dictionary = from_run.record(i)
 			rec.erase("xform")
-			from_run.remove_at(i)
+			_rm_row(from_run, i)
 			_board(to.run, rec, at, -1.0)
 			from_run.wake()
 			to.run.clock_live = true
@@ -1150,7 +1362,7 @@ func _dedup_seams() -> void:
 			seen[q] = true
 		twice.reverse()
 		for i in twice:
-			run.remove_at(i)
+			_rm_row(run, i)
 			dup_caught += 1
 
 
@@ -1503,7 +1715,7 @@ func _restore(path: Node, rows: Array, synced := false) -> void:
 	drop.reverse()
 	var n_before := int(run.count())
 	for i in drop:
-		run.remove_at(i)
+		_rm_row(run, i)
 		touched = true
 	remove_short += drop.size() - (n_before - int(run.count()))
 	removed += drop.size() - nudge_at.size()
@@ -1656,8 +1868,11 @@ var st_budget_kbs := 120.0
 # near belt in it. The guest goes in a straight line between words now, so 20 a second are enough.
 const ST_SEND_MS := 50           # host: stream words at most this often
 var st_send_ms := ST_SEND_MS     # test tools only (F59: 2000 = the words of a yard with no belts)
-const ST_STAT_WORDS := 2         # host: a row's fixed fields go with it in its first words on a belt
-const ST_BD_MS := 400            # host: item -> row pairs go in every word this long (words can be lost)
+const ST_STAT_WORDS := 1         # host: a row's fixed fields go with it in its first word on a belt (no word gets lost)
+const ST_STAT_ROUNDS := 4        # ... and again once in this many 2 s rounds
+const ST_ROUND := 1.0 / 1024.0   # metres: digits below nobody sees, as zeros they pack away
+const ST_ONLY_STRANDS := 1000    # added to a row's kind: its state is {"strands": its strands} and stays home
+const ST_BD_MS := 400            # host: item -> row pairs wait this long for a word
 const ST_SLACK := 0.04           # guest: a near belt's rows go on this long past the host's step length
 # (1.0.9) guest: near rows go on this long past the host's step. The words of a belt come in bursts
 # (several in one frame, then none for ~100 ms on a guest at 40 fps): with ST_SLACK (40 ms) rows near
@@ -1679,8 +1894,7 @@ const ST_LOCAL_SEQ := 1500000000 # guest: row numbers from here on are our own c
 # compares what we show with what the host sent, and on a fault switches replay off for the
 # session (np_stream_clear, the normal belts again, the next words put them right), with one log
 # line saying why. A missing or changed method: the normal belts from the start.
-# 27537364: the game update of 20 December 2026, two runs of dev/mp_lagtest.gd and one of mp_belttest.gd
-const REPLAY_BUILDS := ["26646592", "27537364"]
+const REPLAY_BUILDS := ["26646592", "26825799", "27482856", "27537364"]
 const ST_BUILD_WAIT_MS := 15000  # the build id not known after this long: taken as untested
 const ST_PROBATION_MS := 300000
 # what replay calls on a belt core (and on the script's BeltRun), with its number of arguments
@@ -1775,10 +1989,10 @@ var sw_fault_until := 0
 var _st_api := -1            # host: -1 not checked, 0 the belt library lacks something, 1 fine
 
 # ---- host
-var _st_peers := {}          # guest peer id -> {"w": words, "near": [[path, kid]], "far": [[...] x ST_FAR_WORDS],
+var _st_peers := {}          # guest peer id -> {"near": [[path, kid]], "far": [[...] x ST_FAR_WORDS],
                              #   "at": msec the lists were made, "known": {kid: {seq: words}}, "n": {kid: rows sent},
                              #   "sig": {kid: [seqs, spots, deck shows stopped]} of standing belts}
-var _st_bd: Array = []       # [item id, row seq, msec]
+var _st_bd: Array = []       # [item id, row seq, msec, its number in _st_bd_n]
 var _st_sent_at := -100000
 var _st_kids := {}           # belt key -> its number in the words (hash; a clash gets the next free one)
 var _st_kid_used := {}
@@ -1797,6 +2011,10 @@ var _sw_at_last := -INF
 var buffer_ms := 20.0
 var _sw_q := -1
 var _sw_stat := {}           # row seq -> [kind, strands, needle, gap, reach, side, lift, state]
+var _sw_stat_old := {}       # the generation before, see _sw_stat_of
+const ST_STAT_GEN := 20000    # rows in one generation of the field cache ...
+const ST_STAT_GEN_MS := 30000 # ... which lasts at least this long: every row on a belt is looked up meanwhile
+var _sw_stat_turned := 0
 var _sw_hp := {}             # belt number -> path
 var _sw_held := {}           # path instance id -> [path, end held before]
 var _sw_local := {}          # our row seq -> [item id, path, msec]: our own item our belt caught
@@ -1845,6 +2063,8 @@ var sw_shown := 0
 var sw_local := 0
 var sw_eased := 0            # corrections our core glided (np_stream_counts) / put at once
 var sw_snapped := 0
+var _sw_eased0 := -1         # the native core counts for as long as the game runs: its numbers
+var _sw_snapped0 := 0        # when this module first read them
 var _sw_counts_at := 0
 var sw_tap := Callable()     # test tools only: (op, belt number, row seq, s)
 var _sw_after := {}          # path id -> the row numbers our core had after our last word for it
@@ -2022,7 +2242,8 @@ func stream_ask(pid: int, on: bool) -> void:
 	if not mp.is_host or pid <= 1:
 		return
 	if not on:
-		_st_peers.erase(pid)
+		if _st_peers.erase(pid) and mp.trace != null and mp.trace.has_method("note"):
+			mp.trace.note("belt stream off for a guest")
 		return
 	if _st_api < 0:
 		var r: Variant = _any_run()
@@ -2038,8 +2259,8 @@ func stream_ask(pid: int, on: bool) -> void:
 	if _st_api != 1:
 		return
 	if not _st_peers.has(pid):
-		_st_peers[pid] = {"w": 0, "near": [], "far": [], "at": -100000, "known": {}, "n": {}, "sig": {}, "tick": {}, "mv": {},
-			"last": {}, "bw": [], "lvl": 0, "lvl_at": 0, "cyc": 0}
+		_st_peers[pid] = {"sq": {}, "bd": _st_bd_n, "near": [], "far": [], "at": -100000, "known": {}, "n": {}, "sig": {}, "tick": {}, "mv": {},
+			"last": {}, "bw": [], "lvl": 0, "lvl_at": 0, "cyc": 0, "owe": {}}
 		if mp.trace != null and mp.trace.has_method("note"):
 			mp.trace.note("belt stream on for a guest")
 
@@ -2063,66 +2284,84 @@ func note_boarded(id: int, path: Node) -> void:
 	var q: Variant = path.run.get("last_seq")
 	if q == null:
 		return
-	_st_bd.append([id, int(q), Time.get_ticks_msec()])
+	_st_bd_n += 1
+	_st_bd.append([id, int(q), Time.get_ticks_msec(), _st_bd_n])
 	if _st_bd.size() > 64:
 		_st_bd = _st_bd.slice(_st_bd.size() - 64)
 
 
+var _st_bd_n := 0    # host: item -> row pairs so far
+var _st_w := {}      # host: guest id -> words sent to it so far; goes on when the stream starts over
+
 func _st_send_all() -> void:
 	var t0 := Time.get_ticks_usec()
 	var now := Time.get_ticks_msec()
-	var bd: Array = []
-	var keep: Array = []
-	for e in _st_bd:
-		if now - int(e[2]) <= ST_BD_MS:
-			keep.append(e)
-			bd.append([int(e[0]), int(e[1])])
-	_st_bd = keep
+	_st_bd = _st_bd.filter(func(e: Array) -> bool: return now - e[2] <= ST_BD_MS)
 	for pid in _st_peers.keys():
 		if not mp.players.has(pid):
 			_st_peers.erase(pid)
 			continue
-		_st_send(int(pid), _st_peers[pid], bd, now)
+		_st_send(int(pid), _st_peers[pid], now)
 	mp.perf("belts.stream", Time.get_ticks_usec() - t0)
 
 
 # the near and the far belts of one guest, made again once a second
+# in ST_LIST_SLICES pieces, one per send (all belts of a big yard in one frame are a hitch); the lists
+# in use stay until the new ones are whole. A new guest's first lists are made whole at once.
+const ST_LIST_SLICES := 5
+
 func _st_lists(pid: int, ps: Dictionary, now: int) -> void:
-	ps["at"] = now
-	var spot: Variant = null
-	var fwd := Vector3.ZERO
-	var ws: Node = mp.world_sync
-	if ws != null and is_instance_valid(ws):
-		var av: Variant = ws.avatars.get(pid)
-		if av != null and is_instance_valid(av) and (av as Node3D).is_inside_tree():
-			spot = (av as Node3D).global_position
-			fwd = -(av as Node3D).global_transform.basis.z
-	var near: Array = []
-	var far: Array = []
-	for i in ST_FAR_WORDS:
-		far.append([])
-	var seen := {}   # kid -> its list entry
-	for p in BeltPath._live:
+	if not ps.has("bld"):
+		var first := int(ps["at"]) < 0
+		ps["at"] = now
+		var at: Variant = null
+		var dir := Vector3.ZERO
+		var ws: Node = mp.world_sync
+		if ws != null and is_instance_valid(ws):
+			var av: Variant = ws.avatars.get(pid)
+			if av != null and is_instance_valid(av) and (av as Node3D).is_inside_tree():
+				at = (av as Node3D).global_position
+				dir = -(av as Node3D).global_transform.basis.z
+		var slots: Array = []
+		for i in ST_FAR_WORDS:
+			slots.append([])
+		var belts: Array = BeltPath._live.duplicate()
+		ps["bld"] = {"i": 0, "near": [], "far": slots, "seen": {}, "info": {}, "spot": at, "fwd": dir, "live": belts,
+			"step": belts.size() if first else ceili(float(belts.size()) / ST_LIST_SLICES)}
+	var b: Dictionary = ps["bld"]
+	var live: Array = b["live"]
+	var spot: Variant = b["spot"]
+	var fwd: Vector3 = b["fwd"]
+	var near: Array = b["near"]
+	var far: Array = b["far"]
+	var seen: Dictionary = b["seen"]   # kid -> its list entry
+	var info_now: Dictionary = b["info"]
+	var i0: int = b["i"]
+	var i1 := mini(live.size(), i0 + maxi(1, b["step"]))
+	b["i"] = i1
+	for li in range(i0, i1):
+		var p: Variant = live[li]
 		if not is_instance_valid(p) or not p.is_inside_tree():
 			continue
-		var k := _key_of(p)
-		if k == "":
+		var inf := _st_belt(p)
+		if inf.is_empty():
 			continue
-		var kid := _st_kid(k)
+		info_now[p.get_instance_id()] = inf
+		var kid: int = inf[3]
 		# (2026-11-16) two belts with one key would go out under one id (one with rows, one empty: the
 		# guest's belt had the rows and none in turns): only the one with more rows
 		var e0: Variant = seen.get(kid)
 		if e0 is Array:
 			st_dup_keys += 1
-			if int(p.run.count()) > int(((e0 as Array)[0] as Node).get("run").count()):
+			var other: Variant = (e0 as Array)[0]
+			if not is_instance_valid(other) or int(p.run.count()) > int(other.run.count()):
 				(e0 as Array)[0] = p   # the entry is in the near or far list: the path swapped in place
 			continue
-		if spot == null or _near(p, [spot], ST_NEAR_M):
+		if spot == null or (inf[4] as AABB).has_point(spot):
 			# distance class for the budget: 0 within 10 m, 1 within 20 m, 2 further; behind the guest +1
 			var dc := 0
 			if spot != null:
-				var mid: Variant = p.get("_mid")
-				var m3: Vector3 = mid if mid is Vector3 else (p as Node3D).global_position
+				var m3: Vector3 = inf[5]
 				var dv: Vector3 = m3 - spot
 				var dd := Vector2(dv.x, dv.z).length()
 				dc = 0 if dd < 10.0 else (1 if dd < 20.0 else 2)
@@ -2133,12 +2372,114 @@ func _st_lists(pid: int, ps: Dictionary, now: int) -> void:
 		else:
 			(far[posmod(kid, ST_FAR_WORDS)] as Array).append([p, kid])
 			seen[kid] = (far[posmod(kid, ST_FAR_WORDS)] as Array).back()
+	if i1 < live.size():
+		return
+	ps.erase("bld")
+	_st_info = info_now   # belts that are gone drop out
 	ps["near"] = near
 	ps["far"] = far
 
 
-func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
-	if now - int(ps["at"]) >= NEAR_LIST_MS:
+# host: [line size, first point, last point, key id, box for "near the guest", middle] of a belt, made
+# again when its line changes; [] for a belt without a line
+var _st_info := {}
+
+func _st_belt(p: Node) -> Array:
+	var line: Variant = p.get("_line")
+	if line == null or line.size() < 2:
+		return []
+	var n: int = line.size()
+	var e: Array = _st_info.get(p.get_instance_id(), [])
+	if not e.is_empty() and e[0] == n and e[1] == line[0] and e[2] == line[n - 1]:
+		return e
+	var box := AABB(line[0], Vector3.ZERO)
+	for q in line:
+		box = box.expand(q)
+	var mid: Variant = p.get("_mid")
+	var out := [n, line[0], line[n - 1], _st_kid(_key(line[0], line[n - 1])), box.grow(ST_NEAR_M),
+		mid if mid is Vector3 else (p as Node3D).global_position]
+	_st_info[p.get_instance_id()] = out
+	return out
+
+
+# host: a belt's row numbers against its last word's: some gone at the front, some new at the end
+func _st_put_seqs(ints: PackedInt32Array, was: PackedInt32Array, seqs: PackedInt32Array) -> void:
+	var off := was.find(seqs[0])
+	var kept := was.size() - off
+	if off >= 0 and kept > 3 and kept <= seqs.size() and was.slice(off) == seqs.slice(0, kept):
+		ints[ints.size() - 2] |= 32
+		ints.append(was.size())
+		ints.append(off)
+		ints.append_array(seqs.slice(kept))
+	else:
+		ints.append_array(seqs)
+
+
+# guest: the word with its row numbers and states in full again, as _sw_apply reads it. False: we do
+# not have the belt's last ones.
+var _sw_seqs := {}   # belt number -> its row numbers in the newest word
+
+func _sw_expand(d: Dictionary) -> bool:
+	var iv: Variant = d.get("i")
+	if not (iv is PackedInt32Array):
+		return true
+	var from: PackedInt32Array = iv
+	var out := PackedInt32Array()
+	var states: Dictionary = d["st"] if d.get("st") is Dictionary else {}
+	var a := 0
+	while a + 4 <= from.size():
+		var kid := from[a]
+		var n := from[a + 1]
+		var flags := from[a + 2]
+		var nst := from[a + 3]
+		a += 4
+		var seqs := PackedInt32Array()
+		if (flags & 32) != 0:
+			if a + 2 > from.size():
+				return false
+			var was: PackedInt32Array = _sw_seqs.get(kid, PackedInt32Array())
+			var kept := was.size() - from[a + 1]
+			if was.is_empty() or was.size() != from[a] or kept < 0 or kept > n or a + 2 + n - kept > from.size():
+				return false
+			seqs = was.slice(from[a + 1])
+			seqs.append_array(from.slice(a + 2, a + 2 + n - kept))
+			a += 2 + n - kept
+		else:
+			if n < 0 or a + n > from.size():
+				return false
+			seqs = from.slice(a, a + n)
+			a += n
+		if n == 0:
+			_sw_seqs.erase(kid)
+		else:
+			_sw_seqs[kid] = seqs
+		if nst < 0 or a + nst * 4 > from.size():
+			return false
+		out.append_array(PackedInt32Array([kid, n, flags & ~32, nst]))
+		out.append_array(seqs)
+		for j in nst:
+			var kind := from[a + 1]
+			if kind >= ST_ONLY_STRANDS:
+				kind -= ST_ONLY_STRANDS
+				if from[a] >= 0 and from[a] < n:
+					states[seqs[from[a]]] = {"strands": from[a + 2]}
+			out.append_array(PackedInt32Array([from[a], kind, from[a + 2], from[a + 3]]))
+			a += 4
+	d["i"] = out
+	d["st"] = states
+	return true
+
+
+# guest: start the stream over
+func _sw_resync() -> void:
+	_sw_seqs.clear()
+	mp.trace.note("belt stream: started over, a belt's last rows were not here")
+	mp.to_host(&"_rx_belt_stream_ask", [false])
+	mp.to_host(&"_rx_belt_stream_ask", [true])
+
+
+func _st_send(pid: int, ps: Dictionary, now: int) -> void:
+	if ps.has("bld") or now - int(ps["at"]) >= NEAR_LIST_MS:
 		_st_lists(pid, ps, now)
 	# far belts and the 2 s refresh of each near belt go by 50 ms windows
 	var win := now / 50
@@ -2175,6 +2516,8 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 	var far_due := lvl == 0 or (lvl < 3 and cyc % 2 == 0) or cyc % 4 == 0
 	var far_keep := ST_KEEP_FAR if lvl == 0 else (4.6 if lvl < 3 else 8.6)
 	var last: Dictionary = ps["last"]
+	var told: Dictionary = ps["sq"]
+	var owe: Dictionary = ps["owe"]   # near belts whose window with the fixed fields the budget skipped
 	var far_now: Array = []
 	if far_due:
 		for sl in slots:
@@ -2188,7 +2531,7 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 			if p == null or not is_instance_valid(p) or not (p as Node).is_inside_tree():
 				continue
 			var kid := int(e[1])
-			# a near belt gets its fixed fields again in its own window of the 2 s round
+			# a near belt goes again in its own window of the 2 s round, its fixed fields once in ST_STAT_ROUNDS
 			var again := far or slots.has(posmod(kid, ST_FAR_WORDS))
 			var run: Variant = p.run
 			var n := int(run.count())
@@ -2198,6 +2541,7 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 					ls.append(0.0)
 					ls.append(0.0)
 					sent_n[kid] = 0
+					told.erase(kid)
 					known.erase(kid)
 					sig.erase(kid)
 					ticks.erase(kid)
@@ -2212,7 +2556,11 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 			elif lvl >= 2 and dc == 1:
 				gap = 100 if lvl == 2 else 175
 			if not far and gap > 0 and since < gap:
+				if again:
+					owe[kid] = true
 				continue
+			if owe.erase(kid):
+				again = true
 			var keepalive := ST_KEEPALIVE_MS if lvl == 0 or dc == 0 else 3000
 			var tick := int(run.stepped_tick)
 			# a belt whose rows moved at its last word goes again after ST_MOVING_MS at the latest,
@@ -2337,12 +2685,12 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 					continue   # the guest's motion is still the host's: nothing to send
 			last[kid] = [seqs, es, ev, er, t_ref, now]
 			for k in n:
-				ss.append(es[k])
+				ss.append(snappedf(es[k], ST_ROUND))
 				vs.append(ev[k])
-				rs.append(er[k])
+				rs.append(snappedf(er[k], ST_ROUND))
 				var q := seqs[k]
 				var c := int(kn.get(q, 0))
-				if c < ST_STAT_WORDS or again:
+				if c < ST_STAT_WORDS or (again and posmod(cyc + kid, ST_STAT_ROUNDS) == 0):
 					stat_k.append(k)
 				kn2[q] = c + 1
 			known[kid] = kn2
@@ -2358,8 +2706,9 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 			var co := st_change_only and not far
 			ints.append((1 if bool(run.end_held) else 0) | (2 if far else 4) | (8 if co else 0) | (16 if deck_held else 0))
 			ints.append(stat_k.size())
-			ints.append_array(seqs)
-			ls.append(lead)
+			_st_put_seqs(ints, told.get(kid, PackedInt32Array()), seqs)
+			told[kid] = seqs
+			ls.append(snappedf(lead, ST_ROUND))
 			# (1.0.9) a near belt held back by the budget (gap) gets its next word up to `gap` ms
 			# later: its rows must go on that long, not only the step's length. With the step's
 			# length (+ ST_SLACK) they stood for most of the gap and jumped at the next word, all the
@@ -2370,21 +2719,28 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 			for k in stat_k:
 				var i := f + k
 				ints.append(k)
-				ints.append(int(run.kind_of(i)))
-				ints.append(int(run.strands_of(i)))
-				ints.append(int(run.needle_of(i)))
-				gs.append(float(run.gap_of(i)))
-				gs.append(float(run.reach_of(i)))
-				gs.append(float(run.side_of(i)))
-				gs.append(float(run.lift_of(i)))
 				var stv: Variant = run.state_of(i)
-				if stv is Dictionary and not (stv as Dictionary).is_empty():
+				var strands := int(run.strands_of(i))
+				var plain: bool = stv is Dictionary and stv.size() == 1 and stv.get("strands") is int and stv["strands"] == strands
+				ints.append(int(run.kind_of(i)) + (ST_ONLY_STRANDS if plain else 0))
+				ints.append(strands)
+				ints.append(int(run.needle_of(i)))
+				gs.append(snappedf(float(run.gap_of(i)), ST_ROUND))
+				gs.append(snappedf(float(run.reach_of(i)), ST_ROUND))
+				gs.append(snappedf(float(run.side_of(i)), ST_ROUND))
+				gs.append(snappedf(float(run.lift_of(i)), ST_ROUND))
+				if not plain and stv is Dictionary and not stv.is_empty():
 					states[seqs[k]] = stv
 	var nz_due := slots.has(0)
+	var bd: Array = []
+	for e in _st_bd:
+		if e[3] > ps["bd"]:
+			bd.append(e.slice(0, 2))
 	if ints.is_empty() and bd.is_empty() and not nz_due:
 		return
-	var w := int(ps["w"]) + 1
-	ps["w"] = w
+	ps["bd"] = _st_bd_n
+	var w := int(_st_w.get(pid, 0)) + 1
+	_st_w[pid] = w
 	var at := at_step if at_step > -INF else float(now)
 	# "gp": how long a near belt can wait for its next word now (the guest stays that far behind)
 	var data := {"q": w, "ms": now, "at": at, "i": ints, "s": ss, "v": vs, "r": rs, "g": gs, "l": ls,
@@ -2398,9 +2754,9 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 		var nz := PackedInt32Array()
 		for p in BeltPath._live:
 			if is_instance_valid(p) and p.is_inside_tree() and int(p.run.count()) > 0:
-				var k := _key_of(p)
-				if k != "":
-					nz.append(_st_kid(k))
+				var inf := _st_belt(p)
+				if not inf.is_empty():
+					nz.append(int(inf[3]))
 		data["nz"] = nz
 	var raw := var_to_bytes(data)
 	var packed := raw.compress(FileAccess.COMPRESSION_ZSTD)
@@ -2409,6 +2765,8 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 	mp._rx_belt_stream.rpc_id(pid, packed, raw.size())
 	_st_budget(ps, now, packed.size())
 
+
+const ST_NOTE_MS := 60000    # the "over budget" note: once in this time per guest at the most
 
 # bytes of the last second to this guest; the level of the budget moves at most every 500 ms
 func _st_budget(ps: Dictionary, now: int, nbytes: int) -> void:
@@ -2429,7 +2787,12 @@ func _st_budget(ps: Dictionary, now: int, nbytes: int) -> void:
 	if st_rate_kbs > st_budget_kbs and lvl < 3:
 		ps["lvl"] = lvl + 1
 		if lvl == 0:
-			_sw_note("belt stream over budget for a guest (%.0f kB/s > %.0f): belts away from it go less often" % [st_rate_kbs, st_budget_kbs])
+			# in huge yards the level goes 0 -> 1 -> 0 every 2 s
+			ps["ups"] = int(ps.get("ups", 0)) + 1
+			if now - int(ps.get("note_at", -ST_NOTE_MS)) >= ST_NOTE_MS:
+				_sw_note("belt stream over budget for a guest (%.0f kB/s > %.0f, %d times since the last note): belts away from it go less often" % [st_rate_kbs, st_budget_kbs, int(ps["ups"])])
+				ps["note_at"] = now
+				ps["ups"] = 0
 	elif st_rate_kbs < st_budget_kbs * 0.6 and lvl > 0:
 		ps["lvl"] = lvl - 1
 	st_level = int(ps["lvl"])
@@ -2782,8 +3145,8 @@ func set_replay(on: bool) -> void:
 		_sw_quiet = false
 	else:
 		_sw_release_all()
-		if mp != null and mp.active() and not mp.is_host and multiplayer.multiplayer_peer != null:
-			mp._rx_belt_stream_ask.rpc_id(1, false)
+		if mp != null and mp.active() and not mp.is_host and mp.linked():
+			mp.to_host(&"_rx_belt_stream_ask", [false])
 	if on:
 		_sw_note("belt replay on: %s, game build %s%s" % [core_version, game_build, " (on probation)" if probation else ""])
 		_probation_noted = false
@@ -2846,6 +3209,7 @@ func _sw_release_all() -> void:
 	_sw_held.clear()
 	_sw_hp.clear()
 	_sw_pending.clear()
+	_sw_seqs.clear()
 	_sw_queue.clear()
 	_sw_at_last = -INF
 	_sw_buf_n = 0
@@ -2901,6 +3265,15 @@ func _on_stream(packed: PackedByteArray, raw_size: int) -> void:
 			_sw_gaps.remove_at(0)
 	_sw_heard_at = now
 	_sw_ever_heard = true
+	if not replay_on and _sw_quiet and raw_size > 0 and raw_size <= MAX_RAW:
+		# paused: the words are not put on, but their rows' fixed fields are kept for when replay is back
+		var dq: Variant = bytes_to_var(packed.decompress(raw_size, FileAccess.COMPRESSION_ZSTD))
+		if dq is Dictionary and _sw_expand(dq):
+			_sw_keep_stats(dq)
+		else:
+			_sw_seqs.clear()
+	elif not replay_on:
+		_sw_seqs.clear()
 	if replay_on:
 		var tu := Time.get_ticks_usec()
 		# our own frame stood this long (a hitch here): when in it the word came is not known
@@ -2931,11 +3304,12 @@ func _sw_tick() -> void:
 		_sw_frame_avg = minf(fr, 33000.0) if _sw_frame_avg <= 0.0 else _sw_frame_avg + (minf(fr, 2.0 * _sw_frame_avg + 1000.0) - _sw_frame_avg) * 0.02
 	_sw_tick_us = t0
 	var now := Time.get_ticks_msec()
-	if now - _sw_ask_at >= 5000:
+	if now - _sw_ask_at >= 5000 and mp.linked():
 		_sw_ask_at = now
-		mp._rx_belt_stream_ask.rpc_id(1, true)
-	if BeltPath._live.size() != _paths_n:
+		mp.to_host(&"_rx_belt_stream_ask", [true])
+	if _map_due():
 		_map_paths()
+	if _sw_map_full or not _sw_map_touch.is_empty() or not _sw_map_gone.is_empty():
 		_sw_map()
 	if _off_min != INF:
 		_motion.clock_step(_off_min + buffer_ms, _sw_dt_ms)
@@ -2957,9 +3331,8 @@ func _sw_tick() -> void:
 		if split:
 			var due := float(_sw_rest[9]) if _sw_rest.size() > 9 else (float(_sw_queue[0][0]) if not _sw_queue.is_empty() else disp)
 			var lag := disp - due
-			# (issue #14; NEEDLE PARTY 1.3.2, F62) the budget is per frame and was measured on a fast PC: one with
-			# fewer frames a second gets the same word work per second
-			var base := int(st_apply_us * clampf(_sw_frame_avg / 10000.0, 1.0, 5.0)) if st_glide else st_apply_us
+			# fewer frames a second get a bigger budget each: the same word work per second
+			var base := int(st_apply_us * clampf(_sw_frame_avg / ST_FRAME_REF_US, 1.0, ST_SLOW_MAX))
 			_sw_budget = base if lag <= ST_LAG_OK else int(base * minf(lag / ST_LAG_OK, 4.0))
 		if not _sw_rest.is_empty():
 			_sw_behind = not split and not _sw_queue.is_empty() and float(_sw_queue[0][0]) <= disp
@@ -2971,8 +3344,14 @@ func _sw_tick() -> void:
 			# (not lean) the next word is due already: we are behind, this one is not spread over frames
 			_sw_behind = not split and not _sw_queue.is_empty() and float(_sw_queue[0][0]) <= disp
 			_sw_apply(w[1], disp, float(w[0]))
-		if _sw_queue.size() > 400:
-			_sw_queue = _sw_queue.slice(_sw_queue.size() - 400)
+		# still far behind (a very slow PC, a long frame): the oldest words go unread, newer ones have
+		# those belts again
+		var skip := 0
+		while skip < _sw_queue.size() - 1 and (_sw_queue.size() - skip > 400 or float(_sw_queue[skip][0]) < disp - ST_BEHIND_MAX_MS):
+			_sw_keep_stats(_sw_queue[skip][1])
+			skip += 1
+		if skip > 0:
+			_sw_queue = _sw_queue.slice(skip)
 		mp.perf("belts.sw.apply", Time.get_ticks_usec() - ta)
 	if not _sw_defer.is_empty():
 		_sw_defer_tick()
@@ -3031,18 +3410,31 @@ func _sw_tick() -> void:
 		elif r0 != null and (r0 as Object).has_method("np_stream_counts"):
 			var parts := str(r0.call("np_stream_counts")).split(" ")
 			if parts.size() == 2:
-				sw_eased = int(parts[0])
-				sw_snapped = int(parts[1])
+				if _sw_eased0 < 0:
+					_sw_eased0 = int(parts[0])
+					_sw_snapped0 = int(parts[1])
+				sw_eased = int(parts[0]) - _sw_eased0
+				sw_snapped = int(parts[1]) - _sw_snapped0
 	mp.perf("belts.stream", Time.get_ticks_usec() - t0)
 
 
 func _sw_map() -> void:
-	_sw_hp.clear()
 	_sw_depth.clear()
 	_after_belt.clear()
-	for k in _paths:
-		var p: Variant = _paths[k]
-		if p == null or not is_instance_valid(p):
+	var keys: Array = _paths.keys()
+	if _sw_map_full:
+		_sw_hp.clear()
+	else:
+		for k in _sw_map_gone:
+			if _st_kids.has(k):
+				_sw_hp.erase(_st_kid(k))
+		keys = _sw_map_touch.keys()
+	_sw_map_full = false
+	_sw_map_touch.clear()
+	_sw_map_gone.clear()
+	for k in keys:
+		var p: Variant = _paths.get(k)
+		if not is_instance_valid(p):
 			continue
 		_sw_hp[_st_kid(k)] = p
 		# our own items our belts catch (the guest's throws)
@@ -3096,7 +3488,7 @@ func _sw_renumber(path: Node, q: int) -> int:
 		var s := float(run.s_of(i))
 		var v := float(run.speed_of(i))
 		_sw_local_next += 1
-		run.remove_at(i)
+		_rm_row(run, i)
 		_sw_put(run, i, s, v, _sw_local_next, st, not _sw_hidden(path))
 		return _sw_local_next
 	return -1
@@ -3120,7 +3512,7 @@ func _sw_locals_tick(now: int) -> void:
 				var f := int(run.first())
 				for i in range(f + int(run.count()) - 1, f - 1, -1):
 					if int(run.seq_of(i)) == int(q):
-						run.remove_at(i)
+						_rm_row(run, i)
 						break
 	for id in _sw_bd.keys():
 		if now - int(_sw_bd[id][1]) > ST_LOCAL_MS:
@@ -3229,7 +3621,10 @@ func _sw_unpack(packed: PackedByteArray, raw_size: int, arrived: float, stood :=
 			_sw_q = -1   # the host started counting again (a new session on its side)
 		else:
 			sw_old += 1
-			return       # older than one already here (words can come out of order)
+			return       # from before the stream started over
+	if not _sw_expand(d):
+		_sw_resync()
+		return
 	if _sw_q >= 0 and q > _sw_q + 1:
 		sw_lost += q - _sw_q - 1
 	_sw_q = q
@@ -3261,6 +3656,47 @@ func _sw_unpack(packed: PackedByteArray, raw_size: int, arrived: float, stood :=
 	if _sw_script:
 		d["ix"] = Motion.index_word(d)
 	_sw_queue.append([at, d])
+
+
+# A row's fixed fields (null: not here). The cache has two generations, so that it can shrink without
+# rows on a belt losing theirs: one found in the old generation moves to the new.
+func _sw_stat_of(q: int) -> Variant:
+	var st: Variant = _sw_stat.get(q)
+	if st == null:
+		st = _sw_stat_old.get(q)
+		if st != null:
+			_sw_stat[q] = st
+	return st
+
+
+# A word that is not put on: its rows' fixed fields are kept all the same, they come only in a row's
+# first word on a belt.
+func _sw_keep_stats(d: Dictionary) -> void:
+	var states: Dictionary = d["st"] if d.get("st") is Dictionary else {}
+	var iv: Variant = d.get("i")
+	var gv: Variant = d.get("g")
+	if not (iv is PackedInt32Array and gv is PackedFloat32Array):
+		return
+	var ints: PackedInt32Array = iv
+	var gs: PackedFloat32Array = gv
+	var a := 0
+	var c := 0
+	while a + 4 <= ints.size():
+		var n := ints[a + 1]
+		var nst := ints[a + 3]
+		a += 4
+		if n < 0 or nst < 0 or a + n + nst * 4 > ints.size() or c + nst * 4 > gs.size():
+			return
+		var base := a
+		a += n
+		for j in nst:
+			var k := ints[a]
+			if k >= 0 and k < n:
+				var sq := ints[base + k]
+				_sw_stat[sq] = [ints[a + 1], ints[a + 2], ints[a + 3], gs[c], gs[c + 1], gs[c + 2], gs[c + 3],
+					states[sq] if states.get(sq) is Dictionary else {}]
+			a += 4
+			c += 4
 
 
 # the host's clock as we draw it (host ms)
@@ -3418,6 +3854,9 @@ func _sw_apply(d: Dictionary, disp: float, due := -1.0) -> void:
 #     display clock the word was due at]
 const ST_APPLY_US := 800       # (2026-11-15) was 1500 with at most 3 frames a word (the 3rd did the rest: p99 3-4 ms)
 const ST_LAG_OK := 30.0        # ms behind the display clock that the budget stays as it is
+const ST_FRAME_REF_US := 6944.0  # the frame the budget is made for (144 fps)
+const ST_SLOW_MAX := 8.0         # a slow PC's budget at most this many times
+const ST_BEHIND_MAX_MS := 750.0  # due words older than this go unread
 var st_core_frame_us := 250    # (lean) test tools only: usec a frame for cores of belts away from our player
 var _sw_core_us := 0           # usec of this frame's word work on cores of belts away from our player
 var _sw_budget := ST_APPLY_US  # usec of word work this frame
@@ -3527,7 +3966,7 @@ func _sw_apply_rest(w: Array) -> bool:
 			var tk := not _taken.is_empty()
 			var su := not _sw_suspect.is_empty()
 			for q in seqs:
-				if not _sw_stat.has(q) or (tk and _taken.has(q)) or (su and _sw_suspect.has(q)):
+				if (not _sw_stat.has(q) and _sw_stat_of(q) == null) or (tk and _taken.has(q)) or (su and _sw_suspect.has(q)):
 					fast = false
 					break
 		if fast:
@@ -3571,12 +4010,14 @@ func _sw_apply_rest(w: Array) -> bool:
 		for t in todo:
 			var fr: Variant = (t[0] as Node).get("run")
 			if fr != null and int(fr.count()) > 0:
-				fr.remove_at(int(fr.first()))
+				_rm_row(fr, int(fr.first()))
 	var nzv: Variant = d.get("nz")
 	if nzv is PackedInt32Array:
 		_sw_empty_others(nzv)
-	if _sw_stat.size() > 40000:
-		_sw_stat.clear()   # the next words bring what is needed again
+	if _sw_stat.size() > ST_STAT_GEN and now - _sw_stat_turned >= ST_STAT_GEN_MS:
+		_sw_stat_old = _sw_stat
+		_sw_stat = {}
+		_sw_stat_turned = now
 	return true
 
 # a belt the host has nothing on has nothing here either (once in ST_FAR_WORDS words)
@@ -3652,14 +4093,15 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 			if now - int(_sw_suspect[q]) < ST_SUSPECT_MS:
 				continue
 			_sw_suspect.erase(q)
-		if not _sw_stat.has(q) and lean and have.is_empty():
+		var kq := _sw_stat.has(q) or _sw_stat_of(q) != null
+		if not kq and lean and have.is_empty():
 			if not got:
 				got = true
 				cnt = int(run.count())
 				ours = run.seqs() if cnt > 0 else PackedInt32Array()
 			for q2 in ours:
 				have[q2] = true
-		if not have.has(q) and not _sw_stat.has(q):
+		if not have.has(q) and not kq:
 			sw_nostat += 1
 			_hm_now[4] += 1
 			if sw_tap.is_valid():
@@ -3855,12 +4297,12 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 			s_host = ss[b + k] + (v * lead if lead < 0.0 else minf(v * lead, rs[b + k]))
 		s_host = clampf(s_host, 0.0, hi)
 		if absf(float(run.s_of(i)) - s_host) > lim:
-			var st: Variant = _sw_stat.get(q)
+			var st: Variant = _sw_stat_of(q)
 			if st is Array:
 				_sw_drift(float(run.s_of(i)) - s_host, near_me)
 				if sw_tap.is_valid():
 					sw_tap.call("reput" if near_me else "reput_far", path, q, float(run.s_of(i)) - s_host)
-				run.remove_at(i)
+				_rm_row(run, i)
 				_sw_put(run, int(run.first()) + r - 1, s_host, v, q, st, ev)
 				sw_reput += 1
 				if script:
@@ -3973,7 +4415,10 @@ var st_far_hold := true      # test tools only
 # off here, it was gone from our core until then (gate: guest ~5 % short of the host's rows on
 # moving belts away from its player, most of them taken off at a belt's end)
 var st_end_keep := true      # test tools only
-const ST_END_KEEP_M := 0.3   # m before the end (and past it) that such a row stays
+const ST_END_KEEP_M := 0.3   # m before the end (and past it) that such a row stays ...
+const ST_END_KEEP_S := 1.0   # ... or as far before it as the row goes in this time
+const ST_END_STAND_M := 0.45 # a standing one (the front of a queue): m before the end ...
+const ST_END_STAND_MS := 2500 # ... for this long at most (a far belt's word comes every 2 s)
 var sw_end_kept := 0         # test counter
 var _sw_core_due := {}       # path instance id -> msec its core rows were last made the host's
 var st_pick_off := ST_PICK_OFF   # (lean) test tools only: near our player, re-placed when further off than this
@@ -4056,7 +4501,7 @@ func _sw_reput_lean(path: Node, run: Variant, cur: PackedInt32Array, want: Packe
 		s_host = clampf(s_host, 0.0, hi)
 		if absf(pos[r] - s_host) <= lim:
 			continue
-		var st: Variant = _sw_stat.get(q)
+		var st: Variant = _sw_stat_of(q)
 		if not (st is Array):
 			continue
 		_sw_drift(pos[r] - s_host, near_me)
@@ -4067,7 +4512,7 @@ func _sw_reput_lean(path: Node, run: Variant, cur: PackedInt32Array, want: Packe
 			sw_reput += 1
 			return
 		var n0 := int(run.count())
-		run.remove_at(int(run.first()) + r)
+		_rm_row(run, int(run.first()) + r)
 		_sw_put(run, int(run.first()) + r, clampf(tin[wi], 0.0, hi) if now_in else s_host, v, q, st, ev)
 		sw_reput += 1
 		if int(run.count()) != n0:
@@ -4106,7 +4551,7 @@ func _sw_rebuild(path: Node, run: Variant, cur: PackedInt32Array, pos: PackedFlo
 	var prev_t := INF   # the host's spot of the row ahead (a host row), for the host's spacing
 	for r in n:
 		var q := cur[r]
-		var st: Variant = _sw_stat.get(q)
+		var st: Variant = _sw_stat_of(q)
 		if not (st is Array):
 			return false
 		sts.append(st)
@@ -4149,7 +4594,7 @@ func _sw_rebuild(path: Node, run: Variant, cur: PackedInt32Array, pos: PackedFlo
 		to_s[r] = s
 		to_v[r] = v
 	for i in range(f + n - 1, f - 1, -1):
-		run.remove_at(i)
+		_rm_row(run, i)
 	for r in n:
 		_sw_put(run, int(run.first()) + r, to_s[r], to_v[r], cur[r], sts[r], ev)
 	sw_rebuilds += 1
@@ -4252,7 +4697,7 @@ func _sw_host_list(path: Node, run: Variant, want: PackedInt32Array, tgt: Packed
 		return 0
 	var sts: Array = []
 	for q in out_q:
-		var st: Variant = _sw_stat.get(q)
+		var st: Variant = _sw_stat_of(q)
 		if not (st is Array):
 			return -1
 		sts.append(st)
@@ -4268,7 +4713,7 @@ func _sw_host_list(path: Node, run: Variant, want: PackedInt32Array, tgt: Packed
 			_sw_forget(q, path)
 			_sw_gone[q] = [Engine.get_process_frames(), Time.get_ticks_msec()]
 	for i in range(f + n - 1, f - 1, -1):
-		run.remove_at(i)
+		_rm_row(run, i)
 	for j in out_q.size():
 		var q := out_q[j]
 		if not idx.has(q):
@@ -4406,40 +4851,84 @@ func _sw_forget(q: int, path: Node) -> void:
 			_sw_after[int(v)] = pa
 
 
-# (script replay) our core has row q on another belt (where our last word saw it, or a belt or two
-# on from there): taken off there, it goes in here (a row is on one belt only)
+var _sw_end_stand := {}       # seq -> [path instance id, msec it was first kept standing there]
+
+# a row at the end of a belt away from our player that the host's word has no more: it stays until the
+# next belt's word takes it over (up to 2 s later)
+func _sw_stays_at_end(path: Node, run: Variant, i: int, to_end: float) -> bool:
+	if to_end < -ST_END_KEEP_M:
+		return false
+	var v := float(run.speed_of(i))
+	if v > 0.0:
+		return st_end_keep and not bool(run.end_held) and to_end <= maxf(ST_END_KEEP_M, v * ST_END_KEEP_S) \
+				and not _sw_next_paths(path).is_empty()
+	return to_end <= ST_END_STAND_M and not _sw_next_paths(path).is_empty() and _sw_stand_ok(path, int(run.seq_of(i)))
+
+
+func _sw_stand_ok(path: Node, q: int) -> bool:
+	var now := Time.get_ticks_msec()
+	var pid := path.get_instance_id()
+	var e: Array = _sw_end_stand.get(q, [])
+	if not e.is_empty() and e[0] == pid:
+		return now - e[1] <= ST_END_STAND_MS
+	if _sw_end_stand.size() > 4096:
+		for k in _sw_end_stand.keys():
+			if now - _sw_end_stand[k][1] > 10000:
+				_sw_end_stand.erase(k)
+	_sw_end_stand[q] = [pid, now]
+	return true
+
+
+# (script replay) row q goes in on `path`: off every other belt our core has it on, from where our last
+# word saw it up to ST_ELSEWHERE_HOPS belts on (the game steps far belts rarely, ours can be far behind)
+const ST_ELSEWHERE_HOPS := 12
+
 func _sw_take_elsewhere(path: Node, q: int) -> void:
 	var v: Variant = _sw_core_at.get(q)
-	if v == null or int(v) == path.get_instance_id():
+	if v == null:
 		return
 	var p0: Variant = instance_from_id(int(v))
-	if p0 == null or not is_instance_valid(p0) or not (p0 is Node) or not ("run" in p0):
+	if not is_instance_valid(p0) or not (p0 is Node) or not ("run" in p0):
 		return
-	var cand: Array = [p0]
-	for p in _sw_next_paths(p0):
-		cand.append(p)
-		for p2 in _sw_next_paths(p):
-			if not cand.has(p2):
-				cand.append(p2)
+	var reached: bool = p0 == path
+	var cand: Array = [] if reached else [p0]
+	var level: Array = [p0]
+	var seen := {p0.get_instance_id(): true}
+	for hop in ST_ELSEWHERE_HOPS:
+		var nxt: Array = []
+		for p in level:
+			for p2 in _sw_next_paths(p):
+				var id: int = p2.get_instance_id()
+				if seen.has(id):
+					continue
+				seen[id] = true
+				nxt.append(p2)
+				if p2 == path:
+					reached = true
+				else:
+					cand.append(p2)
+		# not on past the belt the host has it on, but always two belts on (ours can be ahead)
+		if nxt.is_empty() or (reached and hop >= 1):
+			break
+		level = nxt
 	for p in cand:
-		if p == path:
-			continue
 		var r: Variant = p.run
-		var f := int(r.first())
-		for i in range(f + int(r.count()) - 1, f - 1, -1):
-			if int(r.seq_of(i)) != q:
-				continue
-			r.remove_at(i)
+		if int(r.count()) == 0:
+			continue
+		var ss: PackedInt32Array = r.seqs()
+		var at := ss.rfind(q)
+		if at < 0:
+			continue
+		while at >= 0:
+			_rm_row(r, int(r.first()) + at)
 			sw_moved += 1
-			var pid := (p as Node).get_instance_id()
-			var aft: Variant = _sw_after.get(pid)
-			if aft is PackedInt32Array:
-				var pa: PackedInt32Array = aft
-				var j := pa.find(q)
-				if j >= 0:
-					pa.remove_at(j)
-					_sw_after[pid] = pa
-			return
+			at = ss.rfind(q, at - 1) if at > 0 else -1
+		var aft: Variant = _sw_after.get(p.get_instance_id())
+		if aft is PackedInt32Array:
+			var pa: PackedInt32Array = aft
+			while pa.has(q):
+				pa.remove_at(pa.find(q))
+			_sw_after[p.get_instance_id()] = pa
 
 
 # (script replay) the row numbers our core has on the belts after this one (two belts on)
@@ -4527,22 +5016,27 @@ func _sw_fix(path: Node, run: Variant, want: PackedInt32Array, want_k: PackedInt
 	var seen := {}
 	for i in range(f + cnt - 1, f - 1, -1):
 		var q := int(run.seq_of(i))
-		if (wset.has(q) and not seen.has(q)) or keep.has(q):
+		var twice := script and seen.has(q)   # one row of a number on a belt, also of the kept ones
+		if not twice and ((wset.has(q) and not seen.has(q)) or keep.has(q)):
 			seen[q] = true
 			continue
-		if script and not wset.has(q) and float(run.s_of(i)) < ST_SEAM_M and _sw_on_up(path, q):
-			keep[q] = true
-			sw_seam_kept += 1
-			seam["kept"] = int(seam.get("kept", 0)) + 1
-			continue
-		if far and script and st_end_keep and not wset.has(q) and not bool(run.end_held) and float(run.speed_of(i)) > 0.0 \
-				and absf(float(run.s_of(i)) - hi) <= ST_END_KEEP_M and not _sw_next_paths(path).is_empty():
-			keep[q] = true
-			sw_end_kept += 1
-			continue
+		if script and not twice and not wset.has(q):
+			var s := float(run.s_of(i))
+			var stays := false
+			if s < ST_SEAM_M and _sw_on_up(path, q):
+				stays = true
+				sw_seam_kept += 1
+				seam["kept"] = int(seam.get("kept", 0)) + 1
+			elif far and _sw_stays_at_end(path, run, i, hi - s):
+				stays = true
+				sw_end_kept += 1
+			if stays:
+				keep[q] = true
+				seen[q] = true
+				continue
 		if sw_tap.is_valid():
 			sw_tap.call("rm", path, q, float(run.s_of(i)))
-		run.remove_at(i)   # not the host's (any more), or twice
+		_rm_row(run, i)   # not the host's (any more), or twice
 		sw_removed += 1
 		if script:
 			_sw_forget(q, path)
@@ -4565,7 +5059,7 @@ func _sw_fix(path: Node, run: Variant, want: PackedInt32Array, want_k: PackedInt
 			sw_tap.call("rebuild", path, left.size(), 0.0)
 		for i in range(f + cnt - 1, f - 1, -1):
 			if not keep.has(int(run.seq_of(i))):
-				run.remove_at(i)
+				_rm_row(run, i)
 				sw_removed += 1
 		seen.clear()
 	# put the missing ones in, front first: each right after the host row before it
@@ -4586,7 +5080,7 @@ func _sw_fix(path: Node, run: Variant, want: PackedInt32Array, want_k: PackedInt
 		# our own catches stay where they are: a new row goes behind the ones further on
 		while at < int(run.first()) + int(run.count()) and keep.has(int(run.seq_of(at))) and float(run.s_of(at)) > s:
 			at += 1
-		var st: Variant = _sw_stat.get(q)
+		var st: Variant = _sw_stat_of(q)
 		if not (st is Array):
 			continue
 		if script:
@@ -4606,8 +5100,16 @@ func _sw_fix(path: Node, run: Variant, want: PackedInt32Array, want_k: PackedInt
 
 # ev: tell the game's drawer (not for a belt our drawer hides: its run has no event sink then; the
 # drawer seats every row from the run again when it gets the run back)
+# The core needs its rows front first, s falling from one to the next: the spot is kept between the
+# two neighbours, the next word moves the row on when they are right.
 func _sw_put(run: Variant, idx: int, s: float, v: float, q: int, st: Array, ev := true) -> void:
 	var n0 := int(run.count())
+	var f0 := int(run.first())
+	idx = clampi(idx, f0, f0 + n0)
+	if idx > f0:
+		s = minf(s, float(run.s_of(idx - 1)))
+	if idx < f0 + n0:
+		s = maxf(s, float(run.s_of(idx)))
 	run._insert_row(idx, s, float(st[4]), float(st[3]), float(st[5]), float(st[6]), v, int(st[0]), int(st[1]),
 		int(st[2]), q, st[7] if st[7] is Dictionary else {})
 	if int(run.count()) != n0 + 1:
@@ -4615,6 +5117,13 @@ func _sw_put(run: Variant, idx: int, s: float, v: float, q: int, st: Array, ev :
 		return
 	if ev:
 		run._ev_board(idx)
+
+
+# only a live row: the core takes a place before first() without a word and its sums go wrong
+func _rm_row(run: Variant, i: int) -> void:
+	var f := int(run.first())
+	if i >= f and i < f + int(run.count()):
+		run.remove_at(i)
 
 
 # the game's drawer: a run with rows that move is drawn every frame (awake), one that changed once

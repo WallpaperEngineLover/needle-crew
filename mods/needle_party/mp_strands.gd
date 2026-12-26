@@ -20,6 +20,7 @@ const RANGE := 26.0        # what a remote player could see, Cfg.STRAND_DESPAWN_
 const MOVE_EPS := 0.004
 const ADD_BUDGET := 80
 const MOVE_BUDGET := 120
+const MOVE_PACKET := 30
 const MINE_CAP := 400      # never track more of our own than this
 const MAX_RAW := 4 << 20
 
@@ -50,13 +51,13 @@ func shutdown() -> void:
 		var b: Variant = _ghost[sid]
 		if b != null and is_instance_valid(b) and live != null:
 			_revive(b)
-			live.consume(b)
+			_consume(b)
 	_ghost.clear()
 	for pid in _hands:
 		for b in _hands[pid]:
 			if b != null and is_instance_valid(b) and live != null:
 				_revive(b)
-				live.consume(b)
+				_consume(b)
 	_hands.clear()
 	_mine.clear()
 	_sent.clear()
@@ -134,6 +135,20 @@ func _on_body_left(b: Node) -> void:
 			b.remove_meta(key)
 
 
+# Every straw this mod takes or makes goes through these two. The factory step has to be done first:
+# taking a straw would run it inside the straw's removal from the tree, where belts cannot take others.
+func _consume(b: Variant) -> void:
+	if is_instance_valid(mp):
+		mp.factory_join()
+	live.consume(b)
+
+
+func _spawn(at: Vector3, basis: Basis, color: Variant, visual: bool) -> Variant:
+	if is_instance_valid(mp):
+		mp.factory_join()
+	return live.call("spawn", at, basis, Vector3.ZERO, color, visual)
+
+
 func _new_sid() -> int:
 	_next += 1
 	# peer in the high bits: peer * 1e6 + n ran into the next range after a
@@ -200,6 +215,59 @@ func _near(at: Vector3, watchers: Array) -> bool:
 const SCAN_SLICE := 500
 var _scan_at := 0
 
+# Guest: straw at a machine's mouth is told to the host at any distance and past MINE_CAP, or its
+# machine gets nothing while nobody else is near.
+const MOUTH_R := 2.5
+const MOUTH_REACH := 14.0   # only mouths this near to our own player
+const MOUTH_EXTRA := 200
+var _mouths: Array = []     # the mouths near our player now
+var _mouth_at := 0
+
+
+func _mouths_here() -> Array:
+	var ws: Variant = mp.world_sync
+	if mp.is_host or not is_instance_valid(ws) or not is_instance_valid(ws.player) or not ws.player.is_inside_tree():
+		return []
+	var me: Vector3 = ws.player.global_position
+	return ws.mouth_spots.filter(func(m: Vector3) -> bool: return me.distance_squared_to(m) < MOUTH_REACH * MOUTH_REACH)
+
+
+func _at_mouth(at: Vector3) -> bool:
+	for m in _mouths:
+		if at.distance_squared_to(m) < MOUTH_R * MOUTH_R:
+			return true
+	return false
+
+
+# Straw at a mouth that _scan leaves out, also one slice of the pile per tick.
+func _scan_mouths(active: Array, adds: Array) -> void:
+	var n := active.size()
+	if _mouths.is_empty() or n == 0:
+		return
+	var count := mini(n, SCAN_SLICE)
+	for i in count:
+		if _mine.size() >= MINE_CAP + MOUTH_EXTRA or adds.size() >= ADD_BUDGET * 2:
+			count = i
+			break
+		var b: Variant = active[(_mouth_at + i) % n]
+		if not is_instance_valid(b) or not b.is_inside_tree() or not _at_mouth(b.global_position):
+			continue
+		if b.has_meta("mp_ghost") or b.has_meta("needle_index") or b.get_meta("protected", false) \
+				or _mine.get(int(b.get_meta("mp_sid", 0))) == b:
+			continue
+		_take_on(b, adds)
+	_mouth_at = (_mouth_at + count) % n
+
+
+func _take_on(b: Node3D, adds: Array) -> void:
+	var sid := _new_sid()
+	b.set_meta("mp_sid", sid)
+	_mine[sid] = b
+	_watch(b)
+	_sent[sid] = b.global_transform
+	adds.append([sid, b.global_transform, b.get_meta("tint", Color(1, 1, 1))])
+
+
 func _scan() -> void:
 	var watchers := _watchers()
 	var active: Variant = live.get("_active")
@@ -207,12 +275,13 @@ func _scan() -> void:
 		return
 	var adds: Array = []
 	var drop := PackedInt64Array()
+	_mouths = _mouths_here()
 	# ours: keep what is still loose and in sight, let go of the rest
 	for sid in _mine.keys():
 		var b: Variant = _mine[sid]
 		var keep: bool = not watchers.is_empty() and b != null and is_instance_valid(b) \
 			and (b as Node3D).is_inside_tree() and not bool(b.get_meta("protected", false)) \
-			and _near((b as Node3D).global_position, watchers)
+			and (_near((b as Node3D).global_position, watchers) or _at_mouth((b as Node3D).global_position))
 		if keep:
 			continue
 		_mine.erase(sid)
@@ -243,14 +312,10 @@ func _scan() -> void:
 			var body := b as Node3D
 			if not body.is_inside_tree() or not _near(body.global_position, watchers):
 				continue
-			var sid := _new_sid()
-			b.set_meta("mp_sid", sid)
-			_mine[sid] = b
-			_watch(b)
-			_sent[sid] = body.global_transform
-			adds.append([sid, body.global_transform,
-				b.get_meta("tint", Color(1, 1, 1))])
+			_take_on(body, adds)
 		_scan_at = (_scan_at + looked) % n
+	if not watchers.is_empty():
+		_scan_mouths(active, adds)
 	if not adds.is_empty():
 		mp._rx_straw_add.rpc(adds)
 	if drop.size() > 0:
@@ -284,8 +349,18 @@ func _send_moves() -> void:
 			q.x, q.y, q.z, q.w]))
 		if ids.size() >= MOVE_BUDGET:
 			break
-	if ids.size() > 0:
-		mp._rx_straw_move.rpc(ids, rows)
+	var now := Time.get_ticks_msec()
+	for i in range(0, ids.size(), MOVE_PACKET):
+		mp._rx_straw_move.rpc(now, ids.slice(i, i + MOVE_PACKET), rows.slice(i * 7, (i + MOVE_PACKET) * 7))
+
+
+var _last_stamp := {}  # peer id -> stamp of its newest moves
+
+func in_order(sender: int, stamp: int) -> bool:
+	if stamp < int(_last_stamp.get(sender, stamp)):
+		return false
+	_last_stamp[sender] = stamp
+	return true
 
 
 func _census() -> void:
@@ -348,7 +423,7 @@ func on_add(sender: int, adds: Array) -> void:
 		if _ghost.has(sid) or _mine.has(sid):
 			continue
 		var xf: Transform3D = row[1]
-		var b: Variant = live.spawn(xf.origin, xf.basis, Vector3.ZERO, row[2], true)
+		var b: Variant = _spawn(xf.origin, xf.basis, row[2], true)
 		if b == null:
 			continue
 		b.set_meta("mp_ghost", true)
@@ -408,7 +483,7 @@ func _drop_ghost(sid: int) -> void:
 	_owner.erase(sid)
 	if b != null and is_instance_valid(b) and live != null:
 		_revive(b)
-		live.consume(b)
+		_consume(b)
 
 
 # A "visual only" straw is taken out of the physics world entirely. These
@@ -458,10 +533,9 @@ func set_hand(pid: int, count: int) -> void:
 		var b: Variant = held.pop_back()
 		if b != null and is_instance_valid(b):
 			_revive(b)
-			live.consume(b)
+			_consume(b)
 	while held.size() < count:
-		var b: Variant = live.spawn(Vector3.ZERO, Basis(), Vector3.ZERO,
-			Color(0.86, 0.74, 0.4), true)
+		var b: Variant = _spawn(Vector3.ZERO, Basis(), Color(0.86, 0.74, 0.4), true)
 		if b == null:
 			break
 		b.set_meta("mp_ghost", true)
@@ -617,7 +691,7 @@ func _check_belt_takes() -> void:
 		var waited := now - int(e[4])
 		if took:
 			_belt_credit[bid] = int(_belt_credit.get(bid, 0)) + 1
-			mp._rx_straw_board.rpc_id(1, int(e[0]), e[1])
+			mp.to_host(&"_rx_straw_board", [int(e[0]), e[1]])
 		elif not ok or waited >= BELT_WAIT_MS:
 			gone.append(int(e[0]))
 		else:
@@ -834,7 +908,7 @@ func on_board(sender: int, sid: int, at: Vector3) -> void:
 		return
 	# no copy here (it never came near us): a fresh straw of ours at that spot
 	if live.has_method("spawn"):
-		live.call("spawn", at + Vector3.UP * 0.05, Basis(), Vector3.ZERO, Color(0.86, 0.74, 0.4), false)
+		_spawn(at + Vector3.UP * 0.05, Basis(), Color(0.86, 0.74, 0.4), false)
 
 
 func on_claim(sender: int, sid: int) -> void:
@@ -847,7 +921,7 @@ func on_claim(sender: int, sid: int) -> void:
 		if is_instance_valid(mine) and live != null:
 			if mine.has_meta("mp_sid"):
 				mine.remove_meta("mp_sid")
-			live.consume(mine)
+			_consume(mine)
 		return
 	_drop_ghost(sid)
 

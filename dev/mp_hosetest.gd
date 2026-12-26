@@ -333,6 +333,8 @@ func into_theirs() -> void:
 
 # a picture of the other player's outlet and hose, from a few metres
 func shot(tag: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
 	var outs: Array = []
 	outlets(get_tree().root, outs)
 	for x in outs:

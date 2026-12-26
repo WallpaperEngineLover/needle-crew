@@ -38,7 +38,7 @@ const FIND_MS := 500          # how often the near / in-view list is made again 
 const FIND_SLICE := 50        # belts looked at per frame while it is made
 const IDLE_TICKS := 6         # a belt that did not step: its clock read again this many physics frames later
 const STEP_BUDGET := 24       # belt steps worked out per frame at most (the rest the next frame, in turn)
-const SMOOTH_BUILDS := ["26646592"]
+const SMOOTH_BUILDS := ["26646592", "26825799"]
 const PROBATION_MS := 300000
 const BUILD_WAIT_MS := 15000  # the build id not known after this long: taken as untested
 const WATCH_BELTS := 8        # belts near the player the health watch follows (probation only)
@@ -167,11 +167,6 @@ func _is_native() -> bool:
 		drawer = "native"
 		event("belt smooth: the game draws its belts itself (native drawer)")
 	return drawer == "native"
-
-
-func _pool_now() -> Variant:
-	var s: Variant = mp.belt_show._cls("BeltRecordPool")
-	return s.get("instance") if s != null else null
 
 
 func _process_inner(now: int) -> void:
@@ -316,7 +311,7 @@ func _frame_pool() -> void:
 	var pool: Variant = _pool_now()
 	if pool == null or not is_instance_valid(pool):
 		return
-	var frac: float = Engine.get_physics_interpolation_fraction() if BeltRunBatch.pinned_frac < 0.0 else BeltRunBatch.pinned_frac
+	var frac := _frac()
 	var ptick: int = mp.belt_tick()
 	var buf: PackedFloat32Array = pool._state
 	var size := buf.size()
@@ -375,7 +370,7 @@ func _upload(pool: Variant, buf: PackedFloat32Array) -> void:
 # Batch drawer (TAA on, headless copies): a straight belt's free group is one node moved along the
 # belt; bent belts write every row and keep the game's drawing.
 func _frame_batch() -> void:
-	var frac: float = Engine.get_physics_interpolation_fraction() if BeltRunBatch.pinned_frac < 0.0 else BeltRunBatch.pinned_frac
+	var frac := _frac()
 	var ptick: int = mp.belt_tick()
 	var tw := Time.get_ticks_usec()
 	var jitter := test_fault == "jitter"
@@ -464,7 +459,7 @@ func _find() -> void:
 		if probation and fault == "" and wid != _probation_world and _api == 1:
 			_start_probation(wid)
 		drawer = "pool" if bool((BeltRunBatch as Script).call("pool_wanted")) else "batch"
-		var reg: Variant = _pool_now() if drawer == "pool" else BeltRunBatch.instance
+		var reg: Variant = _pool_now() if drawer == "pool" else (BeltRunBatch as Script).get("instance")
 		_scan_by_run = reg.get("_by_run") if reg != null and is_instance_valid(reg) and reg.get("_by_run") is Dictionary else {}
 		_scan_eye = (me as Node3D).global_position
 		_scan_planes.clear()
@@ -638,6 +633,8 @@ func _check(now: int) -> bool:
 				miss.append("BeltRecordPool.TEX_W %s" % pool.get("TEX_W"))
 	elif not drawer_ok:
 		return false
+	elif not (BeltRunBatch as Script).get_script_property_list().any(func(pr): return pr["name"] == "_by_run"):
+		miss.append("BeltRunBatch._by_run")
 	if not miss.is_empty():
 		_set_state("off_update", "game update: belts differ (%s)" % ", ".join(miss))
 		event("belt smooth off: game build %s, belts differ: %s (normal drawing)" % [b, ", ".join(miss)])
@@ -652,6 +649,20 @@ func _check(now: int) -> bool:
 		var w: Variant = mp.world_sync.get("world") if mp.world_sync != null and is_instance_valid(mp.world_sync) else get_tree().current_scene
 		_start_probation((w as Object).get_instance_id() if w != null and is_instance_valid(w) else 0)
 	return true
+
+
+# by name: newer game builds have no BeltRecordPool
+func _pool_now() -> Variant:
+	var s: Variant = mp.belt_show._cls("BeltRecordPool") if mp.belt_show != null else null
+	return s.get("instance") if s != null else null
+
+
+# the drawer's frame fraction (its pinned one in the tests, else the engine's)
+func _frac() -> float:
+	var pin: Variant = (BeltRunBatch as Script).get("pinned_frac")
+	if pin is float and pin >= 0.0:
+		return pin
+	return Engine.get_physics_interpolation_fraction()
 
 
 func _api_off() -> void:
@@ -907,9 +918,22 @@ func _minute(now: int) -> void:
 
 
 func _delta(key: String, total: int) -> int:
-	var d := total - int(_minute_base.get(key, 0))
+	var base := int(_minute_base.get(key, 0))
 	_minute_base[key] = total
-	return d
+	return total if total < base else total - base   # less than before: it started again at 0
+
+
+# counted by the belt module, which is a new one (all at 0) after every world sync
+const MINUTE_BS_KEYS := ["bytes", "st_words", "lost", "insfail", "miss", "want", "nostat", "eased", "snapped", "blinks", "words"]
+var _minute_bs := 0
+
+func _minute_module(bs: Object) -> void:
+	var id := bs.get_instance_id()
+	if id == _minute_bs:
+		return
+	_minute_bs = id
+	for k in MINUTE_BS_KEYS:
+		_minute_base.erase(k)
 
 
 func minute_line() -> String:
@@ -924,6 +948,7 @@ func minute_line() -> String:
 	var bs: Variant = mp.world_sync.get("belts_sync") if mp.world_sync != null and is_instance_valid(mp.world_sync) else null
 	if bs == null or not is_instance_valid(bs) or not bs.has_method("replay_stats"):
 		return s
+	_minute_module(bs)
 	var st: Dictionary = bs.call("replay_stats")
 	if mp.get("is_host") == true:
 		s += " guests=%d stream_kbs=%.1f words=%d" % [int(st.get("peers", 0)),

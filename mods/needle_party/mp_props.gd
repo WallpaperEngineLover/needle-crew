@@ -16,8 +16,10 @@ const CENSUS_TICK := 6.0
 const MOVE_EPS := 0.005
 const BASIS_EPS := 0.01
 const MOVE_BUDGET := 120   # items a tick
-const MOVE_PACKET := 30    # 36 bytes each: fits one packet, a lost one takes no others with it
-const MOVE_ROW := 7
+const MOVE_PACKET := 30    # MOVE_ROW bytes each: fits one packet, a lost one takes no others with it
+const MOVE_ROW := 34       # bytes, written by _put_row
+const FAR_MOVE_M := 35.0   # nobody within this: fewer updates, the playback fills them in
+const FAR_MOVE_MS := 280
 const REST_BUDGET := 60
 const STATE_BUDGET := 40
 const RESET_BATCH := 30
@@ -299,6 +301,10 @@ func shutdown() -> void:
 			_remove_copy(it)
 	_sinking.clear()
 	_boarded.clear()
+	_late_boards.clear()
+	for g in _rp_wait.keys():
+		if is_instance_valid(g):
+			g.queue_free()
 	_rp_wait.clear()
 	_rp_shown.clear()
 	_held.clear()
@@ -376,10 +382,15 @@ func _forget(id: int) -> void:
 	_sent.erase(id)
 	_sent_at.erase(id)
 	_hash.erase(id)
+	_end_playback(id)
+	_poured.erase(id)
+
+
+func _end_playback(id: int) -> void:
 	_goal.erase(id)
 	_track.erase(id)
 	_behind.erase(id)
-	_poured.erase(id)
+	_coast.erase(id)
 
 
 # A copy owned by somebody else: no physics of its own, and off limits to the
@@ -459,7 +470,12 @@ func host_take(item: Variant) -> bool:
 # ------------------------------------------------------------------ local events
 
 func _on_added(item: Node) -> void:
-	if _busy or not _ready_map or item.has_meta("mp_id"):
+	if leaving or _busy or not _ready_map or item.has_meta("mp_id"):
+		return
+	# the game can add an item to its list that could not get into the tree yet
+	if not item.is_inside_tree():
+		if not item.tree_entered.is_connected(_on_added.bind(item)):
+			item.tree_entered.connect(_on_added.bind(item), CONNECT_ONE_SHOT)
 		return
 	var id := _new_id()
 	_adopt(item, id, _me())
@@ -487,7 +503,7 @@ func _on_added(item: Node) -> void:
 		mp.trace.act("ev=belt_take id=%d kind=%s seq=%d" % [_iid(id), item.item_id, int(_aim.get("seq", -1))])
 		mp.trace.bump("belt_take")
 		var hseq := _host_seq(_aim)
-		mp._rx_belt_take.rpc_id(1, id, int(_aim["kind"]), _aim["at"], hseq)
+		mp.to_host(&"_rx_belt_take", [id, int(_aim["kind"]), _aim["at"], hseq])
 		var bs: Variant = mp.world_sync.get("belts_sync") if mp.world_sync != null else null
 		if bs != null and bs.has_method("note_taken"):
 			bs.call("note_taken", hseq)
@@ -543,6 +559,7 @@ const TAKE_RINGS := [0.0, 0.2, 0.4, 0.7, 1.0, 1.4]
 const TAKE_NEAR := 0.25
 
 func on_belt_take(id: int, kind: int, at: Vector3, seq := -1) -> void:
+	mp.factory_join()
 	# (1.2.19) the very record, by its number, wherever it has got to: the guest's belt
 	# can show it up to a belt or so from ours, and the search around the spot then took
 	# a neighbour of the same kind (the guest's belt kept the wrong one) or nothing at all
@@ -596,9 +613,26 @@ func _remove_copy(it: Node) -> void:
 	if it.has_method("is_held") and it.is_held():
 		_let_go(it)
 	_forcetron_lets_go(it)
+	# before _busy: the end of the factory step can put an item on a belt, and _on_removed has to
+	# hand that one over
+	mp.factory_join()
+	if not is_instance_valid(it):
+		return
 	_busy = true
 	props.remove(it)
 	_busy = false
+
+
+# An item entering or leaving the tree finishes a running factory step, which adds items of its own
+# under the same, then busy parent. So the step has to be over before.
+func _props_remove(it: Node) -> void:
+	mp.factory_join()
+	props.remove(it)
+
+
+func _props_spawn(item_id: String, xf: Variant, state: Variant) -> Variant:
+	mp.factory_join()
+	return props.spawn(item_id, xf, state)
 
 
 # The Forcetron keeps hold of what it pulled and asks where each is every frame. A message from
@@ -618,7 +652,13 @@ func _forcetron_lets_go(it: Node) -> void:
 			tool.call("_lose", at)
 
 
+# Set by mp.gd when a guest leaves: the host's world is taken down while we still listen, and
+# offline all its items would count as ours.
+var leaving := false
+
 func _on_removed(item: Node) -> void:
+	if leaving:
+		return
 	_carry_forgets(item)
 	if not item.has_meta("mp_id"):
 		return
@@ -634,8 +674,11 @@ func _on_removed(item: Node) -> void:
 	if mine and _boarded.has(id):
 		# our belt took it, but the host's belts are the real ones: hand it over
 		# there, or the host's next belt snapshot wipes it and the hay is gone
-		_flush_builds_first()
-		mp._rx_prop_board.rpc_id(1, id, _boarded[id])
+		if _builds_wait():
+			_late_boards.append([id, _boarded[id]])
+		else:
+			_flush_builds_first()
+			mp.to_host(&"_rx_prop_board", [id, _boarded[id]])
 		_boarded.erase(id)
 		_handed[id] = Time.get_ticks_msec()
 		_iev(id, "handover", item, " to=host via=belt")
@@ -717,6 +760,27 @@ func _flush_builds_first() -> void:
 	var ws: Variant = mp.world_sync if mp != null else null
 	if ws != null and is_instance_valid(ws):
 		ws.flush_builds_now()
+
+
+# _on_removed runs inside the game's belt work, no place to read the whole yard for the build news.
+# With news waiting, the hand-over waits for our next frame: the news first, then these.
+var _late_boards: Array = []   # [id, transform]
+
+
+func _builds_wait() -> bool:
+	var ws: Variant = mp.world_sync
+	return ws != null and is_instance_valid(ws) and bool(ws.get("_builds_dirty")) and not bool(ws.get("_applying_builds"))
+
+
+func _send_late_boards() -> void:
+	if _late_boards.is_empty():
+		return
+	var list := _late_boards
+	_late_boards = []
+	mp.factory_join()
+	_flush_builds_first()
+	for e in list:
+		mp.to_host(&"_rx_prop_board", e)
 
 
 # Selling a spare bucket at the shop takes one from anywhere in the yard. Far from us it
@@ -832,7 +896,8 @@ func _on_belt_caught(rb: Node) -> void:
 		return
 	if _mine(id):
 		_boarded[id] = (rb as Node3D).global_transform
-		_hand_rider.call_deferred(rb)
+		# by its instance id: the belt often frees the item before the frame ends
+		_hand_rider.call_deferred(rb.get_instance_id())
 
 
 func _unbelt(id: int) -> void:
@@ -873,6 +938,30 @@ const DEL_TALLY := {"belt_eaten": "del_belt"}
 func _gone(id: int, it: Variant, why: String) -> void:
 	_iev(id, "delete", it, " why=%s" % why, true)
 	mp.trace.bump(str(DEL_TALLY.get(why, "del_" + why)))
+	if mp.is_host:
+		_dead_note(id)
+
+
+# Host: items that went a moment ago. A guest's add for one can still be on its way and would
+# make it a second time.
+const DEAD_MS := 10000
+const DEAD_MAX := 4000
+var _dead := {}   # mp id -> msec it went
+
+
+func _dead_note(id: int) -> void:
+	var now := Time.get_ticks_msec()
+	if _dead.size() >= DEAD_MAX:
+		for k in _dead.keys():
+			if now - int(_dead[k]) > DEAD_MS:
+				_dead.erase(k)
+		if _dead.size() >= DEAD_MAX:
+			_dead.clear()
+	_dead[id] = now
+
+
+func _just_gone(id: int) -> bool:
+	return _dead.has(id) and Time.get_ticks_msec() - int(_dead[id]) <= DEAD_MS
 
 
 # Why the game took one of our items out: sold at our stand, taken into our own player's
@@ -984,9 +1073,10 @@ func _belt_id(path: Node) -> String:
 # at a splitter it went off the path and back to the start over and over. Hand
 # it over now, where it got on, and drop it from our belt: the host's belt
 # carries it from there like the host's own.
-func _hand_rider(rb: Node) -> void:
-	if rb == null or not is_instance_valid(rb) or not rb.is_inside_tree():
-		return
+func _hand_rider(iid: int) -> void:
+	var rb := instance_from_id(iid) as Node
+	if rb == null or not rb.is_inside_tree():
+		return  # gone already: _on_removed handed it over
 	var id := int(rb.get_meta("mp_id", 0))
 	if not _mine(id) or not _is_rider(rb as RigidBody3D):
 		return
@@ -999,7 +1089,7 @@ func _hand_rider(rb: Node) -> void:
 	_puppet(rb)
 	_place(rb, xf)
 	_flush_builds_first()
-	mp._rx_prop_board.rpc_id(1, id, xf)
+	mp.to_host(&"_rx_prop_board", [id, xf])
 
 
 # Host only. The guest's belt took one of the guest's items at xf. Take our copy
@@ -1124,7 +1214,7 @@ func on_hay(id: int, n: int, at: Vector3) -> void:
 func spill_hay(at: Vector3, n: int) -> void:
 	while n > 0:
 		var k := mini(n, int(Cfg.TUFT_MAX))
-		if props.call("spawn", "hay_tuft", Transform3D(Basis(), at + Vector3(randf_range(-0.6, 0.6), 1.5, randf_range(-0.6, 0.6))), {"strands": k}) == null:
+		if _props_spawn("hay_tuft", Transform3D(Basis(), at + Vector3(randf_range(-0.6, 0.6), 1.5, randf_range(-0.6, 0.6))), {"strands": k}) == null:
 			break
 		n -= k
 
@@ -1301,6 +1391,7 @@ func _process_inner(delta: float) -> void:
 		_stand_seen = float(mp.world_sync.stand_hay_taken())
 	if not _ready_map:
 		return
+	_send_late_boards()
 	if mp.is_host:
 		_keep_t += delta
 		if _keep_t >= KEEP_TICK:
@@ -1396,6 +1487,8 @@ func _feed_piles() -> void:
 				break
 		if n >= FEED_MAX:
 			break
+	if n > 0:
+		mp.factory_join()
 	for e in piles:
 		var got: Array = e[3]
 		if got.is_empty():
@@ -1441,6 +1534,7 @@ func on_pile_feed(sender: int, id: int, strands: int, at: Vector3) -> void:
 	var live: Variant = world.get("live")
 	if live == null or not is_instance_valid(live):
 		return
+	mp.factory_join()
 	for k in left:
 		live.call("spawn", at + Vector3(randf_range(-0.15, 0.15), 0.25 + 0.015 * k, randf_range(-0.15, 0.15)),
 			Basis(), Vector3.ZERO, Color(1, 1, 1), false)
@@ -1545,9 +1639,8 @@ func _smooth(delta: float) -> void:
 			continue  # mid-reparent: it would read as the origin
 		var want: Transform3D = _goal[id]
 		if _track.has(id):
-			var on_way: Variant = _on_track(id, _track[id], now, delta)
-			_place(it, want if on_way == null else on_way)
-			if on_way == null and now - float(_track[id].back()[0]) - float(_clock_off.get(int(_owner.get(id, 0)), 0.0)) > BEHIND_MAX_MS * 2.0:
+			_place(it, _on_track(id, _track[id], now, delta))
+			if now - float(_track[id].back()[0]) - float(_clock_off.get(int(_owner.get(id, 0)), 0.0)) > BEHIND_MAX_MS * 2.0:
 				done.append(id)
 			continue
 		var step: Transform3D = it.global_transform.interpolate_with(want, f)
@@ -1556,9 +1649,7 @@ func _smooth(delta: float) -> void:
 			_place(it, want)
 			done.append(id)
 	for id in done:
-		_goal.erase(id)
-		_track.erase(id)
-		_behind.erase(id)
+		_end_playback(id)
 
 
 # Our player is holding a copy somebody else owns, but the game picked it up
@@ -1679,7 +1770,7 @@ func _give_to_host(id: int, rb: RigidBody3D) -> void:
 	# keep it moving the way it was thrown until the host's moves arrive
 	_track.erase(id)
 	_goal[id] = Transform3D(xf.basis, xf.origin + vel * 0.1)
-	mp._rx_prop_drop.rpc_id(1, id, xf, vel, spin)
+	mp.to_host(&"_rx_prop_drop", [id, xf, vel, spin])
 
 
 # Host only. A guest let go of its item: take our copy over at that spot and
@@ -1734,28 +1825,52 @@ func _move_tick() -> void:
 		var last: Variant = _sent.get(id)
 		if last != null and _same(last, xf):
 			continue
-		due.append([-_move_urgency(it, xf.origin, now - int(_sent_at.get(id, now - 1000)), spots), id, xf])
+		var wait := now - int(_sent_at.get(id, now - 1000))
+		if wait < FAR_MOVE_MS and not it.call("is_held") and not _near_any(xf.origin, spots):
+			continue
+		due.append([-_move_urgency(it, xf.origin, wait, spots), id, xf])
 	if due.size() > MOVE_BUDGET:
 		due.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
 		due.resize(MOVE_BUDGET)
 	for i in range(0, due.size(), MOVE_PACKET):
-		var ids := PackedInt64Array()
-		var rows := PackedFloat32Array()
+		var rows := StreamPeerBuffer.new()
 		for d in due.slice(i, i + MOVE_PACKET):
 			var xf: Transform3D = d[2]
 			_sent[d[1]] = xf
 			_sent_at[d[1]] = now
 			_moving[d[1]] = true
-			ids.append(d[1])
-			var q := xf.basis.get_rotation_quaternion()
-			rows.append_array(PackedFloat32Array([xf.origin.x, xf.origin.y, xf.origin.z, q.x, q.y, q.z, q.w]))
-		mp._rx_prop_move.rpc(now, ids, rows)
+			_put_row(rows, d[1], xf, _speed_of(_by_id[d[1]]))
+		mp._rx_prop_move.rpc(now, rows.data_array)
 	if not _want.is_empty():
 		var asking := PackedInt64Array()
 		for id in _want:
 			asking.append(id)
 		_want.clear()
 		mp._rx_prop_want.rpc(asking)
+
+
+func _near_any(at: Vector3, spots: Array) -> bool:
+	for s in spots:
+		if at.distance_squared_to(s) < FAR_MOVE_M * FAR_MOVE_M:
+			return true
+	return false
+
+
+func _speed_of(it: Node3D) -> Vector3:
+	return it.linear_velocity if it is RigidBody3D and not it.freeze and not it.sleeping else Vector3.ZERO
+
+
+# MOVE_ROW bytes: id, position, rotation in 1/32767, speed in cm/s. on_move reads it.
+func _put_row(to: StreamPeerBuffer, id: int, xf: Transform3D, speed: Vector3) -> void:
+	var q := xf.basis.get_rotation_quaternion()
+	to.put_64(id)
+	to.put_float(xf.origin.x)
+	to.put_float(xf.origin.y)
+	to.put_float(xf.origin.z)
+	for v in [q.x, q.y, q.z, q.w]:
+		to.put_16(roundi(v * 32767.0))
+	for v in [speed.x, speed.y, speed.z]:
+		to.put_16(clampi(roundi(v * 100.0), -32767, 32767))
 
 
 func _same(a: Transform3D, b: Transform3D) -> bool:
@@ -1826,9 +1941,10 @@ func _census_tick() -> void:
 	var have := PackedInt64Array()
 	for id in _by_id:
 		if is_instance_valid(_by_id[id]):
-			have.append(id)
 			if _mine(id):
 				ids.append(id)
+			else:
+				have.append(id)
 	mp._rx_prop_census.rpc(ids, have)
 
 
@@ -1840,8 +1956,14 @@ func on_add(sender: int, id: int, item_id: String, xf: Transform3D, state: Dicti
 		_track.erase(id)
 		_goal[id] = xf
 		return
+	if mp.is_host and sender != _me() and _just_gone(id):
+		mp.trace.bump("add_after_gone")
+		mp.trace.note("item add refused: it went here %d ms ago" % (Time.get_ticks_msec() - int(_dead[id])))
+		mp._rx_prop_gone.rpc_id(sender, id)
+		return
 	if not ItemDb.has_item(item_id):
 		return
+	mp.factory_join()   # before _busy, as in _remove_copy
 	_busy = true
 	var it: Variant = props.spawn(item_id, xf, state)
 	_busy = false
@@ -1873,14 +1995,17 @@ func on_boarded(ids: PackedInt64Array) -> void:
 		if it == null or not is_instance_valid(it):
 			continue
 		if rp:
-			# (belt replay) the copy stays where it is until its row is on our belt (mp_belts plays
+			# (belt replay) a picture of it stays until its row is on our belt (mp_belts plays
 			# the host's words back a little later): the one goes in the frame the other comes.
 			# Far from our player (belts there get a word every 2 s) it goes at once, as before.
 			if _rp_shown.has(id) or _far_from_me(it as Node3D):
 				_rp_shown.erase(id)
 				_remove_copy(it)
 			else:
-				_rp_wait[it] = [id, Time.get_ticks_msec()]
+				var g := _row_wait_ghost(it as Node3D)
+				_remove_copy(it)
+				if g != null:
+					_rp_wait[g] = [id, Time.get_ticks_msec()]
 		elif not _sink_onto_belt(it as Node3D):
 			_remove_copy(it)
 
@@ -1888,7 +2013,7 @@ func on_boarded(ids: PackedInt64Array) -> void:
 # (belt replay) items the host's belt took, waiting for their rows here; rows that came first
 const RP_WAIT_MS := 700   # (belt replay L2: a near belt's row shows within ~0.3 s even at 100 ms lag)
 const RP_NEAR_M := 40.0
-var _rp_wait := {}   # copy -> [mp id, msec]
+var _rp_wait := {}   # its picture (_row_wait_ghost) -> [mp id, msec]
 var _rp_shown := {}  # mp id -> msec
 
 func _belt_replay() -> bool:
@@ -1902,9 +2027,28 @@ func rp_row_shown(id: int) -> void:
 		if int(_rp_wait[it][0]) == id:
 			_rp_wait.erase(it)
 			if is_instance_valid(it):
-				_remove_copy(it)
+				it.queue_free()
 			return
 	_rp_shown[id] = Time.get_ticks_msec()
+
+
+# Only the item's meshes: the item itself goes at once, or it could still be picked up or pushed.
+func _row_wait_ghost(it: Node3D) -> Node3D:
+	if not is_instance_valid(world) or not it.is_inside_tree():
+		return null
+	var g := Node3D.new()
+	g.name = "MPRowWait"
+	world.add_child(g)
+	g.global_transform = it.global_transform
+	for mesh: MeshInstance3D in it.find_children("*", "MeshInstance3D", true, false):
+		if not mesh.is_visible_in_tree():
+			continue
+		var copy := mesh.duplicate(0) as Node3D
+		for child in copy.get_children():
+			child.free()
+		g.add_child(copy)
+		copy.global_transform = mesh.global_transform
+	return g
 
 
 func _far_from_me(n: Node3D) -> bool:
@@ -1923,7 +2067,7 @@ func _rp_wait_tick() -> void:
 			_rp_wait.erase(it)
 		elif now - int(_rp_wait[it][1]) > RP_WAIT_MS:
 			_rp_wait.erase(it)
-			_remove_copy(it)
+			it.queue_free()
 	for id in _rp_shown.keys():
 		if now - int(_rp_shown[id]) > RP_WAIT_MS:
 			_rp_shown.erase(id)
@@ -2000,6 +2144,7 @@ func on_rest(sender: int, ids: PackedInt64Array, xfs: Array) -> void:
 		if _track.has(ids[i]):
 			var last: Array = _track[ids[i]].back()
 			last[1] = xfs[i]
+			last[2] = Vector3.ZERO
 
 
 # Is this ours to move for them? A lost or late move must not bring an old owner back, so
@@ -2021,7 +2166,7 @@ func _movable(sender: int, id: int, owns: bool) -> bool:
 	return not it.is_held()
 
 
-var _track := {}      # mp id -> [[sender's msec, transform], ...] still to be played back
+var _track := {}      # mp id -> [[sender's msec, transform, speed], ...] still to be played back
 var _clock_off := {}  # peer id -> our msec - theirs, by the quickest message lately
 const BEHIND_MS := 130.0       # shown this far back: one move tick and some jitter
 const BEHIND_MAX_MS := 400.0
@@ -2029,47 +2174,89 @@ const BEHIND_RATE := 0.15      # of real time: how fast it changes, all at once 
 var _behind := {}     # mp id -> how far back it is shown
 const TRACK_MAX := 12
 
-func on_move(sender: int, stamp: int, ids: PackedInt64Array, rows: PackedFloat32Array) -> void:
-	if rows.size() < ids.size() * MOVE_ROW:
-		return
+func on_move(sender: int, stamp: int, rows: PackedByteArray) -> void:
+	var from := StreamPeerBuffer.new()
+	from.data_array = rows
 	var off := float(Time.get_ticks_msec() - stamp)
 	# creeps up, so one quick message long ago does not count for good
 	_clock_off[sender] = minf(off, float(_clock_off.get(sender, off)) + 0.2)
-	for i in ids.size():
-		var id := ids[i]
+	for i in rows.size() / MOVE_ROW:
+		from.seek(i * MOVE_ROW)
+		var id := from.get_64()
 		if not _movable(sender, id, false):
 			continue
-		var k := i * MOVE_ROW
+		var at := Vector3(from.get_float(), from.get_float(), from.get_float())
+		var q := Quaternion(from.get_16(), from.get_16(), from.get_16(), from.get_16())
+		var speed := Vector3(from.get_16(), from.get_16(), from.get_16()) / 100.0
+		if not at.is_finite() or q.length_squared() < 1.0:
+			continue
 		var now_xf: Transform3D = _by_id[id].global_transform
-		var to := Transform3D(Basis(Quaternion(rows[k + 3], rows[k + 4], rows[k + 5], rows[k + 6]).normalized())
-			.scaled_local(now_xf.basis.get_scale()), Vector3(rows[k], rows[k + 1], rows[k + 2]))
+		var to := Transform3D(Basis(q.normalized()).scaled_local(now_xf.basis.get_scale()), at)
 		var list: Array = _track.get(id, [])
 		if list.is_empty() or not _goal.has(id):
 			# it stood here until a tick before this
-			list = [[stamp - MOVE_TICK * 1000.0, now_xf]]
+			list = [[stamp - MOVE_TICK * 1000.0, now_xf, Vector3.ZERO]]
 		elif stamp <= float(list.back()[0]):
 			continue
-		list.append([float(stamp), to])
+		list.append([float(stamp), to, speed])
 		if list.size() > TRACK_MAX:
 			list.pop_front()
 		_track[id] = list
 		_goal[id] = to
 
 
-# Where a copy is on its way at this moment, by its owner's clock. Null once it is there.
-func _on_track(id: int, list: Array, now: float, delta: float) -> Variant:
+# Where a copy is on its way at this moment, by its owner's clock.
+func _on_track(id: int, list: Array, now: float, delta: float) -> Transform3D:
 	var gap := float(list.back()[0]) - float(list[-2][0])
 	var behind := move_toward(float(_behind.get(id, BEHIND_MS)), clampf(gap * 1.3, BEHIND_MS, BEHIND_MAX_MS), delta * 1000.0 * BEHIND_RATE)
 	_behind[id] = behind
 	var at := now - float(_clock_off.get(int(_owner.get(id, 0)), 0.0)) - behind
-	if at >= float(list.back()[0]):
-		return null
+	var last: Array = list.back()
+	if at >= float(last[0]):
+		if last[2] == Vector3.ZERO:
+			return _blend(id, last[1], false, delta)
+		return _blend(id, _flown_on(last, minf(at - float(last[0]), COAST_MS) / 1000.0), true, delta)
 	var k := 1
 	while float(list[k][0]) < at:
 		k += 1
 	var a: Array = list[k - 1]
 	var b: Array = list[k]
-	return (a[1] as Transform3D).interpolate_with(b[1], clampf((at - float(a[0])) / maxf(float(b[0]) - float(a[0]), 1.0), 0.0, 1.0))
+	return _blend(id, (a[1] as Transform3D).interpolate_with(b[1],
+		clampf((at - float(a[0])) / maxf(float(b[0]) - float(a[0]), 1.0), 0.0, 1.0)), false, delta)
+
+
+# With a move late or lost, an item in flight flies on with the speed it had; how far off that was
+# goes away over a few frames.
+const COAST_MS := 250.0
+const COAST_BLEND := 12.0
+const COAST_FAR := 3.0
+var _coast := {}   # mp id -> [flying on by itself, how far off the shown place still is]
+
+func _flown_on(last: Array, secs: float) -> Transform3D:
+	var xf: Transform3D = last[1]
+	var speed: Vector3 = last[2]
+	xf.origin += speed * secs
+	if absf(speed.y) > 1.0:
+		xf.origin.y -= 4.9 * secs * secs
+	return xf
+
+
+func _blend(id: int, to: Transform3D, flying: bool, delta: float) -> Transform3D:
+	if flying:
+		_coast[id] = [true, Vector3.ZERO]
+		return to
+	var c: Variant = _coast.get(id)
+	if c == null:
+		return to
+	if c[0]:
+		c[0] = false
+		c[1] = (_by_id[id] as Node3D).global_position - to.origin
+		if c[1].length_squared() > COAST_FAR * COAST_FAR:
+			c[1] = Vector3.ZERO
+	else:
+		c[1] *= exp(-delta * COAST_BLEND)
+	to.origin += c[1]
+	return to
 
 
 func on_state(sender: int, ids: PackedInt64Array, states: Array) -> void:
@@ -2119,6 +2306,7 @@ func on_claim(sender: int, id: int) -> void:
 	if not alive and mp.is_host and sender != _me():
 		mp._rx_prop_gone.rpc(id)
 		_forget(id)
+		_dead_note(id)   # their add may follow
 		return
 	var was_mine := _mine(id)
 	# Two players took it in the same moment and each kept claiming it from the
@@ -2234,7 +2422,7 @@ func on_census(sender: int, ids: PackedInt64Array, have: PackedInt64Array) -> vo
 				_release(mine)
 			mp._rx_prop_claim.rpc(id)
 	elif unsure.size() > 0:
-		mp._rx_prop_ask.rpc_id(1, unsure)
+		mp.to_host(&"_rx_prop_ask", [unsure])
 	for id in drop:
 		var it: Variant = _by_id.get(id)
 		_forget(id)
@@ -2285,6 +2473,8 @@ func send_all(pid: int) -> void:
 
 func on_reset(first: bool, ids: PackedInt64Array, owners: PackedInt32Array, entries: Array) -> void:
 	if first:
+		mp.factory_join()
+		_late_boards.clear()
 		_busy = true
 		props.clear()
 		_busy = false
@@ -2295,6 +2485,7 @@ func on_reset(first: bool, ids: PackedInt64Array, owners: PackedInt32Array, entr
 		_goal.clear()
 		_track.clear()
 		_behind.clear()
+		_coast.clear()
 		_sent_at.clear()
 		_want.clear()
 		_held.clear()
@@ -2310,7 +2501,7 @@ func on_reset(first: bool, ids: PackedInt64Array, owners: PackedInt32Array, entr
 		if not ItemDb.has_item(item_id):
 			continue
 		_busy = true
-		var it: Variant = props.spawn(item_id, e.get("xform", Transform3D.IDENTITY), e.get("state", {}))
+		var it: Variant = _props_spawn(item_id, e.get("xform", Transform3D.IDENTITY), e.get("state", {}))
 		_busy = false
 		if it != null:
 			_adopt(it, ids[i], owners[i])
@@ -2487,7 +2678,7 @@ func _watch_hatches() -> void:
 			carry.call("drop")
 		_carrying.erase(id)
 		_give_to_host(id, it as RigidBody3D)
-		mp._rx_hatch_load.rpc_id(1, id, (hatch as Node3D).global_position)
+		mp.to_host(&"_rx_hatch_load", [id, (hatch as Node3D).global_position])
 
 
 # Host: a guest's wheelbarrow wants into the dump hatch at `at`. It came with
