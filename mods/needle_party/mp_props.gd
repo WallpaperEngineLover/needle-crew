@@ -426,7 +426,7 @@ func _mine(id: int) -> bool:
 # It is ours from now on, and everybody hears it.
 func _claim(id: int, it: Variant) -> void:
 	_owner[id] = _me()
-	_goal.erase(id)
+	_end_playback(id)
 	_held.erase(id)
 	_hash.erase(id)
 	if is_instance_valid(it):
@@ -1006,7 +1006,7 @@ func _hand_rider(iid: int) -> void:
 	_boarded.erase(id)
 	_release_rider(rb)
 	_owner[id] = 1
-	_goal.erase(id)
+	_end_playback(id)
 	_hash.erase(id)
 	_puppet(rb)
 	_place(rb, xf)
@@ -2271,7 +2271,7 @@ func on_claim(sender: int, id: int) -> void:
 	_owner[id] = sender
 	_held.erase(id)
 	_sent.erase(id)
-	_goal.erase(id)
+	_end_playback(id)   # the moves here are by the last owner's clock
 	if sender != _me():
 		_taken_at[id] = Time.get_ticks_msec()
 	if not alive:
@@ -2297,7 +2297,7 @@ func on_owner(id: int, owner: int) -> void:
 	if not is_instance_valid(it) or int(_owner.get(id, 0)) == owner:
 		return
 	_owner[id] = owner
-	_goal.erase(id)
+	_end_playback(id)
 	_held.erase(id)
 	_sent.erase(id)
 	_hash.erase(id)

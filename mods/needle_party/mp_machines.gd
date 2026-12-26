@@ -353,7 +353,7 @@ func _rescan() -> void:
 		_key_cache.clear()
 	for d: Dictionary in [_sent, _flags, _vals, _fx_sent, _fx_seen, _theirs, _edit_sent, _edit_at, _far_sent,
 			_moved_ever, _anim_sent, _anim_on, _pbuf, _claw_sent, _claw_due, _claw_on, _claw_t, _wrote,
-			_local_parts, _gap_ms, _last_word, _since, _queue_at]:
+			_local_parts, _gap_ms, _last_word, _since, _queue_at, _queue_said]:
 		for key in d.keys():
 			if not _nodes.has(key):
 				d.erase(key)
@@ -880,7 +880,7 @@ func _host_tick(delta: float) -> void:
 		if _field_round % int(FIELDS_FULL_TICK / FIELD_TICK) == 0:
 			for k in slice:
 				var q: Variant = _vals.get(k, {}).get("queued")
-				if q is Dictionary:
+				if q is Dictionary and Time.get_ticks_msec() - int(_queue_said.get(k, 0)) < QUEUE_AGAIN_MS:
 					_vals[k] = {"queued": q}
 				else:
 					_vals.erase(k)
@@ -1204,7 +1204,9 @@ func _send_fields(only_settings := false, keys: Array = []) -> void:
 const QUEUE_MS := 10000
 const QUEUE_NEAR_MS := 3000
 const QUEUE_NEAR_M := 8.0
-var _queue_at := {}   # host: key -> msec its list last went out
+const QUEUE_AGAIN_MS := 30000  # said again this often, changed or not: a guest's copy can have been built anew
+var _queue_at := {}   # host: key -> msec its list was last looked at
+var _queue_said := {} # host: key -> msec its list last went out
 
 func _queue_waits(key: String, at: Vector3, watchers: Array) -> bool:
 	var now := Time.get_ticks_msec()
@@ -1260,6 +1262,8 @@ func _send_fields_inner(only_settings: bool, keys: Array) -> void:
 					mp.trace.bump("presses")
 				diff[f] = v
 				was[f] = _copy(v)
+				if f == "queued":
+					_queue_said[key] = Time.get_ticks_msec()
 			var spent := Time.get_ticks_usec() - t0
 			if spent > _slowest_us:
 				_slowest_us = spent

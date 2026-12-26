@@ -2155,9 +2155,14 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 	# them their far belts, near belts' fixed fields and the 2 s list that also tells the guest we are there
 	var last_win := int(ps.get("win", win - 1))
 	ps["win"] = win
-	var slots := {}
+	var slots := {}   # window -> the 2 s round it is in: the last ones of a round can come with the first of the next
+	var cyc := int(ps["cyc"])
 	for wn in range(maxi(last_win + 1, win - ST_FAR_WORDS + 1), win + 1):
-		slots[posmod(wn, ST_FAR_WORDS)] = true
+		var slot := posmod(wn, ST_FAR_WORDS)
+		if slot == 0:
+			cyc += 1
+		slots[slot] = cyc
+	ps["cyc"] = cyc
 	var ints := PackedInt32Array()
 	var ss := PackedFloat32Array()
 	var vs := PackedFloat32Array()
@@ -2176,19 +2181,15 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 		_st_buf.resize(10)
 	var fl: Array = ps["far"]
 	var lvl := int(ps["lvl"])
-	if slots.has(0):
-		ps["cyc"] = int(ps["cyc"]) + 1
-	var cyc := int(ps["cyc"])
-	var far_due := lvl == 0 or (lvl < 3 and cyc % 2 == 0) or cyc % 4 == 0
+	var far_every := 1 if lvl == 0 else (2 if lvl < 3 else 4)   # rounds
 	var far_keep := ST_KEEP_FAR if lvl == 0 else (4.6 if lvl < 3 else 8.6)
 	var last: Dictionary = ps["last"]   # near belt -> msec of its last word
 	var told: Dictionary = ps["sq"]   # belt -> its row numbers as last sent
 	var owe: Dictionary = ps["owe"]   # near belts whose window with the fixed fields the budget skipped
 	var far_now: Array = []
-	if far_due:
-		for sl in slots:
-			if fl.size() > sl:
-				far_now.append_array(fl[sl])
+	for sl in slots:
+		if fl.size() > sl and slots[sl] % far_every == 0:
+			far_now.append_array(fl[sl])
 	var lists: Array = [ps["near"], far_now]
 	for li in 2:
 		var far := li == 1
@@ -2311,10 +2312,11 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 				vs.append(v)
 				rs.append(snappedf(clampf(room, 0.0, 10000.0), ST_ROUND))
 			last[kid] = now
+			var stat_due: bool = again and posmod(int(slots.get(posmod(kid, ST_FAR_WORDS), cyc)) + kid, ST_STAT_ROUNDS) == 0
 			for k in n:
 				var q := seqs[k]
 				var c := int(kn.get(q, 0))
-				if c < ST_STAT_WORDS or (again and posmod(cyc + kid, ST_STAT_ROUNDS) == 0):
+				if c < ST_STAT_WORDS or stat_due:
 					stat_k.append(k)
 				kn2[q] = c + 1
 			known[kid] = kn2

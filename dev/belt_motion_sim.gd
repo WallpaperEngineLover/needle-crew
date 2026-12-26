@@ -39,8 +39,10 @@ class Path:
 class Bs:
 	extends Node
 	var _sw_stat := {}
+	var _sw_stat_old := {}
 	var _taken := {}
 	var buffer_ms := 0.0
+	func _sw_stat_of(q: int): return _sw_stat.get(q, _sw_stat_old.get(q))
 
 
 # [name, base ms, jitter ms, stall every ms, stall ms]
@@ -303,11 +305,38 @@ func guest_run(words: Array, truth: Array, net: Array, glide: bool, fps: float) 
 	return res
 
 
+# mp_belts starts a new cache of the rows' kinds and sizes now and then: rows from before and after are drawn as what they are.
+func kinds_kept() -> bool:
+	var table: Node = Table.new()
+	var bs := Bs.new()
+	table.bs = bs
+	table._ready()
+	var p := Path.new()
+	p.run = Run.new()
+	get_root().add_child(p)
+	var ss := PackedFloat32Array([5.0, 4.0])
+	var moves := PackedFloat32Array([1.0, 1.0])
+	bs._sw_stat[1] = [7, 30, -1, 0.1, 0.1, 0.0, 0.0, {}]
+	table.put(p, PackedInt32Array([1]), PackedInt32Array([0]), ss, moves, moves, 0, 0.0, 100.0, 0.0, [])
+	bs._sw_stat_old = bs._sw_stat
+	bs._sw_stat = {2: [8, 31, -1, 0.1, 0.1, 0.0, 0.0, {}]}
+	table.put(p, PackedInt32Array([1, 2]), PackedInt32Array([0, 1]), ss, moves, moves, 0, 0.0, 100.0, 0.0, [])
+	var rec: Variant = table._recs[p.get_instance_id()]
+	var ok: bool = rec.kind == PackedInt32Array([7, 8]) and rec.strands == PackedInt32Array([30, 31])
+	p.free()
+	table.free()
+	bs.free()
+	return ok
+
+
 func _init() -> void:
 	var here: String = (get_script() as Script).resource_path.get_base_dir()
 	Table = load(here.path_join(DIR + "mp_belt_replay.gd"))
 	Motion = load(here.path_join(DIR + "mp_belt_motion.gd"))
 	var bad := 0
+	if not kinds_kept():
+		bad += 1
+		print("a row that came after a new cache of kinds is drawn as something else")
 	for line in [["two long belts", [8.0, 8.0], 1.5, 0.42, 0.55, false], ["short quick belts", [3.4, 1.0, 1.0, 1.0, 2.0, 1.0, 4.1], 4.36, 0.3, 0.0, false],
 			["short quick belts, each with its own turn", [3.4, 1.0, 1.0, 1.0, 2.0, 1.0, 4.1], 4.36, 0.3, 0.0, true],
 			["the same with a queue", [3.4, 1.0, 1.0, 1.0, 2.0, 1.0, 4.1], 4.36, 0.3, 0.34, true],
@@ -332,5 +361,5 @@ func _init() -> void:
 					# (a queue on quick belts moves up in 0.09 s bursts, shorter than a word's gap: some standing stays)
 					if m[2] and (100.0 * (r["stood"] + r["jump"] + r["back"]) / n > (5.0 if TAKES > 0.0 and OWN_GAPS else 2.0) or r["snaps"] > 0):
 						bad += 1
-	print("PASS" if bad == 0 else "FAIL: %d cases (over 2 %% of the frames, or a row put somewhere at once)" % bad)
+	print("PASS" if bad == 0 else "FAIL: %d cases (over 2 %% of the frames, a row put somewhere at once, or a wrong kind)" % bad)
 	quit(0 if bad == 0 else 1)

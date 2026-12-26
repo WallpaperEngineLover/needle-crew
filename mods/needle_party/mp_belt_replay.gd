@@ -383,7 +383,6 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 	var to := float(ahead[0]) if known else now + Motion.GUESS_MS
 	var aim_s: PackedFloat32Array = ahead[1] if known else PackedFloat32Array()
 	var aim_m: PackedFloat32Array = ahead[2] if known else PackedFloat32Array()
-	var stat := _bs_dict("_sw_stat")
 	_cur_run = r.run
 	# the old rows' clock and glide, and the new word's, once for all rows (as _drawn works it out)
 	var lead_o := maxf((minf(now, r.until) - r.t0) * 0.001, 0.0)
@@ -440,9 +439,9 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 					if from == r:
 						fi = -1
 					if fi < 0:
-						_fields(j, q, stat, kind, strands, side, lift, locals, n)
+						_fields(j, q, kind, strands, side, lift, locals, n)
 				else:
-					_fields(j, q, stat, kind, strands, side, lift, locals, n)
+					_fields(j, q, kind, strands, side, lift, locals, n)
 		if glide:
 			var kk := want_k[j] if j < n else -1
 			var has := known and kk >= 0
@@ -469,7 +468,7 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 		var nset := {}
 		for q in nseq:
 			nset[q] = true
-		var taken := _bs_dict("_taken")
+		var taken: Dictionary = bs._taken if bs != null else {}
 		var tnow := Time.get_ticks_msec()
 		for i in r.seq.size():
 			var q := r.seq[i]
@@ -684,20 +683,7 @@ func changed_take() -> Array:
 	return out
 
 
-# mp_belts' Dictionary `nm` (the same object for its whole life: asked once)
-var _bs_d := {}
-func _bs_dict(nm: String) -> Dictionary:
-	var d: Variant = _bs_d.get(nm)
-	if d is Dictionary:
-		return d
-	var v: Variant = bs.get(nm) if bs != null else null
-	if v is Dictionary:
-		_bs_d[nm] = v
-		return v
-	return {}
-
-
-func _fields(j: int, q: int, stat: Dictionary, kind: PackedInt32Array, strands: PackedInt32Array, side: PackedFloat32Array,
+func _fields(j: int, q: int, kind: PackedInt32Array, strands: PackedInt32Array, side: PackedFloat32Array,
 		lift: PackedFloat32Array, locals: Array, n: int) -> void:
 	if j >= n:
 		var le: Array = locals[j - n]
@@ -706,7 +692,7 @@ func _fields(j: int, q: int, stat: Dictionary, kind: PackedInt32Array, strands: 
 		side[j] = float(le[4])
 		lift[j] = float(le[5])
 		return
-	var st: Variant = stat.get(q)
+	var st: Variant = bs._sw_stat_of(q) if bs != null else null
 	if st is Array and (st as Array).size() >= 7:
 		kind[j] = int(st[0])
 		strands[j] = int(st[1])

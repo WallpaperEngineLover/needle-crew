@@ -37,7 +37,8 @@ Every player needs this version (protocol 28).
   money or a building any more. A backup is also no longer written while the belts are stepping.
 - Fixed: a guest's own yard options (tidy up, always day, limits for loose items) could be the host's after
   the next start of the game, and "pause in menu" could be off.
-- Fixed: a guest's silo could keep showing old contents once it had less than 17 pieces left.
+- Fixed: a guest's silo could keep showing old contents once it had less than 17 pieces left, or after it was put up
+  anew. Its list is sent again every 30 s now, changed or not.
 - Installer: it finds the game in a Steam library whose path has letters like "ü" in it, no longer stops
   at a library on a disk that is not plugged in, and works when the zip was unpacked straight into the game
   folder. An install that fails leaves no override.cfg behind that names a mod which is not there.
