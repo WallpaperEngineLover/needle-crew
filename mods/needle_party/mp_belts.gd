@@ -2388,7 +2388,7 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 	var at := at_step if at_step > -INF else float(now)
 	# "gp": how long a near belt can wait for its next word now (the guest stays that far behind)
 	var data := {"q": w, "ms": now, "at": at, "i": ints, "s": ss, "v": vs, "r": rs, "g": gs, "l": ls,
-		"gp": maxi(st_send_ms, [0, 100, 175, 300][clampi(lvl, 0, 3)])}
+		"gp": st_send_ms + [0, 100, 175, 300][clampi(lvl, 0, 3)]}   # (words go in steps of st_send_ms: up to one more)
 	if not states.is_empty():
 		data["st"] = states
 	if not bd.is_empty():
@@ -2983,6 +2983,8 @@ func _sw_tick() -> void:
 	if _sw_script and table != null and is_instance_valid(table):
 		var tt := Time.get_ticks_usec()
 		table.call("tick", _sw_disp())
+		if st_glide:
+			table.call("look_ahead", _sw_queue, _sw_disp(), _motion.told_gap() + 10.0, _sw_path_of, _sw_downs_of)
 		_us_tick += Time.get_ticks_usec() - tt
 	var to := Time.get_ticks_usec()
 	_recheck_outlets()
@@ -3277,6 +3279,15 @@ func _sw_aims(path: Node, seqs: PackedInt32Array, flags: int, disp: float) -> Va
 		return null
 	var key := _key_of(path)
 	return Motion.future(_sw_queue, _st_kid(key), seqs, disp, _sw_after_belt(key, path))
+
+
+func _sw_path_of(kid: int) -> Variant:
+	return _sw_hp.get(kid)
+
+
+func _sw_downs_of(kid: int) -> Array:
+	var p: Variant = _sw_hp.get(kid)
+	return _sw_after_belt(_key_of(p), p) if p != null and is_instance_valid(p) else []
 
 
 # the belts a row of this one can be on soon: [[number, where it starts in this belt's s], ...], nearest first

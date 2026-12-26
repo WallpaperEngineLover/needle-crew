@@ -58,6 +58,11 @@ func note_gap(ms: int, now: int) -> void:
 		_gap_at = now
 
 
+# how long a near belt can go without a word at most, as the host said
+func told_gap() -> float:
+	return clampf(_gap, 50.0, 350.0)
+
+
 func behind_ms(late: float) -> float:
 	return clampf(late + maxf(AHEAD_MS, _gap * 1.4 + 50.0), AHEAD_MS, BEHIND_MAX_MS)
 
@@ -137,20 +142,29 @@ static func future(queue: Array, kid: int, seqs: PackedInt32Array, now: float, d
 			continue
 		spots[j] = NAN
 		more[j] = 0.0
-		# gone over the end by then: on a belt after this one
-		for dn in downs:
-			var c: Variant = (word["ix"] as Dictionary).get(dn[0])
-			if c == null:
+		# gone over the end by then: on a belt after this one. That one's news can be in another word (each
+		# belt has its own turn when there is too much to send): all that wait are looked through, and the
+		# one nearest in time to ours is taken
+		var best := INF
+		for w in queue:
+			var ixv: Variant = (w[1] as Dictionary).get("ix")
+			if ixv == null:
 				continue
-			var bd := int(c[2])
-			for k in range(int(c[1]) - 1, -1, -1):   # it came on at the back
-				if ints[int(c[0]) + k] == q:
-					var go := maxf(vs[bd + k], 0.0)
-					spots[j] = float(dn[1]) + ss[bd + k] + go * (float(e[3]) - float(c[3])) * 0.001
-					more[j] = minf(go * GRACE_MS * 0.001, maxf(rs[bd + k], 0.0))
-					break
-			if not is_nan(spots[j]):
-				break
+			for dn in downs:
+				var c: Variant = (ixv as Dictionary).get(dn[0])
+				if c == null or absf(float(c[3]) - float(e[3])) >= best:
+					continue
+				var di: PackedInt32Array = w[1]["i"]
+				var k := di.rfind(q, int(c[0]) + int(c[1]) - 1) - int(c[0]) if int(c[1]) > 0 else -1
+				if k < 0 or k >= int(c[1]):
+					continue
+				var bd := int(c[2]) + k
+				var go := maxf((w[1]["v"] as PackedFloat32Array)[bd], 0.0)
+				var free := maxf((w[1]["r"] as PackedFloat32Array)[bd], 0.0)
+				var dt := (float(e[3]) - float(c[3])) * 0.001
+				best = absf(float(c[3]) - float(e[3]))
+				spots[j] = float(dn[1]) + (w[1]["s"] as PackedFloat32Array)[bd] + (minf(go * dt, free) if dt > 0.0 else go * dt)
+				more[j] = minf(go * GRACE_MS * 0.001, free)
 	return [float(e[3]), spots, more]
 
 

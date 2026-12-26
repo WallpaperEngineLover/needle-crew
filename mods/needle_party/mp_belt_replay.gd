@@ -629,6 +629,78 @@ func _put_same(r: Rec, want_k: PackedInt32Array, ss: PackedFloat32Array, vs: Pac
 	_bump(r)
 
 
+# (issue #14) The host sends nothing of a belt that stands as it stood. A row it lets go again (a splitter's
+# mouth, a queue that moves up) was seen here only when the word came on, up to a word's gap after it
+# had gone: it stood too long and then leapt after the host's (up to 1 m on a quick belt). So a word is looked
+# at `gap_ms` before its time: belts of it that stand here by then start for its spots, on time.
+# queue: [[due, word], ...]; path_of(belt number) -> Node or null; downs_of(belt number) -> as for Motion.future.
+var early := 0               # counter: belts set off early
+func look_ahead(queue: Array, now: float, gap_ms: float, path_of: Callable, downs_of: Callable) -> void:
+	for w in queue:
+		if float(w[0]) > now + gap_ms:
+			return
+		var d: Dictionary = w[1]
+		if d.has("seen") or not d.has("ix"):
+			continue
+		d["seen"] = true
+		for kid in (d["ix"] as Dictionary):
+			var p: Variant = path_of.call(kid)
+			if p == null or not is_instance_valid(p):
+				continue
+			var r: Rec = _recs.get((p as Node).get_instance_id())
+			if r == null or not r.fed or r.seq.is_empty():
+				continue
+			# still under way to a spot of a word before this one: that word's successor is this one
+			if now < r.until - Motion.GRACE_MS and r.v.count(0.0) < r.v.size():
+				continue
+			_set_off(r, Motion.future(queue, kid, r.seq, now, downs_of.call(kid)), now)
+
+
+func _set_off(r: Rec, ahead: Array, now: float) -> void:
+	if ahead.is_empty():
+		return
+	var to := float(ahead[0])
+	var spots: PackedFloat32Array = ahead[1]
+	var more: PackedFloat32Array = ahead[2]
+	var n := r.seq.size()
+	var at := PackedFloat32Array()
+	at.resize(n)
+	var go := false
+	for i in n:
+		at[i] = _row_s(r, i, now)
+		if spots[i] > at[i] + 0.01:   # (NAN: no)
+			go = true
+	if not go:
+		return
+	early += 1
+	var s0 := PackedFloat32Array()
+	var v := PackedFloat32Array()
+	var room := PackedFloat32Array()
+	var e0 := PackedFloat32Array()
+	s0.resize(n)
+	v.resize(n)
+	room.resize(n)
+	e0.resize(n)
+	for i in n:
+		s0[i] = at[i]
+		if is_nan(spots[i]):
+			# not in a later word: on as it goes now
+			v[i] = r.v[i]
+			room[i] = maxf(r.room[i] - maxf(at[i] - r.s0[i], 0.0), 0.0)
+			continue
+		var gap := maxf(spots[i] - at[i], 0.0)
+		v[i] = gap / maxf((to - now) * 0.001, 0.001)
+		room[i] = gap + more[i] if gap > 0.0 else 0.0
+	r.s0 = s0
+	r.v = v
+	r.room = room
+	r.e0 = e0
+	r.t0 = now
+	r.until = to + Motion.GRACE_MS
+	r.et = now
+	_bump(r)
+
+
 func _aims_stand(want_k: PackedInt32Array, ss: PackedFloat32Array, b: int, aim_s: PackedFloat32Array) -> bool:
 	for k in want_k:
 		if not absf(aim_s[k] - ss[b + k]) <= EASE_MIN:   # (NAN: it goes somewhere)
