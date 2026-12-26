@@ -1,7 +1,7 @@
 # Changelog (NEEDLE CREW)
 
 ## 1.0.11 (not released yet)
-Every player needs this version (protocol 26).
+Every player needs this version (protocol 27).
 - Fixed: **belt lines and pipes a guest built disappeared, and sometimes came back a minute later.** When
   one piece of a line was taken out or swapped (a splitter put into it is enough), every other PC took
   down the whole line. If that was the host's, the building check later removed it for the guest as well.
@@ -13,8 +13,11 @@ Every player needs this version (protocol 26).
 - Fixed: a door, window or belt port put into a wall, floor marks, tile finishes and the paint of single
   parts did not show for the other players until something else redrew them.
 - A building of a guest's that the host has lost is sent to the host again, not taken down.
-- Items in flight no longer stop in the air and jump when a message is lost or late: they fly on with the
-  speed they had.
+- Thrown items fly smoothly for the other players. The host sends the throw, both sides work out the same
+  flight from it, and a new message only comes when the item hits something. A lost or late message no
+  longer stops it in the air, and a correction fades in instead of a jump.
+- Less stutter while others build: several changes that arrive together are read once, not once each, and
+  a guest's machines are held once a frame.
 - A guest gets much less data: about 90 KB/s instead of 356 in a yard with 560 buildings while three
   players build, which is more than Steam sends by default, so everything came later and later. Machine
   values and digging are packed, money and statistics only go out when they changed, items nobody is

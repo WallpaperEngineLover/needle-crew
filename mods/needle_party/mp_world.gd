@@ -1085,14 +1085,19 @@ func _on_builds_changed() -> void:
 			_dirty_since = Time.get_ticks_msec()
 		_builds_dirty = true
 	# a machine placed here would run on its own until the next build tick
+	_freeze_soon()
+
+
+var _freeze_due := false
+
+# at the end of this frame, once for all that was built in it
+func _freeze_soon() -> void:
 	if _is_client() and not _freeze_due:
 		_freeze_due = true
-		_freeze_soon.call_deferred()
+		_freeze_now.call_deferred()
 
 
-var _freeze_due := false   # the game says "changed" for every piece of a line
-
-func _freeze_soon() -> void:
+func _freeze_now() -> void:
 	_freeze_due = false
 	_freeze_client_machines()
 
@@ -1163,15 +1168,25 @@ func _wait_builds_settled() -> void:
 		mp.trace.note("builds: waited %d ms for a building leaving the tree" % (Time.get_ticks_msec() - t0))
 
 
+var _row_keys := {}   # hash of a row -> [the row, its key], from the last scan
+
 func _scan_builds() -> Dictionary:
 	var out := {}
 	if builds == null:
 		return out
+	var keys := {}
 	for d in builds.to_array():
 		# the yard's tables sit in the same list, but they are tables
 		# (mp_tables sends them), not buildings
 		if d is Dictionary and not TABLE_ROWS.has(str(d.get("type", ""))):
-			out[_bkey(d)] = d
+			# most rows are as they were, and the key takes longer to write than the row to compare
+			var h: int = d.hash()
+			var was: Array = _row_keys.get(h, [])
+			if was.is_empty() or was[0] != d:
+				was = [d, _bkey(d)]
+			keys[h] = was
+			out[was[1]] = d
+	_row_keys = keys
 	return out
 
 
@@ -1227,8 +1242,7 @@ func _flush_builds() -> void:
 		mp._rx_builds.rpc(adds, removes)
 		if not adds.is_empty() and not removes.is_empty() and tables_sync != null and is_instance_valid(tables_sync):
 			tables_sync.say_clocks_of(adds)
-	if _is_client():
-		_freeze_client_machines()
+	_freeze_soon()
 
 
 # The game takes all pieces with one line number down together, and numbers its lines by counting up:
@@ -1285,6 +1299,7 @@ func _bkeys_total() -> int:
 
 
 func on_builds_check(total: int) -> void:
+	_scan_now()
 	if builds == null or _frozen or _applying_builds or _builds_dirty:
 		return
 	if total == _bkeys_total():
@@ -1308,12 +1323,14 @@ func _ask_for_list() -> void:
 
 # Host. What we built ourselves goes first, the two go down the same channel in order.
 func on_builds_list_ask(pid: int) -> void:
+	_scan_now()
 	flush_builds_now()
 	mp._rx_builds_list.rpc_id(pid, PackedStringArray(_bkeys.keys()))
 
 
 func on_builds_list(keys: PackedStringArray) -> void:
 	_list_due = false
+	_scan_now()
 	if builds == null or _frozen or _applying_builds or _builds_dirty:
 		return
 	# the list can be older than what we built since we asked for it
@@ -1430,6 +1447,7 @@ func _places_of(k: String) -> Array:
 
 # Host: only this guest lacks these.
 func on_builds_want(pid: int, keys: PackedStringArray) -> void:
+	_scan_now()
 	var adds: Array = []
 	for k in keys:
 		if _bkeys.has(k):
@@ -1439,7 +1457,8 @@ func on_builds_want(pid: int, keys: PackedStringArray) -> void:
 
 
 # putting_right: our list is made the same as the host's, nobody took anything down.
-func on_builds(adds: Array, removes: Array, putting_right := false) -> void:
+# from_net: straight from the network, where several can come in one frame.
+func on_builds(adds: Array, removes: Array, putting_right := false, from_net := false) -> void:
 	# a host that waits with a new pile still takes them: they are paid for already
 	if builds == null or (_frozen and not mp.is_host):
 		return
@@ -1448,6 +1467,10 @@ func on_builds(adds: Array, removes: Array, putting_right := false) -> void:
 	_applying_builds = true
 	await _wait_builds_settled()
 	_applying_builds = false
+	# "changed" since a change that is not read yet: that was the game, our player cannot build in between
+	if _scan_due and _builds_dirty:
+		_scan_now()
+		_builds_dirty = false
 	# anything we built locally goes out first so the rescan below can't swallow it
 	if _builds_dirty:
 		_flush_builds()
@@ -1511,9 +1534,17 @@ func on_builds(adds: Array, removes: Array, putting_right := false) -> void:
 		await _wait_builds_settled()
 	if tables != null:
 		tables.after_rebuild(kept)
-	tb = Time.get_ticks_usec()
-	_bkeys = _scan_builds()
-	mp.perf("builds.scan", Time.get_ticks_usec() - tb)
+	if from_net and stood.is_empty():
+		for k in leaving:
+			_bkeys.erase(k)
+		for d in adds:
+			_bkeys[_bkey(d)] = d
+		if not _scan_due:
+			_scan_due = true
+			_scan_now.call_deferred()
+	else:
+		_scan_due = true
+		_scan_now()
 	if stood.is_empty():
 		_builds_dirty = false
 	elif _builds_dirty:
@@ -1522,9 +1553,22 @@ func on_builds(adds: Array, removes: Array, putting_right := false) -> void:
 		boards_sync.note_places()
 	_applying_builds = false
 	mp.trace.note("builds end")
+	_freeze_soon()
 	if _is_client():
-		_freeze_client_machines()
 		_ask_for_more()
+
+
+var _scan_due := false
+
+# The whole yard, read once after the last change of a frame. Deferred calls of the network run
+# before any node's _process, so our player has built nothing since.
+func _scan_now() -> void:
+	if not _scan_due:
+		return
+	_scan_due = false
+	var tb := Time.get_ticks_usec()
+	_bkeys = _scan_builds()
+	mp.perf("builds.scan", Time.get_ticks_usec() - tb)
 
 
 func _standing() -> Dictionary:

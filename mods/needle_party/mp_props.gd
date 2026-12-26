@@ -17,9 +17,15 @@ const MOVE_EPS := 0.005
 const BASIS_EPS := 0.01
 const MOVE_BUDGET := 120   # items a tick
 const MOVE_PACKET := 30    # MOVE_ROW bytes each: fits one packet, a lost one takes no others with it
-const MOVE_ROW := 34       # bytes, written by _put_row
+const MOVE_ROW := 40       # bytes, written by _put_row
 const FAR_MOVE_M := 35.0   # nobody within this: fewer updates, the playback fills them in
 const FAR_MOVE_MS := 280
+const FLY_OFF_M := 0.06    # an item in flight is told again when it is this far off the path the others see ...
+const FLY_OFF_TURN := 0.25 # ... or turned this far off it (rad) ...
+const FLY_AGAIN_MS := 300  # ... or after this long
+const FLY_TICK := 0.033    # looked at this often: a bounce has to be there before they show it
+const FLY_STEP := 0.02     # s: it is drawn a physics step early or late, that is not off its path
+const FLY_REPEAT := 2      # moves sent in any case after it left the path: one can get lost
 const REST_BUDGET := 60
 const STATE_BUDGET := 40
 const RESET_BATCH := 30
@@ -381,6 +387,7 @@ func _forget(id: int) -> void:
 	_owner.erase(id)
 	_sent.erase(id)
 	_sent_at.erase(id)
+	_told_flight.erase(id)
 	_hash.erase(id)
 	_end_playback(id)
 	_poured.erase(id)
@@ -390,7 +397,8 @@ func _end_playback(id: int) -> void:
 	_goal.erase(id)
 	_track.erase(id)
 	_behind.erase(id)
-	_coast.erase(id)
+	_shown_at.erase(id)
+	_apart.erase(id)
 
 
 # A copy owned by somebody else: no physics of its own, and off limits to the
@@ -1414,6 +1422,10 @@ func _process_inner(delta: float) -> void:
 		_move_tick()
 		_claim_in_reach()
 		_catch_tick()
+	_fly_t += delta
+	if _fly_t >= FLY_TICK:
+		_fly_t = 0.0
+		_flight_tick()
 	_state_t += delta
 	if _state_t >= STATE_TICK:
 		_state_t = 0.0
@@ -1826,12 +1838,27 @@ func _move_tick() -> void:
 		if last != null and _same(last, xf):
 			continue
 		var wait := now - int(_sent_at.get(id, now - 1000))
+		if _flies_as_told(id, it, xf, wait):
+			continue
 		if wait < FAR_MOVE_MS and not it.call("is_held") and not _near_any(xf.origin, spots):
 			continue
 		due.append([-_move_urgency(it, xf.origin, wait, spots), id, xf])
 	if due.size() > MOVE_BUDGET:
 		due.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
 		due.resize(MOVE_BUDGET)
+	_send_moves(due, now)
+	if due.is_empty() and not _told_flight.is_empty():
+		mp._rx_prop_move.rpc(now, PackedByteArray())   # still here: what flies as told flies on
+	if not _want.is_empty():
+		var asking := PackedInt64Array()
+		for id in _want:
+			asking.append(id)
+		_want.clear()
+		mp._rx_prop_want.rpc(asking)
+
+
+# due: [urgency, mp id, where it is]
+func _send_moves(due: Array, now: int) -> void:
 	for i in range(0, due.size(), MOVE_PACKET):
 		var rows := StreamPeerBuffer.new()
 		for d in due.slice(i, i + MOVE_PACKET):
@@ -1839,14 +1866,51 @@ func _move_tick() -> void:
 			_sent[d[1]] = xf
 			_sent_at[d[1]] = now
 			_moving[d[1]] = true
-			_put_row(rows, d[1], xf, _speed_of(_by_id[d[1]]))
+			var speed := _speed_of(_by_id[d[1]])
+			var spin: Vector3 = _by_id[d[1]].angular_velocity if speed != Vector3.ZERO else Vector3.ZERO
+			_put_row(rows, d[1], xf, speed, spin)
+			var left: int = _told_flight[d[1]][3] - 1 if _told_flight.has(d[1]) else FLY_REPEAT
+			_told_flight[d[1]] = [xf, speed, spin, left]
 		mp._rx_prop_move.rpc(now, rows.data_array)
-	if not _want.is_empty():
-		var asking := PackedInt64Array()
-		for id in _want:
-			asking.append(id)
-		_want.clear()
-		mp._rx_prop_want.rpc(asking)
+
+
+var _fly_t := 0.0
+var _told_flight := {}   # mp id -> [transform, speed, spin, moves still to send in any case], as last sent
+
+# In flight, and where the others work out by themselves that it is.
+func _flies_as_told(id: int, it: Node3D, at: Transform3D, wait_ms: int) -> bool:
+	var told: Array = _told_flight.get(id, [])
+	var speed := _speed_of(it)
+	# slower than this it tumbles on the ground
+	if told.is_empty() or speed.length_squared() < 1.0 or it.call("is_held"):
+		_told_flight.erase(id)
+		return false
+	var there := _flown_on(it, told[0], told[1], told[2], wait_ms / 1000.0)
+	var off := at.origin - there.origin
+	off -= speed * clampf(off.dot(speed) / speed.length_squared(), -FLY_STEP, FLY_STEP)
+	if off.length_squared() > FLY_OFF_M * FLY_OFF_M \
+			or there.basis.get_rotation_quaternion().angle_to(at.basis.get_rotation_quaternion()) > FLY_OFF_TURN:
+		told[3] = FLY_REPEAT + 1
+		return false
+	return told[3] <= 0 and wait_ms < FLY_AGAIN_MS
+
+
+# Between two move ticks: what has just left its path.
+func _flight_tick() -> void:
+	var now := Time.get_ticks_msec()
+	var due: Array = []
+	for id in _told_flight.keys():
+		var it: Variant = _by_id.get(id)
+		if due.size() >= MOVE_PACKET:
+			break
+		if not is_instance_valid(it) or not _mine(id) or not it.is_inside_tree():
+			_told_flight.erase(id)
+			continue
+		var left: int = _told_flight[id][3]
+		if left <= 0 and not _flies_as_told(id, it, it.global_transform, now - int(_sent_at.get(id, now))) \
+				and _told_flight.has(id) and _told_flight[id][3] > 0:
+			due.append([0.0, id, it.global_transform])
+	_send_moves(due, now)
 
 
 func _near_any(at: Vector3, spots: Array) -> bool:
@@ -1860,8 +1924,8 @@ func _speed_of(it: Node3D) -> Vector3:
 	return it.linear_velocity if it is RigidBody3D and not it.freeze and not it.sleeping else Vector3.ZERO
 
 
-# MOVE_ROW bytes: id, position, rotation in 1/32767, speed in cm/s. on_move reads it.
-func _put_row(to: StreamPeerBuffer, id: int, xf: Transform3D, speed: Vector3) -> void:
+# MOVE_ROW bytes: id, position, rotation in 1/32767, speed in cm/s, spin in rad/100 s. on_move reads it.
+func _put_row(to: StreamPeerBuffer, id: int, xf: Transform3D, speed: Vector3, spin: Vector3) -> void:
 	var q := xf.basis.get_rotation_quaternion()
 	to.put_64(id)
 	to.put_float(xf.origin.x)
@@ -1869,7 +1933,7 @@ func _put_row(to: StreamPeerBuffer, id: int, xf: Transform3D, speed: Vector3) ->
 	to.put_float(xf.origin.z)
 	for v in [q.x, q.y, q.z, q.w]:
 		to.put_16(roundi(v * 32767.0))
-	for v in [speed.x, speed.y, speed.z]:
+	for v in [speed.x, speed.y, speed.z, spin.x, spin.y, spin.z]:
 		to.put_16(clampi(roundi(v * 100.0), -32767, 32767))
 
 
@@ -2142,9 +2206,12 @@ func on_rest(sender: int, ids: PackedInt64Array, xfs: Array) -> void:
 		_goal[ids[i]] = xfs[i]
 		# the moves before it are still being played back: it ends them
 		if _track.has(ids[i]):
-			var last: Array = _track[ids[i]].back()
-			last[1] = xfs[i]
-			last[2] = Vector3.ZERO
+			var list: Array = _track[ids[i]]
+			var at: float = _shown_at.get(ids[i], 0.0)
+			var was := _path_at(ids[i], list, at).origin
+			list.back()[1] = xfs[i]
+			list.back()[2] = Vector3.ZERO
+			_leave_from(ids[i], was, _path_at(ids[i], list, at).origin)
 
 
 # Is this ours to move for them? A lost or late move must not bring an old owner back, so
@@ -2166,7 +2233,8 @@ func _movable(sender: int, id: int, owns: bool) -> bool:
 	return not it.is_held()
 
 
-var _track := {}      # mp id -> [[sender's msec, transform, speed], ...] still to be played back
+var _track := {}      # mp id -> [[sender's msec, transform, speed, spin], ...] still to be played back
+var _heard := {}      # peer id -> its msec of the newest message
 var _clock_off := {}  # peer id -> our msec - theirs, by the quickest message lately
 const BEHIND_MS := 130.0       # shown this far back: one move tick and some jitter
 const BEHIND_MAX_MS := 400.0
@@ -2180,6 +2248,7 @@ func on_move(sender: int, stamp: int, rows: PackedByteArray) -> void:
 	var off := float(Time.get_ticks_msec() - stamp)
 	# creeps up, so one quick message long ago does not count for good
 	_clock_off[sender] = minf(off, float(_clock_off.get(sender, off)) + 0.2)
+	_heard[sender] = maxf(stamp, _heard.get(sender, 0.0))
 	for i in rows.size() / MOVE_ROW:
 		from.seek(i * MOVE_ROW)
 		var id := from.get_64()
@@ -2188,6 +2257,7 @@ func on_move(sender: int, stamp: int, rows: PackedByteArray) -> void:
 		var at := Vector3(from.get_float(), from.get_float(), from.get_float())
 		var q := Quaternion(from.get_16(), from.get_16(), from.get_16(), from.get_16())
 		var speed := Vector3(from.get_16(), from.get_16(), from.get_16()) / 100.0
+		var spin := Vector3(from.get_16(), from.get_16(), from.get_16()) / 100.0
 		if not at.is_finite() or q.length_squared() < 1.0:
 			continue
 		var now_xf: Transform3D = _by_id[id].global_transform
@@ -2195,10 +2265,15 @@ func on_move(sender: int, stamp: int, rows: PackedByteArray) -> void:
 		var list: Array = _track.get(id, [])
 		if list.is_empty() or not _goal.has(id):
 			# it stood here until a tick before this
-			list = [[stamp - MOVE_TICK * 1000.0, now_xf, Vector3.ZERO]]
+			list = [[stamp - MOVE_TICK * 1000.0, now_xf, Vector3.ZERO, Vector3.ZERO]]
+			_shown_at.erase(id)
+			_apart.erase(id)
 		elif stamp <= float(list.back()[0]):
 			continue
-		list.append([float(stamp), to, speed])
+		var was: Variant = _path_at(id, list, _shown_at[id]).origin if _shown_at.has(id) else null
+		list.append([float(stamp), to, speed, spin])
+		if was != null:
+			_leave_from(id, was, _path_at(id, list, _shown_at[id]).origin)
 		if list.size() > TRACK_MAX:
 			list.pop_front()
 		_track[id] = list
@@ -2207,56 +2282,67 @@ func on_move(sender: int, stamp: int, rows: PackedByteArray) -> void:
 
 # Where a copy is on its way at this moment, by its owner's clock.
 func _on_track(id: int, list: Array, now: float, delta: float) -> Transform3D:
-	var gap := float(list.back()[0]) - float(list[-2][0])
+	# nothing comes while an item flies as told: that is no slow line
+	var gap := float(list.back()[0]) - float(list[-2][0]) if list[-2][2] == Vector3.ZERO else 0.0
 	var behind := move_toward(float(_behind.get(id, BEHIND_MS)), clampf(gap * 1.3, BEHIND_MS, BEHIND_MAX_MS), delta * 1000.0 * BEHIND_RATE)
 	_behind[id] = behind
 	var at := now - float(_clock_off.get(int(_owner.get(id, 0)), 0.0)) - behind
+	# its game may stand still: no further than this without a word from there
+	at = minf(at, _heard.get(int(_owner.get(id, 0)), 0.0) + COAST_MS)
+	var to := _path_at(id, list, at)
+	var on_time: float = _shown_at.get(id, at) + delta * 1000.0
+	if absf(at - on_time) > AT_LEAP_MS:
+		_leave_from(id, _path_at(id, list, on_time).origin, to.origin)
+	_shown_at[id] = at
+	if _apart.has(id):
+		_apart[id] *= exp(-delta * APART_FADE)
+		to.origin += _apart[id]
+	return to
+
+
+# By its owner's words: between two of them, or in flight past one.
+func _path_at(id: int, list: Array, at: float) -> Transform3D:
 	var last: Array = list.back()
-	if at >= float(last[0]):
-		if last[2] == Vector3.ZERO:
-			return _blend(id, last[1], false, delta)
-		return _blend(id, _flown_on(last, minf(at - float(last[0]), COAST_MS) / 1000.0), true, delta)
+	if at >= last[0]:
+		return last[1] if last[2] == Vector3.ZERO else _flown_on(_by_id[id], last[1], last[2], last[3], (at - last[0]) / 1000.0)
 	var k := 1
-	while float(list[k][0]) < at:
+	while k < list.size() - 1 and list[k][0] < at:
 		k += 1
 	var a: Array = list[k - 1]
 	var b: Array = list[k]
-	return _blend(id, (a[1] as Transform3D).interpolate_with(b[1],
-		clampf((at - float(a[0])) / maxf(float(b[0]) - float(a[0]), 1.0), 0.0, 1.0)), false, delta)
+	var from: Transform3D = a[1]
+	var since: float = a[0]
+	if a[2] != Vector3.ZERO:
+		# on its path until just before the next word, whatever made that necessary came after
+		since = maxf(since, b[0] - FLY_TICK * 1000.0)
+		from = _flown_on(_by_id[id], from, a[2], a[3], maxf(minf(at, since) - a[0], 0.0) / 1000.0)
+	return from.interpolate_with(b[1], clampf((at - since) / maxf(b[0] - since, 1.0), 0.0, 1.0))
 
 
-# With a move late or lost, an item in flight flies on with the speed it had; how far off that was
-# goes away over a few frames.
+# A word that puts it elsewhere than it is shown: how far off that was goes away over a few frames.
 const COAST_MS := 250.0
-const COAST_BLEND := 12.0
-const COAST_FAR := 3.0
-var _coast := {}   # mp id -> [flying on by itself, how far off the shown place still is]
+const AT_LEAP_MS := 50.0
+const APART_FADE := 12.0
+const APART_MAX := 3.0
+var _shown_at := {}   # mp id -> its owner's msec it is shown at
+var _apart := {}      # mp id -> how far from its path it still is
 
-func _flown_on(last: Array, secs: float) -> Transform3D:
-	var xf: Transform3D = last[1]
-	var speed: Vector3 = last[2]
-	xf.origin += speed * secs
-	if absf(speed.y) > 1.0:
-		xf.origin.y -= 4.9 * secs * secs
-	return xf
+func _leave_from(id: int, here: Vector3, path: Vector3) -> void:
+	var off: Vector3 = _apart.get(id, Vector3.ZERO) + here - path
+	_apart[id] = off if off.length_squared() < APART_MAX * APART_MAX else Vector3.ZERO
 
 
-func _blend(id: int, to: Transform3D, flying: bool, delta: float) -> Transform3D:
-	if flying:
-		_coast[id] = [true, Vector3.ZERO]
-		return to
-	var c: Variant = _coast.get(id)
-	if c == null:
-		return to
-	if c[0]:
-		c[0] = false
-		c[1] = (_by_id[id] as Node3D).global_position - to.origin
-		if c[1].length_squared() > COAST_FAR * COAST_FAR:
-			c[1] = Vector3.ZERO
-	else:
-		c[1] *= exp(-delta * COAST_BLEND)
-	to.origin += c[1]
-	return to
+# An item in flight flies on by itself until the next word.
+const SPACE_DAMP := 0.1   # the engine adds this to an item's own
+
+func _flown_on(it: RigidBody3D, from: Transform3D, speed: Vector3, spin: Vector3, secs: float) -> Transform3D:
+	var damp := it.linear_damp + SPACE_DAMP
+	var at := from.origin + speed * (1.0 - exp(-damp * secs)) / damp
+	if absf(speed.y) > 0.3 and speed.length_squared() > 1.0:
+		at.y -= 4.9 * secs * secs * (1.0 - damp * secs / 3.0)
+	damp = it.angular_damp + SPACE_DAMP
+	var turn := spin.length() * (1.0 - exp(-damp * secs)) / damp
+	return Transform3D(Basis(spin.normalized(), turn) * from.basis if turn > 0.001 else from.basis, at)
 
 
 func on_state(sender: int, ids: PackedInt64Array, states: Array) -> void:
@@ -2485,8 +2571,10 @@ func on_reset(first: bool, ids: PackedInt64Array, owners: PackedInt32Array, entr
 		_goal.clear()
 		_track.clear()
 		_behind.clear()
-		_coast.clear()
+		_shown_at.clear()
+		_apart.clear()
 		_sent_at.clear()
+		_told_flight.clear()
 		_want.clear()
 		_held.clear()
 		_carrying.clear()

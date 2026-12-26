@@ -10,7 +10,7 @@ const VERSION := "1.0.11"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.5  # full ga
 # belt messages the older host never sent, and every belt jammed. Host and guest must match.
 # Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
 # older guest's _rx_hello lands on another method and the version check never runs.
-const PROTOCOL := 26
+const PROTOCOL := 27
 const WIRE_VERSION := "crew-" + VERSION + "p%d" % PROTOCOL
 # Public servers (the PUBLIC SERVERS tab, mp_ui._build_servers): off for now. The code
 # stays; set this to true to bring the tab and public lobbies back.
@@ -2033,7 +2033,7 @@ func _rx_builds(adds: Array, removes: Array) -> void:
 	var _t0_perf := Time.get_ticks_usec()
 	_trace("builds", adds.size())
 	if world_sync != null:
-		world_sync.on_builds(adds, removes)
+		world_sync.on_builds(adds, removes, false, true)
 	perf("rx_builds", Time.get_ticks_usec() - _t0_perf)
 
 

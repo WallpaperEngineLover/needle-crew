@@ -129,7 +129,7 @@ func enter(default_port: int, up: String) -> void:
 		Loading.enter_scene("res://scenes/main.tscn")
 	else:
 		await wait_for("host", up, 60.0)
-		mp.join("127.0.0.1", port)
+		mp.join("127.0.0.1", int(OS.get_environment("MP_JOIN")) if OS.has_environment("MP_JOIN") else port)
 	var t := 0.0
 	while t < 60.0 and not (mp.world_sync != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
 		await sleep(0.5)
