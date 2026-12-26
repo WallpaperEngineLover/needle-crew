@@ -1,9 +1,9 @@
-extends "res://mods/needle_party/mp_itemflytest.gd"
+extends "res://mods/needle_party/mp_testlib.gd"
 # How smoothly thrown hay flies for a guest. Fresh Day-0 game, two copies over 127.0.0.1, about 50 s. The host
 # throws a hay wad every 0.2 s past the guest, for 20 s; half of them hit a row of depots on the way.
 # Out: MP_SYNC/path_<role>.txt: item, usec, x, y, z in every frame. python3 dev/throw_paths.py <MP_SYNC> compares
 # the two. With a copy of the mod run through dev/count_bytes.py, fly_<role>.txt has the bytes of the moves.
-# Run as mods/needle_party/mp_selftest.gd, with mp_itemflytest.gd beside it, MP_SELFTEST=host|guest
+# Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd beside it, MP_SELFTEST=host|guest
 # and a separate APPDATA each. MP_PORT, and MP_JOIN for dev/slowline.py in between.
 
 const FROM := Vector3(20, 3, 40)

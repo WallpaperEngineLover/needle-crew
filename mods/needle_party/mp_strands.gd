@@ -15,7 +15,6 @@ const ADD_BUDGET := 80
 const MOVE_BUDGET := 120
 const MOVE_PACKET := 30
 const MINE_CAP := 400      # never track more of our own than this
-const MAX_RAW := 4 << 20
 
 var mp: Node
 var world: Node
@@ -153,9 +152,9 @@ func _process_inner(delta: float) -> void:
 		_census()
 
 
-func _near(at: Vector3, watchers: Array) -> bool:
-	for w in watchers:
-		if at.distance_squared_to(w) < RANGE * RANGE:
+func _near(at: Vector3, spots: Array, reach := RANGE) -> bool:
+	for s in spots:
+		if at.distance_squared_to(s) < reach * reach:
 			return true
 	return false
 
@@ -181,10 +180,7 @@ func _mouths_here() -> Array:
 
 
 func _at_mouth(at: Vector3) -> bool:
-	for m in _mouths:
-		if at.distance_squared_to(m) < MOUTH_R * MOUTH_R:
-			return true
-	return false
+	return _near(at, _mouths, MOUTH_R)
 
 
 # Straw at a mouth that _scan leaves out, also one slice of the pile per tick.
@@ -560,13 +556,17 @@ func _watch_hand() -> void:
 		var sid := int(b.get_meta("mp_gid", 0))
 		if sid == 0 or not _ghost.has(sid):
 			continue
-		_forget_ghost(sid)
-		b.remove_meta("mp_ghost")
-		b.remove_meta("mp_gid")
-		# a real straw again: it can fall, be carried and be put in a bucket
-		b.collision_mask = LiveStrandManager.STRAND_MASK
-		b.continuous_cd = true
-		mp._rx_straw_claim.rpc(sid)
+		_make_ours(sid, b)
+
+
+# a real straw again: it can fall, be carried and be put in a bucket
+func _make_ours(sid: int, b: Node) -> void:
+	_forget_ghost(sid)
+	b.remove_meta("mp_ghost")
+	b.remove_meta("mp_gid")
+	b.collision_mask = LiveStrandManager.STRAND_MASK
+	b.continuous_cd = true
+	mp._rx_straw_claim.rpc(sid)
 
 
 # Host only. A guest's straw landed in one of our machines' mouths. Our copy is
@@ -579,16 +579,11 @@ func host_take(b: Variant) -> bool:
 	var sid := int(b.get_meta("mp_gid", 0))
 	if sid == 0 or _ghost.get(sid) != b:
 		return false
-	_forget_ghost(sid)
-	b.remove_meta("mp_ghost")
-	b.remove_meta("mp_gid")
 	# a copy is made as a protected, visual only straw; this one is loose hay
 	b.set_meta(LiveStrandManager.META_PROTECTED, false)
-	b.collision_mask = LiveStrandManager.STRAND_MASK
-	b.continuous_cd = true
 	b.freeze = false
 	b.sleeping = false
-	mp._rx_straw_claim.rpc(sid)
+	_make_ours(sid, b)
 	return true
 
 

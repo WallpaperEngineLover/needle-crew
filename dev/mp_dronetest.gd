@@ -1,4 +1,4 @@
-extends Node
+extends "res://mods/needle_party/mp_testlib.gd"
 # How drones fly on a guest. Fresh Day-0 game, two copies over 127.0.0.1, about 45 s.
 # The host moves two sets of drones along circles at 12 m/s itself (their own flying is stopped),
 # so the path is known: "near" with pads by the guest, "far" with pads 60 m away. The guest throws
@@ -8,17 +8,11 @@ extends Node
 # Every frame each drone's step on the guest is checked against its speed.
 # Out: MP_SYNC/drone_<role>.txt. Pass: 0 jumps, only the far set in "off" may have one or two (two
 # lost poses in a row), and moving in over 95 % of the frames.
-# Run as mods/needle_party/mp_selftest.gd with MP_SELFTEST=host|guest and a separate APPDATA each.
-var mp: Node
-var o: FileAccess
-var dir := ""
-var role := ""
-const PORT := 7793
+# Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd beside it, MP_SELFTEST=host|guest and a separate APPDATA each.
 const N := 4
 const SPEED := 12.0
 const SPAWN := Vector3(13, 0, 6)
 const FAR := Vector3(0, 0, 60)
-var other := ""
 var away := Vector3.ZERO
 var clock := 0.0
 var on := false
@@ -26,29 +20,6 @@ var last := {}
 var last_us := 0
 var got := {}
 var lost := 0
-
-
-func w(s) -> void:
-	o.store_line(str(s))
-	o.flush()
-
-
-func sleep(s: float) -> void:
-	await get_tree().create_timer(s, true, false, true).timeout
-
-
-func wait_for(who: String, word: String, limit: float) -> void:
-	var t := 0.0
-	while t < limit and not FileAccess.get_file_as_string(dir + "/drone_" + who + ".txt").contains(word):
-		await sleep(0.25)
-		t += 0.25
-	if t >= limit:
-		w("TIMEOUT waiting for %s: %s" % [who, word])
-
-
-func meet(word: String) -> void:
-	w("@" + word)
-	await wait_for(other, "@" + word, 60.0)
 
 
 func drones() -> Array:
@@ -117,26 +88,10 @@ func round_at(tag: String, off: Vector3) -> void:
 
 func _ready() -> void:
 	process_priority = -50
-	role = OS.get_environment("MP_SELFTEST")
-	dir = OS.get_environment("MP_SYNC")
-	o = FileAccess.open(dir + "/drone_" + role + ".txt", FileAccess.WRITE)
-	await sleep(4.0)
-	SaveManager.block_save = true
-	if role == "host":
-		mp.host(PORT)
-		await sleep(1.0)
-		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
-		Loading.enter_scene("res://scenes/main.tscn")
-	else:
-		await wait_for("host", "ready", 100.0)
-		mp.join("127.0.0.1", PORT)
-	var t := 0.0
-	while t < 100.0 and not (mp.world_sync != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
-		await sleep(0.5)
-		t += 0.5
-		SaveManager.block_save = true
+	log_name = "drone"
+	plain = true
+	var t := await enter(7793, "ready", 100.0)
 	w("ready after %ss" % t)
-	other = "guest" if role == "host" else "host"
 	mp.world_sync.builds.get("grid").set("unmetered", true)
 	await meet("in")
 	if role == "host":

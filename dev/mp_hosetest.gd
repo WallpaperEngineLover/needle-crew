@@ -1,4 +1,4 @@
-extends Node
+extends "res://mods/needle_party/mp_testlib.gd"
 # The yard vac in co-op (issues #7 and #9). Two copies over 127.0.0.1, fresh Day-0 game.
 # Rounds, first by the host (baseline), then by the guest:
 #  stand: the vac is emptied by hand straight into the sell stand (its "sack")
@@ -6,40 +6,15 @@ extends Node
 #  hose:  the outlet is placed at the sell stand and feeds it
 # Both sides log after each round: hay sold, loose hay (tufts, straws), and the outlets they see.
 # Pass: a guest's round sells or drops as much as the host's, on both sides, and each side sees
-# the other's outlet. Out: MP_SYNC/hose_<role>.txt. Run as mods/needle_party/mp_selftest.gd with
+# the other's outlet. Out: MP_SYNC/hose_<role>.txt. Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd beside it,
 # MP_SELFTEST=host|guest and a separate APPDATA each.
-var mp: Node
-var o: FileAccess
-var dir := ""
-var role := ""
-const PORT := 7796
 const LOAD := 40
 var bucket: Variant = null
-
-
-func w(s) -> void:
-	o.store_line("%d %s" % [Time.get_ticks_msec(), str(s)])
-	o.flush()
-
-
-func sleep(s: float) -> void:
-	await get_tree().create_timer(s, true, false, true).timeout
 
 
 func frames(n: int) -> void:
 	for i in n:
 		await get_tree().physics_frame
-
-
-func wait_for(r: String, word: String, limit: float) -> void:
-	var t := 0.0
-	while t < limit and not FileAccess.get_file_as_string(dir + "/hose_" + r + ".txt").contains(word):
-		await sleep(0.5)
-		t += 0.5
-
-
-func world() -> Node:
-	return mp.world_sync.world
 
 
 func player() -> Node3D:
@@ -363,24 +338,11 @@ func watch(other: String) -> void:
 
 
 func _ready() -> void:
-	role = OS.get_environment("MP_SELFTEST")
-	dir = OS.get_environment("MP_SYNC")
-	o = FileAccess.open(dir + "/hose_" + role + ".txt", FileAccess.WRITE)
-	await sleep(6.0)
-	SaveManager.block_save = true
-	if role == "host":
-		mp.host(PORT)
-		await sleep(1.0)
-		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
-		Loading.enter_scene("res://scenes/main.tscn")
-	else:
-		await sleep(25.0)
-		mp.join("127.0.0.1", PORT)
-	var t := 0.0
-	while t < 300.0 and not (mp.world_sync != null and mp.world_sync.player != null and stand() != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
-		await sleep(1.0)
-		t += 1.0
-		SaveManager.block_save = true
+	log_name = "hose"
+	var t := await enter(7796, "ready", 300.0)
+	while stand() == null:
+		await sleep(0.5)
+		t += 0.5
 	w("ready after %ss" % t)
 	if role == "host":
 		while t < 400.0 and not (mp.players.size() > 1 and mp.players.values().all(func(p): return p["state"] == "world")):

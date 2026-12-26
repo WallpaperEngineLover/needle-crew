@@ -555,11 +555,16 @@ func linked() -> bool:
 		and p.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED
 
 
+var _classes := {}   # name -> Script, null when this game build has none
+
 func _game_class(cls: String) -> Script:
-	for c in ProjectSettings.get_global_class_list():
-		if String(c.get("class", "")) == cls:
-			return load(String(c.get("path", ""))) as Script
-	return null
+	if not _classes.has(cls):
+		_classes[cls] = null
+		for c in ProjectSettings.get_global_class_list():
+			if String(c.get("class", "")) == cls:
+				_classes[cls] = load(String(c.get("path", ""))) as Script
+				break
+	return _classes[cls]
 
 
 # Newer game builds run the factory step on a thread. Call this before every change to belt rows or
@@ -1539,8 +1544,8 @@ func pack(v: Variant) -> Array:
 
 const UNPACK_MAX := 8 << 20
 
-func unpack(packed: PackedByteArray, raw_size: int) -> Variant:
-	if raw_size <= 0 or raw_size > UNPACK_MAX:
+func unpack(packed: PackedByteArray, raw_size: int, limit := UNPACK_MAX) -> Variant:
+	if raw_size <= 0 or raw_size > limit:
 		return null
 	var raw := packed.decompress(raw_size, FileAccess.COMPRESSION_ZSTD)
 	return bytes_to_var(raw) if raw.size() == raw_size else null

@@ -1,4 +1,4 @@
-extends Node
+extends "res://mods/needle_party/mp_testlib.gd"
 # Water pipes and buildings placed by both sides at once. Fresh Day-0 game, two copies over
 # 127.0.0.1, power unmetered on both so only the water is looked at.
 #  pipe guest: the host stands a well and a pulper, the guest runs the pipe onto the drum
@@ -8,36 +8,9 @@ extends Node
 #  race:       both sides place 40 poles, one every 50 ms, then compare the two lists
 # Pass: after each pipe both sides show 1 tap and water=1.00, after "gone" 0 taps and water=0.00,
 # and after the race both have all 80 poles.
-# Out: MP_SYNC/pipe_<role>.txt. Run as mods/needle_party/mp_selftest.gd with
+# Out: MP_SYNC/pipe_<role>.txt. Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd beside it,
 # MP_SELFTEST=host|guest and a separate APPDATA each.
-var mp: Node
-var o: FileAccess
-var dir := ""
-var role := ""
-const PORT := 7798
 const RACE_N := 40
-
-
-func w(s) -> void:
-	o.store_line(str(s))
-	o.flush()
-
-
-func sleep(s: float) -> void:
-	await get_tree().create_timer(s, true, false, true).timeout
-
-
-func wait_for(who: String, word: String, limit: float) -> void:
-	var t := 0.0
-	while t < limit and not FileAccess.get_file_as_string(dir + "/pipe_" + who + ".txt").contains(word):
-		await sleep(0.25)
-		t += 0.25
-	if t >= limit:
-		w("TIMEOUT waiting for %s: %s" % [who, word])
-
-
-func builds() -> Node:
-	return mp.world_sync.builds
 
 
 func well(i: int) -> Node:
@@ -88,24 +61,9 @@ func count(tag: String) -> void:
 
 
 func _ready() -> void:
-	role = OS.get_environment("MP_SELFTEST")
-	dir = OS.get_environment("MP_SYNC")
-	o = FileAccess.open(dir + "/pipe_" + role + ".txt", FileAccess.WRITE)
-	await sleep(4.0)
-	SaveManager.block_save = true
-	if role == "host":
-		mp.host(PORT)
-		await sleep(1.0)
-		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
-		Loading.enter_scene("res://scenes/main.tscn")
-	else:
-		await wait_for("host", "ready", 200.0)
-		mp.join("127.0.0.1", PORT)
-	var t := 0.0
-	while t < 200.0 and not (mp.world_sync != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
-		await sleep(0.5)
-		t += 0.5
-		SaveManager.block_save = true
+	log_name = "pipe"
+	plain = true
+	var t := await enter(7798, "ready", 200.0)
 	builds().get("grid").set("unmetered", true)
 	w("ready after %ss" % t)
 	if role == "host":

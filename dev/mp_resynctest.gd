@@ -1,4 +1,4 @@
-extends Node
+extends "res://mods/needle_party/mp_testlib.gd"
 # RESYNC (F8). Fresh Day-0 game, two copies over 127.0.0.1, about 80 s; MP_PORT when two pairs run side by side.
 #  one:   the host presses F8 once
 #  many:  the host presses F8 five times, half a second apart
@@ -12,41 +12,17 @@ extends Node
 #            and builds a pole: the host sends nothing, has no more buckets or poles, and drops it
 # Out: MP_SYNC/resync_<role>.txt. Pass: after every round the guest is IN_WORLD with 60 poles and the
 # host lists it as "world"; no phase OFFLINE before "end".
-# Run as mods/needle_party/mp_selftest.gd with MP_SELFTEST=host|guest and a separate APPDATA each.
-var mp: Node
-var o: FileAccess
-var dir := ""
-var role := ""
-var other := ""
+# Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd beside it, MP_SELFTEST=host|guest and a separate APPDATA each.
 var worlds := 0
 var last_sync: Node = null
 var last_phase := -1
 var t0 := 0
-var port := 7796
 const POLES := 60
 
 
 func w(s) -> void:
 	o.store_line("%7.2f %s" % [(Time.get_ticks_msec() - t0) / 1000.0, s])
 	o.flush()
-
-
-func sleep(s: float) -> void:
-	await get_tree().create_timer(s, true, false, true).timeout
-
-
-func wait_for(who: String, word: String, limit: float) -> void:
-	var t := 0.0
-	while t < limit and not FileAccess.get_file_as_string(dir + "/resync_" + who + ".txt").contains(word):
-		await sleep(0.25)
-		t += 0.25
-	if t >= limit:
-		w("TIMEOUT waiting for %s: %s" % [who, word])
-
-
-func meet(word: String) -> void:
-	w("@" + word)
-	await wait_for(other, "@" + word, 25.0)
 
 
 func _process(_d: float) -> void:
@@ -68,10 +44,6 @@ func press_f8() -> void:
 	e.physical_keycode = KEY_F8
 	e.pressed = true
 	Input.parse_input_event(e)
-
-
-func builds() -> Node:
-	return mp.world_sync.builds
 
 
 func report(tag: String) -> void:
@@ -152,26 +124,8 @@ func guard() -> void:
 
 func _ready() -> void:
 	t0 = Time.get_ticks_msec()
-	role = OS.get_environment("MP_SELFTEST")
-	other = "guest" if role == "host" else "host"
-	dir = OS.get_environment("MP_SYNC")
-	if OS.get_environment("MP_PORT") != "":
-		port = int(OS.get_environment("MP_PORT"))
-	o = FileAccess.open(dir + "/resync_" + role + ".txt", FileAccess.WRITE)
-	await sleep(4.0)
-	SaveManager.block_save = true
-	if role == "host":
-		mp.host(port)
-		await sleep(1.0)
-		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
-		Loading.enter_scene("res://scenes/main.tscn")
-	else:
-		await wait_for("host", "ready", 100.0)
-		mp.join("127.0.0.1", port)
-	var t := 0.0
-	while t < 100.0 and not (mp.world_sync != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
-		await sleep(0.5)
-		t += 0.5
+	log_name = "resync"
+	await enter(7796, "ready", 100.0)
 	w("ready")
 	await meet("in")
 	if role == "host":

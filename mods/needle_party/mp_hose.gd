@@ -206,7 +206,24 @@ func _has_all(o: Object, names: Array) -> bool:
 	return names.all(func(m: String) -> bool: return o.has_method(m))
 
 
+const FOUND_MS := 500
+var _found: Array = []   # the last answer: [spot, belts in the yard, msec, belt's instance id or 0]
+
+# Asked every physics tick while the outlet holds hay, mostly for the same spot.
 func _belt_at(at: Vector3) -> Node3D:
+	var now := Time.get_ticks_msec()
+	if not _found.is_empty() and _found[0] == at and _found[1] == BeltPath._live.size() and now - _found[2] < FOUND_MS:
+		if _found[3] == 0:
+			return null
+		var known := instance_from_id(_found[3]) as Node3D
+		if known != null and known.is_inside_tree():
+			return known
+	var belt := _find_belt_at(at)
+	_found = [at, BeltPath._live.size(), now, belt.get_instance_id() if belt != null else 0]
+	return belt
+
+
+func _find_belt_at(at: Vector3) -> Node3D:
 	var best: Node3D = null
 	var best_d := BELT_AIM_SLACK
 	for p in BeltPath._live:

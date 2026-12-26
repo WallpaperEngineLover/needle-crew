@@ -1,8 +1,8 @@
-extends "res://mods/needle_party/mp_itemflytest.gd"
+extends "res://mods/needle_party/mp_testlib.gd"
 # A farmer that falls, a guest's backup and a guest's settings. Fresh Day-0 game, two copies over 127.0.0.1,
 # about 60 s. Out: MP_SYNC/fly_<role>.txt. Pass: the farmer is never more than 10 cm in the ground, the backup has
 # the host's paid missions and gifts, and always_day and pause_in_menu are true in the file after leaving.
-# Run as mods/needle_party/mp_selftest.gd, with mp_itemflytest.gd beside it, MP_SELFTEST=host|guest
+# Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd beside it, MP_SELFTEST=host|guest
 # and a separate APPDATA each. MP_PORT for two pairs side by side.
 const AT := Vector3(13, 0, 5)
 

@@ -47,6 +47,9 @@ Every player needs this version (protocol 28).
   for the old "Turbo" belt library.
 - New tests: what UPDATE NOW does with the downloaded zip, a guest leaving, a guest's backup and settings, paint boards
   and input doors, and how thrown hay flies.
+- A little less work per frame in big yards: walls and roofs are left out where only moving machines or machine mouths
+  are looked for, and the belt under a vac hose's outlet is no longer searched for at every step.
+- The test scripts share their start and tools (`dev/mp_testlib.gd`, `dev/mp_haylib.gd`), about 700 lines less.
 - Less stutter while others build: several changes that arrive together are read once, not once each, and
   a guest's machines are held once a frame.
 - A guest gets much less data: about 90 KB/s instead of 356 in a yard with 560 buildings while three

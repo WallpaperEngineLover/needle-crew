@@ -1,43 +1,15 @@
-extends Node
+extends "res://mods/needle_party/mp_testlib.gd"
 # How items fly on a guest in a busy yard. Fresh Day-0 game, two copies over 127.0.0.1, about 65 s.
 # The host counts as over Steam, 700 buckets far off never lie still, and it drops 6 buckets from
 # 8 m next to the guest every 2 s. The guest logs every frame of the ones in the air.
 # Out: MP_SYNC/fly_<role>.txt. Pass: the longest stand in mid-air under 250 ms (the playback delay), the fall takes about as
 # long as on the host (1.2 s); the bucket
 # the host then carries past is always seen, within 2.5 m of its farmer. MP_PORT for two pairs side by side.
-# Run as mods/needle_party/mp_selftest.gd with MP_SELFTEST=host|guest and a separate APPDATA each.
-var mp: Node
-var o: FileAccess
-var dir := ""
-var role := ""
-var other := ""
-var port := 7805
+# Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd beside it, MP_SELFTEST=host|guest and a separate APPDATA each.
 var busy: Array = []
 var falls := {}   # item -> [last y, ms it last moved, ms seen high, ms reached the ground, longest stand, frames, jumps]
 var clock := 0.0
 const DROP := Vector3(30, 8, 30)
-
-
-func w(s) -> void:
-	o.store_line("%d %s" % [Time.get_ticks_msec(), str(s)])
-	o.flush()
-
-
-func sleep(s: float) -> void:
-	await get_tree().create_timer(s, true, false, true).timeout
-
-
-func wait_for(who: String, word: String, limit: float) -> void:
-	var t := 0.0
-	while t < limit and not FileAccess.get_file_as_string(dir + "/fly_" + who + ".txt").contains(word):
-		await sleep(0.25)
-		t += 0.25
-	if t >= limit:
-		w("TIMEOUT waiting for %s: %s" % [who, word])
-
-
-func props() -> Node:
-	return mp.world_sync.world.get("props")
 
 
 func watch() -> void:
@@ -112,43 +84,8 @@ func carried() -> void:
 		w("carried: %d frames, not seen in %d, from the farmer on average %.2f m, worst %.2f m" % [n, unseen, sum / maxi(n - unseen, 1), worst])
 
 
-# Our name, the log, and into a fresh Day-0 game: the host starts it, the guest joins once the host's
-# log says `up`.
-func enter(default_port: int, up: String) -> void:
-	role = OS.get_environment("MP_SELFTEST")
-	other = "guest" if role == "host" else "host"
-	dir = OS.get_environment("MP_SYNC")
-	port = int(OS.get_environment("MP_PORT")) if OS.has_environment("MP_PORT") else default_port
-	o = FileAccess.open(dir + "/fly_" + role + ".txt", FileAccess.WRITE)
-	await sleep(4.0)
-	SaveManager.block_save = true
-	if role == "host":
-		mp.host(port)
-		await sleep(1.0)
-		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
-		Loading.enter_scene("res://scenes/main.tscn")
-	else:
-		await wait_for("host", up, 60.0)
-		mp.join("127.0.0.1", int(OS.get_environment("MP_JOIN")) if OS.has_environment("MP_JOIN") else port)
-	var t := 0.0
-	while t < 60.0 and not (mp.world_sync != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
-		await sleep(0.5)
-		t += 0.5
-
-
-func meet(word: String, limit := 60.0) -> void:
-	w("@" + word + ";")
-	await wait_for(other, "@" + word + ";", limit)
-
-
-func build_keys() -> Array:
-	var out: Array = mp.world_sync._scan_builds().keys()
-	out.sort()
-	return out
-
-
 func _ready() -> void:
-	await enter(7805, "ready")
+	await enter(7805)
 	mp.world_sync.world.get("player").global_position = DROP + Vector3(3 if role == "guest" else -40, -7, 3)
 	w("ready")
 	await wait_for(other, "ready", 60.0)

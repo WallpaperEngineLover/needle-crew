@@ -1,9 +1,9 @@
-extends "res://mods/needle_party/mp_itemflytest.gd"
+extends "res://mods/needle_party/mp_testlib.gd"
 # Every kind of machine, put up by the guest and by the host: is it written the same way on both? One that is not
 # makes the two lists differ for good, and the building repair takes it down and puts it up again and again.
 # Fresh Day-0 game, two copies over 127.0.0.1, about 60 s.
 # Out: MP_SYNC/fly_<role>.txt. Pass: no "only here" line, on either side.
-# Run as mods/needle_party/mp_selftest.gd, with mp_itemflytest.gd beside it, MP_SELFTEST=host|guest
+# Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd beside it, MP_SELFTEST=host|guest
 # and a separate APPDATA each. MP_PORT for two pairs side by side.
 
 const KINDS := ["add_robotic_arm", "add_scanner", "add_compressor", "add_sugar_cooker", "add_pulper", "add_paper", "add_panel_press",

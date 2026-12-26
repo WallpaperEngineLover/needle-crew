@@ -18,7 +18,6 @@ extends Node
 const TICK := 0.25           # near belts that changed go out this often
 const FULL_TICK := 2.0       # every belt goes out this often, changed or not
 const NEAR_M := 40.0         # "near": within this of any player
-const MAX_RAW := 8 << 20
 const APPLY_BUDGET_US := 2500  # guest: belt work per frame
 const FrameSlots = preload("mp_frame_slots.gd")
 const Motion = preload("mp_belt_motion.gd")
@@ -310,15 +309,14 @@ func send_all(pid: int = 0) -> void:
 	if rows_out.is_empty() and not full:
 		mp.perf("belts.scan", tp - t0 - t_rows)
 		return
-	var raw := var_to_bytes(data)
-	var packed := raw.compress(FileAccess.COMPRESSION_ZSTD)
+	var p: Array = mp.pack(data)
 	if pid > 0:
-		mp._rx_belts.rpc_id(pid, packed, raw.size())
+		mp._rx_belts.rpc_id(pid, p[0], p[1])
 	elif not to.is_empty():
 		for id in to:
-			mp._rx_belts.rpc_id(id, packed, raw.size())
+			mp._rx_belts.rpc_id(id, p[0], p[1])
 	else:
-		mp._rx_belts.rpc(packed, raw.size())
+		mp._rx_belts.rpc(p[0], p[1])
 	mp.perf("belts.scan", tp - t0 - t_rows)
 	mp.perf("belts.pack", Time.get_ticks_usec() - tp)
 
@@ -339,13 +337,7 @@ func _ph_of(path: Node, run: Variant) -> Variant:
 # point its own feeder there before its head row reaches the mouth (no wait there).
 func _picks_now() -> Array:
 	var out: Array = []
-	var b: Variant = world.get("builds") if is_instance_valid(world) else null
-	var sps: Variant = b.get("splitters") if is_instance_valid(b) else null
-	if not (sps is Array):
-		return out
-	for sp in sps:
-		if not is_instance_valid(sp) or not sp.has_method("feeder") or not sp.has_method("routes"):
-			continue
+	for sp in _splitters():
 		var f: Variant = sp.call("feeder")
 		if not (f is Node) or not is_instance_valid(f) or int(f.run.count()) == 0:
 			continue
@@ -359,14 +351,18 @@ func _picks_now() -> Array:
 	return out
 
 
+func _splitters() -> Array:
+	var b: Variant = world.get("builds") if is_instance_valid(world) else null
+	var sps: Variant = b.get("splitters") if is_instance_valid(b) else null
+	if not (sps is Array):
+		return []
+	return sps.filter(func(sp: Variant) -> bool:
+		return is_instance_valid(sp) and sp.has_method("feeder") and sp.has_method("routes"))
+
+
 func _player_spots() -> Array:
-	var out: Array = []
 	var ws: Node = mp.world_sync
-	if is_instance_valid(ws):
-		for id in ws.avatars:
-			var a: Variant = ws.avatars[id]
-			if is_instance_valid(a) and (a as Node3D).is_inside_tree():
-				out.append((a as Node3D).global_position)
+	var out: Array = ws.watcher_spots() if is_instance_valid(ws) else []
 	var me: Variant = world.get("player") if is_instance_valid(world) else null
 	if is_instance_valid(me):
 		out.append((me as Node3D).global_position)
@@ -431,10 +427,8 @@ func on_belts(packed: PackedByteArray, raw_size: int) -> void:
 
 
 func _unpack(packed: PackedByteArray, raw_size: int) -> void:
-	if raw_size <= 0 or raw_size > MAX_RAW:
-		return
 	var t_dec := Time.get_ticks_usec()
-	var data: Variant = bytes_to_var(packed.decompress(raw_size, FileAccess.COMPRESSION_ZSTD))
+	var data: Variant = mp.unpack(packed, raw_size)
 	mp.perf("belts.decode", Time.get_ticks_usec() - t_dec)
 	if not (data is Dictionary):
 		return
@@ -1027,13 +1021,7 @@ func _map_forks() -> void:
 	_fork_routes.clear()
 	_fork_of.clear()
 	_moved_at.clear()
-	var b: Variant = world.get("builds") if is_instance_valid(world) else null
-	var sps: Variant = b.get("splitters") if is_instance_valid(b) else null
-	if not (sps is Array):
-		return
-	for sp in sps:
-		if not is_instance_valid(sp) or not sp.has_method("routes") or not sp.has_method("feeder"):
-			continue
+	for sp in _splitters():
 		var f: Variant = sp.call("feeder")
 		if not (f is Node) or not is_instance_valid(f):
 			continue
@@ -1798,7 +1786,6 @@ var _hm_now := [0, 0, 0, 0, 0]
 var health := ""             # why replay went off this session ("" = it did not)
 var _sw_heard_at := 0        # msec the last stream word came (put on or not)
 var _sw_gap_end_at := -100000   # ... msec words came again after a silence of HM_GAP_MS
-var _sw_ever_heard := false  # ... the host served us words this session (a host that never does: a fault)
 var _sw_gaps := PackedInt32Array()   # ... the last HM_GAPS_N gaps between words that came (ms)
 var _sw_quiet := false       # ... replay is off because the host was silent: it comes back by itself
 var _sw_quiet_n := 0         # ... times this session
@@ -1936,11 +1923,13 @@ func stream_ask(pid: int, on: bool) -> void:
 	if _st_api != 1:
 		return
 	if not _st_peers.has(pid):
-		_st_peers[pid] = {"sq": {}, "bd": _st_bd_n, "near": [], "far": [], "at": -100000, "known": {}, "n": {}, "sig": {}, "tick": {}, "mv": {},
+		_st_peers[pid] = {"sq": {}, "bd": _st_bd_n, "near": [], "far": [], "at": -100000, "known": {}, "sig": {}, "tick": {}, "mv": {},
 			"last": {}, "bw": [], "lvl": 0, "lvl_at": 0, "cyc": 0, "owe": {}}
 		if mp.trace != null:
 			mp.trace.note("belt stream on for a guest")
 
+
+const NO_SEQS: PackedInt32Array = []
 
 func _st_kid(k: String) -> int:
 	var v: Variant = _st_kids.get(k)
@@ -2179,7 +2168,6 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 	var frac := Engine.get_physics_interpolation_fraction()
 	var pf: int = mp.belt_tick()
 	var known: Dictionary = ps["known"]
-	var sent_n: Dictionary = ps["n"]
 	var sig: Dictionary = ps["sig"]
 	var ticks: Dictionary = ps["tick"]
 	var movers: Dictionary = ps["mv"]
@@ -2194,7 +2182,7 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 	var far_due := lvl == 0 or (lvl < 3 and cyc % 2 == 0) or cyc % 4 == 0
 	var far_keep := ST_KEEP_FAR if lvl == 0 else (4.6 if lvl < 3 else 8.6)
 	var last: Dictionary = ps["last"]   # near belt -> msec of its last word
-	var told: Dictionary = ps["sq"]
+	var told: Dictionary = ps["sq"]   # belt -> its row numbers as last sent
 	var owe: Dictionary = ps["owe"]   # near belts whose window with the fixed fields the budget skipped
 	var far_now: Array = []
 	if far_due:
@@ -2214,12 +2202,11 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 			var run: Variant = p.run
 			var n := int(run.count())
 			if n == 0:
-				if int(sent_n.get(kid, -1)) != 0 or again:
+				if again or not told.has(kid) or not told[kid].is_empty():
 					ints.append_array(PackedInt32Array([kid, 0, 0, 0]))
 					ls.append(0.0)
 					ls.append(0.0)
-					sent_n[kid] = 0
-					told.erase(kid)
+					told[kid] = PackedInt32Array()
 					known.erase(kid)
 					sig.erase(kid)
 					ticks.erase(kid)
@@ -2241,7 +2228,7 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 			# a belt whose rows moved at its last word goes again after ST_MOVING_MS at the latest,
 			# step seen or not (rows a run is carried on by without a new step clock)
 			var stale: bool = movers.has(kid) and now - int(movers[kid]) >= ST_MOVING_MS
-			if not again and not far and not stale and tick == int(ticks.get(kid, -1)) and n == int(sent_n.get(kid, -1)):
+			if not again and not far and not stale and tick == int(ticks.get(kid, -1)) and n == told.get(kid, NO_SEQS).size():
 				continue   # no step and nothing came or went since its last word
 			var seqs: PackedInt32Array = run.seqs()
 			var pos: PackedFloat64Array = run.positions()
@@ -2254,7 +2241,7 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 			# 16: the belt's own surface shows stopped (jammed or held by a machine): the guest's deck too.
 			# A belt that stands shows stopped only 0.35 s after its last move: that change goes out as well
 			var deck_held: bool = p.has_method("deck_shows_held") and bool(p.call("deck_shows_held"))
-			if standing and not again and int(sent_n.get(kid, -1)) == n:
+			if standing and not again and told.get(kid, NO_SEQS).size() == n:
 				var was: Variant = sig.get(kid)
 				if was is Array and (was as Array)[0] == seqs and (was as Array)[1] == pos and (was as Array)[2] == deck_held:
 					ticks[kid] = tick
@@ -2331,7 +2318,6 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 					stat_k.append(k)
 				kn2[q] = c + 1
 			known[kid] = kn2
-			sent_n[kid] = n
 			if not far:
 				# the word goes on at the guest when its latest step's time comes (a belt that
 				# stepped longer ago is drawn from its own step's time all the same)
@@ -2342,7 +2328,7 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 			# 16 deck shows stopped, 32 row numbers against the last word's (_st_put_seqs)
 			ints.append((1 if bool(run.end_held) else 0) | (2 if far else 4) | (16 if deck_held else 0))
 			ints.append(stat_k.size())
-			_st_put_seqs(ints, told.get(kid, PackedInt32Array()), seqs)
+			_st_put_seqs(ints, told.get(kid, NO_SEQS), seqs)
 			told[kid] = seqs
 			ls.append(snappedf(lead, ST_ROUND))
 			# a near belt held back by the budget gets its next word up to `gap` ms later: its rows must go on
@@ -2391,12 +2377,11 @@ func _st_send(pid: int, ps: Dictionary, now: int) -> void:
 				if not inf.is_empty():
 					nz.append(int(inf[3]))
 		data["nz"] = nz
-	var raw := var_to_bytes(data)
-	var packed := raw.compress(FileAccess.COMPRESSION_ZSTD)
-	st_bytes += packed.size()
+	var packed: Array = mp.pack(data)
+	st_bytes += packed[0].size()
 	st_words += 1
-	mp._rx_belt_stream.rpc_id(pid, packed, raw.size())
-	_st_budget(ps, now, packed.size())
+	mp._rx_belt_stream.rpc_id(pid, packed[0], packed[1])
+	_st_budget(ps, now, packed[0].size())
 
 
 const ST_NOTE_MS := 60000    # the "over budget" note: once in this time per guest at the most
@@ -2579,7 +2564,7 @@ func _sw_health(now: int) -> void:
 	if now - since > HM_NO_WORD_MS + mini(gap_max, HM_GAP_ALLOW_MS):
 		# none came (still silent, or they came again just now after a silence: the host's game stood, or
 		# ours): off for now only. A host that never served us: a fault
-		var quiet := _sw_ever_heard and (now - _sw_heard_at > HM_GAP_MS or now - _sw_gap_end_at < HM_NO_WORD_MS)
+		var quiet := _sw_heard_at > 0 and (now - _sw_heard_at > HM_GAP_MS or now - _sw_gap_end_at < HM_NO_WORD_MS)
 		_sw_bench("no belt word from the host for %d s" % ((now - maxi(_sw_word_at, _sw_on_at)) / 1000), quiet)
 		return
 	if _sw_script and _sw_health_script():
@@ -2864,17 +2849,14 @@ func _on_stream(packed: PackedByteArray, raw_size: int) -> void:
 		if _sw_gaps.size() > HM_GAPS_N:
 			_sw_gaps.remove_at(0)
 	_sw_heard_at = now
-	_sw_ever_heard = true
-	if not replay_on and _sw_quiet and raw_size > 0 and raw_size <= MAX_RAW:
+	if not replay_on:
 		# paused: the words are not put on, but their rows' fixed fields are kept for when replay is back
-		var dq: Variant = bytes_to_var(packed.decompress(raw_size, FileAccess.COMPRESSION_ZSTD))
+		var dq: Variant = mp.unpack(packed, raw_size) if _sw_quiet else null
 		if dq is Dictionary and _sw_expand(dq):
 			_sw_keep_stats(dq)
 		else:
 			_sw_seqs.clear()
-	elif not replay_on:
-		_sw_seqs.clear()
-	if replay_on:
+	else:
 		var tu := Time.get_ticks_usec()
 		# our own frame stood this long (a hitch here): when in it the word came is not known
 		var stood := _sw_tick_us > 0 and tu - _sw_tick_us > maxf(ST_STALL_US, 3.0 * _sw_frame_avg)
@@ -3164,10 +3146,8 @@ func _sw_buffer(late: float) -> void:
 
 # A word that came: decoded at once (when it came is the clock), put on when its time comes.
 func _sw_unpack(packed: PackedByteArray, raw_size: int, arrived: float, stood: bool, extra: float) -> void:
-	if raw_size <= 0 or raw_size > MAX_RAW:
-		return
 	var t_dec := Time.get_ticks_usec()
-	var data: Variant = bytes_to_var(packed.decompress(raw_size, FileAccess.COMPRESSION_ZSTD))
+	var data: Variant = mp.unpack(packed, raw_size)
 	mp.perf("belts.decode", Time.get_ticks_usec() - t_dec)
 	if not (data is Dictionary):
 		return
@@ -3691,9 +3671,9 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 			_sw_aims(path, seqs, _sw_wflags, disp))
 	tp = Time.get_ticks_usec()
 	_us_put += tp - tq
+	for q in want:
+		_sw_shown_now[q] = true
 	if not core_now or (deferred and st_defer == 1):
-		for wj in want.size():
-			_sw_shown_now[want[wj]] = true
 		return
 	if not script:
 		run.np_raw(true)   # our core's own spots below (not the host's motion)
@@ -3752,8 +3732,6 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 					sw_reput += 1
 	tp = Time.get_ticks_usec()
 	_us_reput += tp - tq
-	for wj in want.size():
-		_sw_shown_now[want[wj]] = true
 	if script:
 		var aft := _sw_list(run) if changed else ours
 		if near_me:

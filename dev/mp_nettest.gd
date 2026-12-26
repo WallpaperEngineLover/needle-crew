@@ -1,10 +1,10 @@
-extends "res://mods/needle_party/mp_itemflytest.gd"
+extends "res://mods/needle_party/mp_testlib.gd"
 # What fills the line, by kind of message. Fresh Day-0 game, two copies over 127.0.0.1, about 65 s: a yard with
 # belts carrying hay, machines, drones, poles, 300 buckets lying about, 60 of them on the move, and straw in the air.
 # Needs a copy of the mod run through dev/count_bytes.py (adds mp.nb), or it only has the totals.
 # Out: MP_SYNC/fly_<role>.txt: bytes and messages a second that reached each side, and the
 # milliseconds a second each part of the mod took there. Compare two versions; there is no pass mark.
-# Run as mods/needle_party/mp_selftest.gd, with mp_itemflytest.gd beside it, MP_SELFTEST=host|guest
+# Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd beside it, MP_SELFTEST=host|guest
 # and a separate APPDATA each. MP_PORT for two pairs side by side.
 
 const SECS := 20.0
@@ -56,6 +56,8 @@ func table(tag: String, d: Dictionary, line: Callable) -> void:
 			w("%s %-24s %s" % [tag, k, v[1]])
 
 
+var busy: Array = []
+var clock := 0.0
 var link: ENetConnection
 var frames := 0
 

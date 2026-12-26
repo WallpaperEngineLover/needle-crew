@@ -1,4 +1,4 @@
-extends "res://mods/needle_party/mp_itemflytest.gd"
+extends "res://mods/needle_party/mp_testlib.gd"
 # Paint boards and input doors. Fresh Day-0 game, two copies over 127.0.0.1, about 45 s.
 #  host:  the host draws on a board
 #  both:  both draw on it at the same moment, in different places
@@ -6,7 +6,7 @@ extends "res://mods/needle_party/mp_itemflytest.gd"
 #  wiped: the guest wipes it
 #  door:  the host says that a bucket waits on a belt, a little further on, and gone again
 # Out: MP_SYNC/fly_<role>.txt. Pass: "ok" in every line, on both.
-# Run as mods/needle_party/mp_selftest.gd, with mp_itemflytest.gd beside it, MP_SELFTEST=host|guest
+# Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd beside it, MP_SELFTEST=host|guest
 # and a separate APPDATA each. MP_PORT for two pairs side by side.
 
 const INK := Color8(200, 30, 30)

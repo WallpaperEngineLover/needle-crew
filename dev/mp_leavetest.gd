@@ -1,4 +1,4 @@
-extends "res://mods/needle_party/mp_itemflytest.gd"
+extends "res://mods/needle_party/mp_testlib.gd"
 # What stays behind when a guest goes, and what a guest brings home. Fresh Day-0 game, two copies over 127.0.0.1,
 # about 110 s. Out: MP_SYNC/fly_<role>.txt. Pass:
 #  hay at rest: "told_flight" 0 and the host's move clock stands (0 ms)
@@ -7,7 +7,7 @@ extends "res://mods/needle_party/mp_itemflytest.gd"
 #  no straw copy is loose after the shutdown
 #  a bucket the leaving guest moved stays at its x and falls from there
 #  the guest's own yard is written when it joins somebody
-# Run as mods/needle_party/mp_selftest.gd, with mp_itemflytest.gd beside it, MP_SELFTEST=host|guest
+# Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd beside it, MP_SELFTEST=host|guest
 # and a separate APPDATA each. MP_PORT for two pairs side by side.
 const AT := Vector3(30, 1, 30)
 

@@ -1085,13 +1085,17 @@ func _qv(v: Variant) -> String:
 const BUILDS_SETTLE_MS := 600
 var _settling := false   # our player goes on building during the wait: that still counts as ours
 
+var _build_lists: Array = []
+
 func _builds_settled() -> bool:
 	if not is_instance_valid(builds):
 		return true
-	for p in builds.get_property_list():
-		if p["type"] != TYPE_ARRAY or not (p["usage"] & PROPERTY_USAGE_SCRIPT_VARIABLE):
-			continue
-		for n in builds.get(p["name"]):
+	if _build_lists.is_empty():
+		for p in builds.get_property_list():
+			if p["type"] == TYPE_ARRAY and p["usage"] & PROPERTY_USAGE_SCRIPT_VARIABLE:
+				_build_lists.append(p["name"])
+	for name in _build_lists:
+		for n in builds.get(name):
 			if is_instance_valid(n) and n is Node and not n.is_inside_tree() and not n.is_queued_for_deletion():
 				return false
 	return true

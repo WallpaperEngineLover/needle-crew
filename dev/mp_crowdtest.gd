@@ -11,7 +11,7 @@ extends "res://mods/needle_party/mp_nettest.gd"
 #  frames over 80 ms: the whole game stood
 #  stops: how often an item in flight stood still for 0.15 s or more and then flew on, and jumps of
 #         over 1.5 m in a frame. The host's numbers are the game's own
-# Run as mods/needle_party/mp_selftest.gd, with mp_nettest.gd and mp_itemflytest.gd beside it,
+# Run as mods/needle_party/mp_selftest.gd, with mp_nettest.gd and mp_testlib.gd beside it,
 # MP_SELFTEST=host|guest|guest2 and a separate APPDATA each. MP_GUESTS (1 or 2), MP_PORT, and MP_JOIN: the port the
 # guests join, for dev/slowline.py in between.
 

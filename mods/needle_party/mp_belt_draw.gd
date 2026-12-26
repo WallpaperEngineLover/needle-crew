@@ -591,7 +591,7 @@ func _belts_sync() -> Variant:
 
 # by name: newer game builds have no BeltRecordPool
 func _pool_now() -> Variant:
-	var s: Variant = mp.belt_show._cls("BeltRecordPool") if mp.belt_show != null else null
+	var s: Variant = mp._game_class("BeltRecordPool")
 	return s.get("instance") if s != null else null
 
 

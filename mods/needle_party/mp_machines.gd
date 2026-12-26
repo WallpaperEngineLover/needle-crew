@@ -321,6 +321,8 @@ func _rescan() -> void:
 		return
 	var ws: Node = mp.world_sync
 	_nodes.clear()
+	_posed.clear()
+	_mouthed.clear()
 	_group.clear()
 	var frozen: Array = ws.CLIENT_FROZEN + SETTINGS_ONLY
 	for group: String in frozen:
@@ -360,10 +362,21 @@ func _rescan() -> void:
 			_alias.erase(key)
 
 
+var _posed := {}       # the part of _nodes that moves (most of a yard is walls and the like)
+var _mouthed := {}     # the part of _nodes with a mouth
+var _mouths_of := {}   # script -> which of the MOUTHS it has
+
 func _file(group: String, n: Node3D) -> void:
 	var key := _key(group, n)
 	_nodes[key] = n
 	_group[key] = group
+	if not _settings_only(group):
+		_posed[key] = n
+	var s: Variant = n.get_script()
+	if not _mouths_of.has(s):
+		_mouths_of[s] = mp.world_sync.MOUTHS.filter(func(m: String) -> bool: return m in n)
+	if not _mouths_of[s].is_empty():
+		_mouthed[key] = n
 
 
 # Full game: the mixed lists. What the factory clock runs as a machine is
@@ -932,11 +945,9 @@ func _send_poses() -> void:
 	# MID_POSE_EVERY-th, the rest every FAR_POSE_EVERY-th, by turns.
 	var near_k: Array = []
 	var due_k: Array = []
-	for key: String in _nodes:
+	for key: String in _posed:
 		var group: String = _group.get(key, "")
-		if _settings_only(group):
-			continue
-		var n: Variant = _nodes[key]
+		var n: Variant = _posed[key]
 		if not is_instance_valid(n) or not n.is_inside_tree():
 			continue
 		var at: Vector3 = n.global_position
@@ -1271,9 +1282,7 @@ func _send_field_batch(batch: Dictionary) -> void:
 # Applied a little at a time in _drain_poses: one full refresh near a busy factory took up to
 # 230 ms in one frame.
 func on_poses(packed: PackedByteArray, raw_size: int) -> void:
-	if raw_size <= 0 or raw_size > MAX_RAW:
-		return
-	var batch: Variant = bytes_to_var(packed.decompress(raw_size, FileAccess.COMPRESSION_ZSTD))
+	var batch: Variant = mp.unpack(packed, raw_size, MAX_RAW)
 	if not (batch is Dictionary) or not batch.has("@t"):
 		return
 	var t := float(batch["@t"])
@@ -1434,9 +1443,7 @@ func _apply_fields_of(host_key: String, diff: Dictionary) -> void:
 		var had := known.has(f)
 		var before: Variant = known.get(f)
 		known[f] = v
-		var same := false
-		if _equal(_get_field(n, f), v):
-			same = true
+		var same := _equal(_get_field(n, f), v)
 		if settings.has(f):
 			var mine: Variant = ours.get(f)   # [value, msec]
 			if mine == null:
@@ -1633,10 +1640,10 @@ func _send_edit_batch(batch: Dictionary) -> void:
 # here at its new spot.
 func _send_drives() -> void:
 	var batch := {}
-	for key in _nodes:
+	for key in _posed:
 		if _group.get(key, "") != "piston_rakes":
 			continue
-		var n: Variant = _nodes[key]
+		var n: Variant = _posed[key]
 		if not is_instance_valid(n) or not ("_drive_left" in n):
 			continue
 		var left := float(n.get("_drive_left"))
@@ -1732,11 +1739,11 @@ func _feed_mouths() -> void:
 	if watchers.is_empty():
 		return
 	var joined := false
-	for key in _nodes:
-		var n: Variant = _nodes[key]
+	for key in _mouthed:
+		var n: Variant = _mouthed[key]
 		if not is_instance_valid(n) or not n.is_inside_tree() or not _near(n.global_position, watchers):
 			continue
-		for mouth in mp.world_sync.MOUTHS:
+		for mouth in _mouths_of[n.get_script()]:
 			var a: Variant = n.get(mouth)
 			# an Area3D, or the game's own LooseVolume (silo, smelter), which is none but works alike
 			if not is_instance_valid(a) or not (a is Node3D) or not a.is_inside_tree() \

@@ -250,16 +250,22 @@ func _xf(r: Rec, s: float, side: float, lift: float) -> Transform3D:
 
 # ------------------------------------------------------------------ the rows
 
+# how much of a glide begun at `et` is left now: 1 to 0
+static func _ease_left(now: float, et: float) -> float:
+	var p := (now - et) / EASE_MS
+	if p >= 1.0:
+		return 0.0
+	p = maxf(p, 0.0)
+	return 1.0 - p * p * (3.0 - 2.0 * p)
+
+
 static func _drawn(s0: float, v: float, room: float, e0: float, t0: float, until: float, et: float, now: float) -> float:
 	var x := s0
 	if v > 0.0:
 		var lead := maxf((minf(now, until) - t0) * 0.001, 0.0)
 		x += minf(v * lead, maxf(room, 0.0))
 	if e0 != 0.0:
-		var p := (now - et) / EASE_MS
-		if p < 1.0:
-			p = maxf(p, 0.0)
-			x += e0 * (1.0 - p * p * (3.0 - 2.0 * p))
+		x += e0 * _ease_left(now, et)
 	return x
 
 
@@ -381,11 +387,7 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 	_cur_run = r.run
 	# the old rows' clock and glide, and the new word's, once for all rows (as _drawn works it out)
 	var lead_o := maxf((minf(now, r.until) - r.t0) * 0.001, 0.0)
-	var ease_o := 0.0
-	var po := (now - r.et) / EASE_MS
-	if po < 1.0:
-		po = maxf(po, 0.0)
-		ease_o = 1.0 - po * po * (3.0 - 2.0 * po)
+	var ease_o := _ease_left(now, r.et)
 	var lead_n := maxf((minf(now, until) - t0) * 0.001, 0.0)
 	var o_s0 := r.s0
 	var o_v := r.v
@@ -507,11 +509,7 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 func _put_same(r: Rec, want_k: PackedInt32Array, ss: PackedFloat32Array, vs: PackedFloat32Array, rs: PackedFloat32Array,
 		b: int, t0: float, until: float, now: float, aims: Variant) -> void:
 	var lead_o := maxf((minf(now, r.until) - r.t0) * 0.001, 0.0)
-	var ease_o := 0.0
-	var po := (now - r.et) / EASE_MS
-	if po < 1.0:
-		po = maxf(po, 0.0)
-		ease_o = 1.0 - po * po * (3.0 - 2.0 * po)
+	var ease_o := _ease_left(now, r.et)
 	var glide := aims is Array
 	var ahead: Array = aims if glide else []
 	var known := not ahead.is_empty()

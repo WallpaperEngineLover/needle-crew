@@ -438,6 +438,8 @@ func after_rebuild(kept: Dictionary) -> void:
 	if not kept["groups"].is_empty():
 		var g := _table("groups")
 		var all: Array = builds.every_placed()
+		all = all.filter(func(n: Variant) -> bool:
+			return is_instance_valid(n) and not n.is_queued_for_deletion() and int(g.call("group_of", n)) == 0)
 		for row in kept["groups"]:
 			for n in all:
 				if is_instance_valid(n) and not n.is_queued_for_deletion() and int(g.call("group_of", n)) == 0 \

@@ -1,4 +1,4 @@
-extends Node
+extends "res://mods/needle_party/mp_haylib.gd"
 # The vac hose and its outlet, used by the host and by a guest. Fresh Day-0 game, two copies over
 # 127.0.0.1. Each side in turn, with its own hose and 100 straws in its vac each time:
 #  floor:  the outlet throws onto the floor
@@ -7,33 +7,9 @@ extends Node
 # Out: MP_SYNC/vachay_<role>.txt: per round what is left in the vac, the hay in tufts, buckets and
 # the hatch. Pass: 100 straws in the tuft and in the bucket on both sides each time, and the host's
 # hatch was given 100 by the host's round and 200 after the guest's.
-# Run as mods/needle_party/mp_selftest.gd with MP_SELFTEST=host|guest and a separate APPDATA each.
-var mp: Node
-var o: FileAccess
-var dir := ""
-var role := ""
-const PORT := 7796
+# Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd and mp_haylib.gd beside it, MP_SELFTEST=host|guest and a separate APPDATA each.
 
 
-func w(s) -> void:
-	o.store_line(str(s))
-	o.flush()
-
-
-func sleep(s: float) -> void:
-	await get_tree().create_timer(s, true, false, true).timeout
-
-
-func wait_for(who: String, word: String, limit: float) -> void:
-	var t := 0.0
-	while t < limit and not FileAccess.get_file_as_string(dir + "/vachay_" + who + ".txt").contains(word):
-		await sleep(0.25)
-		t += 0.25
-	if t >= limit:
-		w("TIMEOUT waiting for %s: %s" % [who, word])
-
-
-const LOAD := 100
 var tipped := 0
 var _was := 0
 
@@ -44,55 +20,6 @@ func _physics_process(_delta: float) -> void:
 	var now := int(mp.world_sync.builds.get("dump_hatches")[0].get("stored"))
 	tipped += maxi(now - _was, 0)
 	_was = now
-
-
-func world() -> Node:
-	return mp.world_sync.world
-
-
-func hose() -> Node:
-	return world().get("player").get("yard_vac").get("hose")
-
-
-func ready_vac() -> void:
-	var pl: Node = world().get("player")
-	pl.set("current_tool", Player.Tool.YARD_VAC)
-	pl.get("yard_vac").call("set_active", true)
-	pl.get("yard_vac").call("debug_fill", LOAD)
-
-
-func ground(home: Vector3) -> Vector3:
-	var space := (world() as Node3D).get_world_3d().direct_space_state
-	for r in 14:
-		for k in 12:
-			var at := home + Vector3(cos(TAU * k / 12.0), 0, sin(TAU * k / 12.0)) * r * 1.5
-			var ok := true
-			for o in [Vector3.ZERO, Vector3(0, 0, -4), Vector3(0, 0, 2), Vector3(4, 0, 0), Vector3(-4, 0, 0)]:
-				var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(at + o + Vector3.UP * 12, at + o + Vector3.DOWN * 3, Cfg.L_WORLD | Cfg.L_PILE | Cfg.L_BUILD))
-				if hit.is_empty() or absf((hit["position"] as Vector3).y) > 0.15:
-					ok = false
-					break
-			if ok:
-				return at
-	w("NO FREE GROUND near %s" % home)
-	return home
-
-
-func put_outlet(at: Vector3, land: Vector3, into: Node3D) -> void:
-	var h := hose()
-	h.call("take_down")
-	(world().get("player") as Node3D).global_position = at + Vector3(0, 0.2, 2)
-	ready_vac()
-	await sleep(0.5)
-	var out: Node3D = h.call("_make_outlet")
-	h.set("outlet", out)
-	out.global_position = at
-	out.call("aim", land, into)
-	out.call("snap_head")
-	h.call("_remember")
-	h.call("_connect_rope")
-	h.set("state", 2)
-	ready_vac()
 
 
 func bucket_near(at: Vector3) -> Node3D:
@@ -225,30 +152,10 @@ func full_hatch() -> void:
 	await meet("hatch full done")
 
 
-func meet(word: String) -> void:
-	w("@" + word)
-	await wait_for("guest" if role == "host" else "host", "@" + word, 60.0)
-
-
 func _ready() -> void:
-	role = OS.get_environment("MP_SELFTEST")
-	dir = OS.get_environment("MP_SYNC")
-	o = FileAccess.open(dir + "/vachay_" + role + ".txt", FileAccess.WRITE)
-	await sleep(4.0)
-	SaveManager.block_save = true
-	if role == "host":
-		mp.host(PORT)
-		await sleep(1.0)
-		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
-		Loading.enter_scene("res://scenes/main.tscn")
-	else:
-		await wait_for("host", "ready", 200.0)
-		mp.join("127.0.0.1", PORT)
-	var t := 0.0
-	while t < 200.0 and not (mp.world_sync != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
-		await sleep(0.5)
-		t += 0.5
-		SaveManager.block_save = true
+	log_name = "vachay"
+	plain = true
+	var t := await enter(7796, "ready", 200.0)
 	w("ready after %ss" % t)
 	if role == "host":
 		await wait_for("guest", "ready", 200.0)

@@ -218,7 +218,7 @@ func on_piece(key: String, id: int, i: int, n: int, raw_size: int, piece: Packed
 		if not got.has(k):
 			return
 		packed.append_array(got[k])
-	var strokes: Variant = bytes_to_var(packed.decompress(raw_size, FileAccess.COMPRESSION_ZSTD))
+	var strokes: Variant = mp.unpack(packed, raw_size, MAX_RAW)
 	if strokes is Dictionary:
 		var at := _board_at(key)
 		if at == null:

@@ -190,17 +190,10 @@ static func _static_of(cls: Variant, key: String, method: String) -> Variant:
 
 static var _yard_clock: Variant = false   # false = not looked up yet
 
-static func _game_class(name: String) -> Variant:
-	for c in ProjectSettings.get_global_class_list():
-		if String(c.get("class", "")) == name:
-			return load(String(c.get("path", "")))
-	return null
-
-
 # the game's own clock (YardClock.seconds()), or ours where a build has none
-static func _yard_now() -> float:
+func _yard_now() -> float:
 	if typeof(_yard_clock) == TYPE_BOOL:
-		_yard_clock = _game_class("YardClock")
+		_yard_clock = mp._game_class("YardClock")
 	if _yard_clock != null and _static_of(_yard_clock, "YardClock", "seconds") != null:
 		return float(_yard_clock.call("seconds"))
 	return float(Time.get_ticks_msec()) / 1000.0
@@ -1630,8 +1623,8 @@ func _container_near(n: Node3D) -> bool:
 	var at := n.global_position
 	for cid in _by_id:
 		var c: Variant = _by_id[cid]
-		if c != n and is_instance_valid(c) and _is_a(c, "HayContainer") and c.is_inside_tree() \
-		and c.global_position.distance_to(at) <= CONTAINER_NEAR:
+		if c != n and is_instance_valid(c) and c.is_inside_tree() \
+		and c.global_position.distance_to(at) <= CONTAINER_NEAR and _is_a(c, "HayContainer"):
 			return true
 	return false
 
@@ -1747,19 +1740,24 @@ func _send_moves(due: Array, now: int) -> void:
 var _fly_t := 0.0
 var _told_flight := {}   # mp id -> [transform, speed, spin, moves still to send in any case], as last sent
 
-# In flight, and where the others work out by themselves that it is.
-func _flies_as_told(id: int, it: Node3D, at: Transform3D, wait_ms: int) -> bool:
-	var told: Array = _told_flight.get(id, [])
+# Not where the others work out by themselves that it is.
+func _off_path(it: Node3D, at: Transform3D, told: Array, wait_ms: int) -> bool:
 	var speed := _speed_of(it)
-	# slower than this it tumbles on the ground
-	if told.is_empty() or speed.length_squared() < 1.0 or it.call("is_held"):
-		_told_flight.erase(id)
-		return false
 	var there := _flown_on(it, told[0], told[1], told[2], wait_ms / 1000.0)
 	var off := at.origin - there.origin
 	off -= speed * clampf(off.dot(speed) / speed.length_squared(), -FLY_STEP, FLY_STEP)
-	if off.length_squared() > FLY_OFF_M * FLY_OFF_M \
-			or there.basis.get_rotation_quaternion().angle_to(at.basis.get_rotation_quaternion()) > FLY_OFF_TURN:
+	return off.length_squared() > FLY_OFF_M * FLY_OFF_M \
+		or there.basis.get_rotation_quaternion().angle_to(at.basis.get_rotation_quaternion()) > FLY_OFF_TURN
+
+
+# In flight on the path the others know.
+func _flies_as_told(id: int, it: Node3D, at: Transform3D, wait_ms: int) -> bool:
+	var told: Array = _told_flight.get(id, [])
+	# slower than this it tumbles on the ground
+	if told.is_empty() or _speed_of(it).length_squared() < 1.0 or it.call("is_held"):
+		_told_flight.erase(id)
+		return false
+	if _off_path(it, at, told, wait_ms):
 		told[3] = FLY_REPEAT + 1
 		return false
 	return told[3] <= 0 and wait_ms < FLY_AGAIN_MS
@@ -1777,9 +1775,13 @@ func _flight_tick() -> void:
 		if not is_instance_valid(it) or not _mine(id) or not it.is_inside_tree() or _speed_of(it).length_squared() < 1.0:
 			_told_flight.erase(id)
 			continue
-		var left: int = _told_flight[id][3]
-		if left <= 0 and not _flies_as_told(id, it, it.global_transform, now - int(_sent_at.get(id, now))) \
-				and _told_flight.has(id) and _told_flight[id][3] > 0:
+		var told: Array = _told_flight[id]
+		if told[3] > 0:
+			continue
+		if it.call("is_held"):
+			_told_flight.erase(id)
+		elif _off_path(it, it.global_transform, told, now - int(_sent_at.get(id, now))):
+			told[3] = FLY_REPEAT + 1
 			due.append([0.0, id, it.global_transform])
 	_send_moves(due, now)
 
@@ -2578,7 +2580,7 @@ func _watch_hatches() -> void:
 				h.set("_state", 0)
 	for id in _by_id.keys():
 		var it: Variant = _by_id[id]
-		if not is_instance_valid(it) or not _is_a(it, "HayContainer") or not _mine(id):
+		if not is_instance_valid(it) or not _mine(id) or not _is_a(it, "HayContainer"):
 			continue
 		var hatch: Variant = it.get("docked_in")
 		var docked: bool = is_instance_valid(hatch)

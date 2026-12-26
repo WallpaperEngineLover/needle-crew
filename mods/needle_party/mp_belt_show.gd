@@ -49,8 +49,6 @@ class Group:
 	var gi := 0                  # index in _order (and in the flat group arrays)
 	var key := 0
 	var kind := 0
-	var lvl := 0
-	var sh := false
 	var parts: Array = []        # [{mesh, local (part local, no rest/scale), shape: bool, idx: part in its level}]
 	var np := 0
 	var mms: Array[MultiMesh] = []
@@ -92,7 +90,6 @@ class Belt:
 
 # The hidden belts in 16 m cells (x/z): the view test per cell first, per belt only on a cell's edge.
 class Cell:
-	var key := Vector2i.ZERO
 	var mid := Vector3.ZERO
 	var rad := 0.0
 	var lo := Vector3.ZERO       # box of its belts with room for what is on them (our MultiMeshes' bounds)
@@ -850,7 +847,6 @@ func _cell_move(b: Belt) -> void:
 	var c: Cell = _cellmap.get(k)
 	if c == null:
 		c = Cell.new()
-		c.key = k
 		_cellmap[k] = c
 		_cells.append(c)
 	c.bis.append(b.bi)
@@ -1622,8 +1618,6 @@ func _group(kind: int, lvl: int, sh: bool) -> Group:
 	g = Group.new()
 	g.key = key
 	g.kind = kind
-	g.lvl = lvl
-	g.sh = sh
 	for p in level.size():
 		var part: Variant = level[p]
 		if not (part is Dictionary) or not (part.get("mesh") is Mesh):
@@ -1874,7 +1868,7 @@ func _set_fault(why: String) -> void:
 
 # the game classes this needs, by name; "" or the reason
 func _resolve() -> String:
-	_batch = _cls("BeltRunBatch")
+	_batch = mp._game_class("BeltRunBatch")
 	if _batch == null:
 		return "no BeltRunBatch"
 	for m in BATCH_API:
@@ -1882,10 +1876,10 @@ func _resolve() -> String:
 			return "BeltRunBatch.%s missing" % m
 	if not (_batch as Script).has_script_method("picture_of"):
 		return "BeltRunBatch.picture_of missing"
-	_pool = _cls("BeltRecordPool")
-	_shadow = _cls("CargoShadow")
+	_pool = mp._game_class("BeltRecordPool")
+	_shadow = mp._game_class("CargoShadow")
 	_cfg = get_node_or_null("/root/Cfg")
-	var sl: Variant = _cls("ShadowLod")
+	var sl: Variant = mp._game_class("ShadowLod")
 	var cm: Dictionary = (sl as Script).get_script_constant_map() if sl != null else {}
 	_size_gain = float(cm.get("SIZE_GAIN", 0.0))
 	_hold = float(cm.get("HOLD", 1.0))
@@ -1893,19 +1887,6 @@ func _resolve() -> String:
 	_cargo_r = float(bm.get("CARGO_RADIUS", 0.45))
 	_far_cut = float(bm.get("FAR_CUT", 0.6))
 	return ""
-
-
-var _classes := {}
-
-func _cls(name: String) -> Variant:
-	if not _classes.has(name):
-		_classes[name] = null
-		for c in ProjectSettings.get_global_class_list():
-			if c is Dictionary and String(c.get("class", "")) == name:
-				var s: Variant = load(String(c.get("path", "")))
-				_classes[name] = s if s is Script else null
-				break
-	return _classes[name]
 
 
 func _player() -> Node3D:
