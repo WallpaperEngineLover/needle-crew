@@ -106,6 +106,12 @@ var _cost := PackedInt32Array()
 var _cost_i := 0
 var _us_frame := 0
 var _way := PackedFloat32Array([0, 0, 0, 0, 0])
+var snap_log: Array = []     # the first rows put somewhere at once (test tools): what was known then
+
+func _snap_note(r: Rec, q: int, prev: float, ns: float, nv: float, nr: float, t0: float, now: float, aim: float, to: float) -> void:
+	if snap_log.size() < 400:
+		snap_log.append("%s q=%d len=%.1f drawn=%.2f host=%.2f v=%.2f room=%.2f state=%.0fms ago aim=%.2f in %.0fms last word %.0fms ago" % [
+			r.key, q, r.length, prev, ns, nv, nr, now - t0, aim, to - now, now - r.t0])
 
 
 func _ready() -> void:
@@ -493,6 +499,7 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 			e0[j] = _way[3]
 			if _way[4] > 0.0:
 				snapped += 1
+				_snap_note(r, nseq[j], prev, ns, nv, nr, t0, now, aim_s[kk] if has else NAN, to)
 			else:
 				eased += 1
 		elif not is_nan(prev):
@@ -596,6 +603,7 @@ func _put_same(r: Rec, want_k: PackedInt32Array, ss: PackedFloat32Array, vs: Pac
 			e0[j] = _way[3]
 			if _way[4] > 0.0:
 				snapped += 1
+				_snap_note(r, r.seq[j], prev, ns, nv, nr, t0, now, aim_s[kk] if known else NAN, to)
 			else:
 				eased += 1
 			continue

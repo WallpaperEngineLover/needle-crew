@@ -24,11 +24,12 @@ const SPOTS := [Vector3(1, 2, -28), Vector3(12, 2, -41), Vector3(37, 2, -33), Ve
 # [tag, {belts_sync var: value}, max_fps]; NET = the line of the 9 December session (late95 ~345 ms)
 const NET := [60, 900, 380]
 const ROUNDS := [
-	["glide_40fps", {}, 40],
 	["before_40fps", {"st_glide": false}, 40],
+	["glide_40fps", {}, 40],
 	["glide_40fps_bad_line", {"st_net": NET}, 40],
 	["before_40fps_bad_line", {"st_glide": false, "st_net": NET}, 40],
 	["glide_full_fps", {}, 0],
+	["before_full_fps", {"st_glide": false}, 0],
 ]
 const DEFAULTS := {"st_glide": true, "st_net": [], "st_ins_now": false, "st_ins_step": false, "st_defer": 0, "st_pick_off": 0.06, "st_slack": 0.15}
 
@@ -207,6 +208,8 @@ func host_eye() -> void:
 
 func measure(tag: String) -> void:
 	_go_reset()
+	if _tab != null and is_instance_valid(_tab):
+		(_tab.get("snap_log") as Array).clear()
 	var c0 := counters()
 	_why_reset()
 	var center := player().global_position
@@ -270,6 +273,12 @@ func measure(tag: String) -> void:
 	var sn: int = c1["snapped"] - c0["snapped"]
 	_why_line(tag)
 	_go_line(tag)
+	if _tab != null and is_instance_valid(_tab):
+		var sl: Array = _tab.get("snap_log")
+		for i in mini(sl.size(), 400):
+			if i % maxi(sl.size() / 12, 1) == 0:
+				w("  SNAP %s" % sl[i])
+		w("  SNAPS noted: %d, queue %d, gap told %d" % [sl.size(), (bs().get("_sw_queue") as Array).size(), int((bs().get("_motion") as RefCounted).get("_gap"))])
 	w("ROUND %s: fps=%.0f worst_frame_ms=%.0f rows=%d frames=%d stood=%.1f%% jump=%.1f%% back=%.2f%% | reput_near=%d behind=%d over20cm=%d mean_cm=%.1f snapped=%.1f%% blinks=%d late95=%.0f buf=%.0f" % [
 		tag, frames / secs, worst_frame / 1000.0, n_rows, n, 100.0 * stood / maxi(n, 1), 100.0 * jump / maxi(n, 1),
 		100.0 * back / maxi(n, 1), dn, c1["behind"] - c0["behind"], c1["far"] - c0["far"],
@@ -373,9 +382,21 @@ func _ready() -> void:
 		while tg < 400.0 and not has_line("guest", "standing at"):
 			await sleep(1.0)
 			tg += 1.0
+		# (measuring the host at the same time as the guest slows the host down: after the guest's rounds)
+		var lv := [0, 0, 0, 0]
+		var kb := PackedFloat32Array()
+		var fp := PackedFloat32Array()
+		while tg < 900.0 and not has_line("guest", "rounds over"):
+			await sleep(1.0)
+			tg += 1.0
+			if not alive():
+				break
+			var hb: Dictionary = bs().call("replay_stats")
+			lv[clampi(int(hb.get("st_level", 0)), 0, 3)] += 1
+			kb.append(float(hb.get("st_rate_kbs", 0.0)))
+			fp.append(Engine.get_frames_per_second())
+		w("host stream: kB/s p50/p90=%.0f/%.0f, seconds at level 0..3: %s, fps p50/p10=%.0f/%.0f" % [_pct_of(kb, 0.5), _pct_of(kb, 0.9), str(lv), _pct_of(fp, 0.5), _pct_of(fp, 0.1)])
 		await host_eye()
-		var hb: Dictionary = bs().call("replay_stats")
-		w("host stream: %s kB/s, level %s" % [hb.get("st_rate_kbs"), hb.get("st_level")])
 		await wait_for_guest()
 		get_tree().quit()
 		return
@@ -418,6 +439,11 @@ func _ready() -> void:
 		for k in DEFAULTS:
 			b.set(k, DEFAULTS[k])
 	Engine.max_fps = 0
+	w("rounds over")
+	var th := 0.0
+	while th < 60.0 and not has_line("host", "EYE host"):
+		await sleep(1.0)
+		th += 1.0
 	w("guest done")
 	await sleep(3.0)
 	get_tree().quit()

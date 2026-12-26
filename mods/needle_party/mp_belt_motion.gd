@@ -178,7 +178,7 @@ static func way(ns: float, nv: float, nr: float, t0: float, now: float, prev: fl
 	if gap > 0.0:
 		var usual := maxf(nv, (aim - ns) / maxf((to - t0) * 0.001, 0.02))
 		out[0] = s
-		out[1] = minf(gap / h, usual * 2.0 + 1.0)   # catching up, but never a flash
+		out[1] = minf(gap / h, usual * 1.6 + 0.3)   # catching up, but never a flash
 		out[2] = gap + more
 	elif more > 0.0 or aim > ns + 0.01 or gap > -BACK_M:
 		out[0] = s   # a bit ahead of a row that moves: waits for it

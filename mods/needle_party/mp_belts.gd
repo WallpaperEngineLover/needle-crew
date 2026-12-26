@@ -2946,7 +2946,10 @@ func _sw_tick() -> void:
 		if split:
 			var due := float(_sw_rest[9]) if _sw_rest.size() > 9 else (float(_sw_queue[0][0]) if not _sw_queue.is_empty() else disp)
 			var lag := disp - due
-			_sw_budget = st_apply_us if lag <= ST_LAG_OK else int(st_apply_us * minf(lag / ST_LAG_OK, 4.0))
+			# (issue #14; NEEDLE PARTY 1.3.2, F62) the budget is per frame and was measured on a fast PC: one with
+			# fewer frames a second gets the same word work per second
+			var base := int(st_apply_us * clampf(_sw_frame_avg / 10000.0, 1.0, 5.0)) if st_glide else st_apply_us
+			_sw_budget = base if lag <= ST_LAG_OK else int(base * minf(lag / ST_LAG_OK, 4.0))
 		if not _sw_rest.is_empty():
 			_sw_behind = not split and not _sw_queue.is_empty() and float(_sw_queue[0][0]) <= disp
 			_sw_apply_rest(_sw_rest)
@@ -3158,8 +3161,10 @@ var _sw_buf_n := 0
 
 func _sw_buffer(late: float) -> void:
 	_sw_late.append(late)
-	if _sw_late.size() > 600:
-		_sw_late = _sw_late.slice(_sw_late.size() - 600)
+	# about 10 s of words (20 a second now), so a join's or a freeze's hitch is forgotten as soon as before
+	var most := 200 if st_glide else 600
+	if _sw_late.size() > most:
+		_sw_late = _sw_late.slice(_sw_late.size() - most)
 	var ls := _sw_late.duplicate()
 	ls.sort()
 	# st_buf_pct < 0: adaptive: p99 on a jittery link (p99 - p50 over ST_JITTER_MS), else p95.
