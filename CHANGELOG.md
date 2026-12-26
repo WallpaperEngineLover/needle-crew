@@ -1,6 +1,16 @@
 # Changelog (NEEDLE CREW)
 
 ## 1.0.11 (not released yet)
+- Fixed: hay and items on belts moved a little, stood and jumped for a guest (issue #14). A guest worked
+  out by itself how far a row goes until the host's next update. In a queue that ran out early, so the
+  row stood, and the next update made it jump. Guests now show belts a little later than the host
+  (about 0.2 s, more on a bad line) and so mostly know where a row goes next: it glides there, over
+  several belts at once. The guest's belt clock no longer leaps when an update comes quicker than
+  usual. Measured in a big factory with a guest at 40 fps, per 100 s of moving hay: stops 94 -> 12,
+  leaps 184 -> 17; on a bad line stops 111 -> 24, leaps 205 -> 24. Everybody needs this version (protocol 22).
+- The host sends belts 20 times a second at most (it was up to once a frame), and Steam may send
+  twice as much per second to a player (512 KB/s, as NEEDLE PARTY 1.3.4 does).
+- The mod waits for the game's factory step before it changes belt rows (as NEEDLE PARTY 1.3.2 does).
 - Fixed: pressing F8 (RESYNC) more than once crashed the guests' games, which looked like them being
   disconnected. A second world arrived while the first was still loading. A guest now finishes loading
   first and then enters the newest world, also after a new pile. The old yard stands still

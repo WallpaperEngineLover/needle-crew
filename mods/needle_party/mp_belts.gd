@@ -1679,7 +1679,8 @@ const ST_LOCAL_SEQ := 1500000000 # guest: row numbers from here on are our own c
 # compares what we show with what the host sent, and on a fault switches replay off for the
 # session (np_stream_clear, the normal belts again, the next words put them right), with one log
 # line saying why. A missing or changed method: the normal belts from the start.
-const REPLAY_BUILDS := ["26646592"]
+# 27537364: the game update of 20 December 2026, two runs of dev/mp_lagtest.gd and one of mp_belttest.gd
+const REPLAY_BUILDS := ["26646592", "27537364"]
 const ST_BUILD_WAIT_MS := 15000  # the build id not known after this long: taken as untested
 const ST_PROBATION_MS := 300000
 # what replay calls on a belt core (and on the script's BeltRun), with its number of arguments
@@ -2141,9 +2142,14 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 		_st_lists(pid, ps, now)
 	# far belts and the 2 s refresh of each near belt go by 50 ms windows
 	var win := now / 50
-	var new_win := win != int(ps.get("win", -1))
+	# (issue #14) every window since the last word, not only the one we are in: with a word every 50 ms or
+	# more (a slow host: much more) some were passed over, and with them the far belts of that window, near
+	# belts' fixed fields and the 2 s list that also tells the guest we are still there
+	var last_win := int(ps.get("win", win - 1))
 	ps["win"] = win
-	var slot := posmod(win, ST_FAR_WORDS)
+	var slots := {}
+	for wn in range(maxi(last_win + 1, win - ST_FAR_WORDS + 1), win + 1):
+		slots[posmod(wn, ST_FAR_WORDS)] = true
 	var ints := PackedInt32Array()
 	var ss := PackedFloat32Array()
 	var vs := PackedFloat32Array()
@@ -2163,13 +2169,18 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 		_st_buf.resize(10)
 	var fl: Array = ps["far"]
 	var lvl := int(ps["lvl"])
-	if new_win and slot == 0:
+	if slots.has(0):
 		ps["cyc"] = int(ps["cyc"]) + 1
 	var cyc := int(ps["cyc"])
 	var far_due := lvl == 0 or (lvl < 3 and cyc % 2 == 0) or cyc % 4 == 0
 	var far_keep := ST_KEEP_FAR if lvl == 0 else (4.6 if lvl < 3 else 8.6)
 	var last: Dictionary = ps["last"]
-	var lists: Array = [ps["near"], fl[slot] if new_win and far_due and fl.size() > slot else []]
+	var far_now: Array = []
+	if far_due:
+		for sl in slots:
+			if fl.size() > sl:
+				far_now.append_array(fl[sl])
+	var lists: Array = [ps["near"], far_now]
 	for li in 2:
 		var far := li == 1
 		for e in lists[li]:
@@ -2178,7 +2189,7 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 				continue
 			var kid := int(e[1])
 			# a near belt gets its fixed fields again in its own window of the 2 s round
-			var again := far or (new_win and posmod(kid, ST_FAR_WORDS) == slot)
+			var again := far or slots.has(posmod(kid, ST_FAR_WORDS))
 			var run: Variant = p.run
 			var n := int(run.count())
 			if n == 0:
@@ -2369,7 +2380,7 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 				var stv: Variant = run.state_of(i)
 				if stv is Dictionary and not (stv as Dictionary).is_empty():
 					states[seqs[k]] = stv
-	var nz_due := new_win and slot == 0
+	var nz_due := slots.has(0)
 	if ints.is_empty() and bd.is_empty() and not nz_due:
 		return
 	var w := int(ps["w"]) + 1
