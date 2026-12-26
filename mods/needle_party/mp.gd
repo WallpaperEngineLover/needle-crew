@@ -8,7 +8,7 @@ const VERSION := "1.0.11"  # NEEDLE CREW, based on NEEDLE PARTY 1.3.5; other ver
 # Raise whenever what travels between PCs changes, also between test builds of one version.
 # Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
 # older guest's _rx_hello lands on another method and the version check never runs.
-const PROTOCOL := 28
+const PROTOCOL := 29
 const WIRE_VERSION := "crew-" + VERSION + "p%d" % PROTOCOL
 const CREDIT := "NEEDLE CREW, based on NEEDLE PARTY by Luna and Lolfa"
 const MAX_PEERS := 8  # players in a session, host included (Steam counts the same way)
@@ -1695,10 +1695,13 @@ func _rx_market_sale(sold: Dictionary, ever: Array, flat_ever: Array) -> void:
 # One of the yard's side tables (paint, power tags, routes, clocks, plugs,
 # blueprint groups) changed; see mp_tables.gd.
 @rpc("any_peer", "call_remote", "reliable", 0)
-func _rx_table(table: String, data: Dictionary) -> void:
+func _rx_table(table: String, packed: PackedByteArray, raw_size: int) -> void:
 	if not _in_step():
 		return
 	var _t0_perf := Time.get_ticks_usec()
+	var data: Variant = unpack(packed, raw_size)
+	if not data is Dictionary:
+		return
 	_trace("market" if table == "market" else "table " + table, data.size())
 	if world_sync != null and world_sync.tables_sync != null:
 		world_sync.tables_sync.on_table(multiplayer.get_remote_sender_id(), table, data)

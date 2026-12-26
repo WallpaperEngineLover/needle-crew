@@ -64,9 +64,9 @@ func build_keys() -> Array:
 	return out
 
 
-# Into a fresh Day-0 game: the host starts it, the guest joins once the host's log says `up`.
+# Into a fresh Day-0 game, or the save in `slot`: the host starts it, the guest joins once the host's log says `up`.
 # Returns the seconds it took to load.
-func enter(default_port: int, up := "ready", limit := 60.0) -> float:
+func enter(default_port: int, up := "ready", limit := 60.0, slot := 0) -> float:
 	port = int(OS.get_environment("MP_PORT")) if OS.has_environment("MP_PORT") else default_port
 	o = FileAccess.open(dir + "/" + log_name + "_" + role + ".txt", FileAccess.WRITE)
 	await sleep(4.0)
@@ -74,7 +74,10 @@ func enter(default_port: int, up := "ready", limit := 60.0) -> float:
 	if role == "host":
 		mp.host(port)
 		await sleep(1.0)
-		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
+		if slot > 0:
+			SaveManager.begin_load(slot)
+		else:
+			SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
 		Loading.enter_scene("res://scenes/main.tscn")
 	else:
 		await wait_for("host", up, limit)

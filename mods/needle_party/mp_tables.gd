@@ -324,10 +324,15 @@ func send_changes() -> void:
 		# a row whose building does not stand on the other side yet is dropped there
 		mp.world_sync.flush_builds_now()
 		if mp.is_host:
-			mp._rx_table.rpc(name, d)
+			_tell_guests(name, d)
 		else:
 			_own_sent[name] = [h, Time.get_ticks_msec()]
-			mp.to_host(&"_rx_table", [name, d])
+			mp.to_host(&"_rx_table", [name] + mp.pack(d))
+
+
+func _tell_guests(name: String, d: Dictionary, pid := 0) -> void:
+	var packed: Array = mp.pack(d)
+	mp._rx_table.rpc_id(pid, name, packed[0], packed[1])
 
 
 # The small tables the players edit by hand: what went where, in the log.
@@ -356,7 +361,7 @@ func send_all(pid: int, names: Array = TABLES) -> void:
 	for name in names:
 		var d: Variant = _dict_of(name)
 		if d != null:
-			mp._rx_table.rpc_id(pid, name, d)
+			_tell_guests(name, d, pid)
 
 
 # A machine taken down takes its rows out of these tables. When another player's change builds it
@@ -645,7 +650,7 @@ func _settle(sender: int, name: String, data: Dictionary) -> void:
 	else:
 		_hash[name] = data.hash()
 	if mp.is_host and sender != 1:
-		mp._rx_table.rpc(name, now if now is Dictionary else data)
+		_tell_guests(name, now if now is Dictionary else data)
 
 
 # Clocks are read in without a reset (see on_table). A machine set back to 100% somewhere

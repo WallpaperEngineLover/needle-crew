@@ -1,7 +1,7 @@
 # Changelog (NEEDLE CREW)
 
 ## 1.0.11 (not released yet)
-Every player needs this version (protocol 28).
+Every player needs this version (protocol 29).
 - Fixed: **belt lines and pipes a guest built disappeared, and sometimes came back a minute later.** When
   one piece of a line was taken out or swapped (a splitter put into it is enough), every other PC took
   down the whole line. If that was the host's, the building check later removed it for the guest as well.
@@ -16,6 +16,8 @@ Every player needs this version (protocol 28).
 - Thrown items fly smoothly for the other players. The host sends the throw, both sides work out the same
   flight from it, and a new message only comes when the item hits something. A lost or late message no
   longer stops it in the air, and a correction fades in instead of a jump.
+- Fixed: hay that lands on a belt stopped in the air for a guest and then jumped about 0.6 m onto the belt. It
+  flies on until it lies there.
 - Fixed: what a guest carried or had thrown when it left the session jumped back for the others, by up to
   9 m, and hung in the air for a moment. It falls from where it was.
 - Fixed: joining a friend out of your own yard threw away what you did there since the last save, also when
@@ -61,6 +63,8 @@ Every player needs this version (protocol 28).
   values and digging are packed, money and statistics only go out when they changed, items nobody is
   within 35 m of are sent less often. A full silo's list no longer goes out at every wad, a machine's
   refresh leaves out what has arrived already, and a belt says only which items came and went.
+- The market prices and the yard's other lists (paint, power tags, routes) are sent packed: 12.5 KB of prices every few
+  seconds are 0.8 KB now.
 - Less stutter when another player takes a belt line down or changes it (up to 79 ms, now 23): its
   pieces go in one step.
 - Fixed: straw in the air came late over Steam. A lost message held up all the ones after it.

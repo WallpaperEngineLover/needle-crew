@@ -1278,7 +1278,7 @@ func _process(delta: float) -> void:
 func _process_inner(delta: float) -> void:
 	_smooth(delta)
 	_settle_sinking(delta)
-	_rp_wait_tick()
+	_rp_wait_tick(delta)
 	_held_t += delta
 	if _held_t >= HELD_TICK:
 		_held_t = 0.0
@@ -1526,7 +1526,7 @@ func _smooth(delta: float) -> void:
 		var want: Transform3D = _goal[id]
 		if _track.has(id):
 			_place(it, _on_track(id, _track[id], now, delta))
-			if now - float(_track[id].back()[0]) - float(_clock_off.get(int(_owner.get(id, 0)), 0.0)) > BEHIND_MAX_MS * 2.0:
+			if _owner_ms(id, now) - float(_track[id].back()[0]) > BEHIND_MAX_MS * 2.0:
 				done.append(id)
 			continue
 		var step: Transform3D = it.global_transform.interpolate_with(want, f)
@@ -1916,21 +1916,22 @@ func on_boarded(ids: PackedInt64Array) -> void:
 		if _mine(id):
 			continue
 		var it: Variant = _by_id.get(id)
+		# a picture of it stays until its row is on our belt: mp_belts plays the host's words back
+		# a little later. Far from our player belts get a word every 2 s, there it goes at once.
+		var waits: bool = rp and is_instance_valid(it) and not _rp_shown.has(id) and not _far_from_me(it)
+		var way := _way_to_belt(id, it) if waits else []
 		_gone(id, it, "belt_eaten")
 		_forget(id)
 		if not is_instance_valid(it):
 			continue
-		if rp:
-			# a picture of it stays until its row is on our belt: mp_belts plays the host's words back
-			# a little later. Far from our player belts get a word every 2 s, there it goes at once.
-			if _rp_shown.has(id) or _far_from_me(it):
-				_rp_shown.erase(id)
-				_remove_copy(it)
-			else:
-				var g := _row_wait_ghost(it)
-				_remove_copy(it)
-				if g != null:
-					_rp_wait[g] = [id, Time.get_ticks_msec()]
+		if waits:
+			var g := _row_wait_ghost(it)
+			_remove_copy(it)
+			if g != null:
+				_rp_wait[g] = [id, Time.get_ticks_msec(), way]
+		elif rp:
+			_rp_shown.erase(id)
+			_remove_copy(it)
 		elif not _sink_onto_belt(it):
 			_remove_copy(it)
 
@@ -1938,7 +1939,7 @@ func on_boarded(ids: PackedInt64Array) -> void:
 # items the host's belt took, waiting for their rows here; rows that came first
 const RP_WAIT_MS := 700   # a near belt's row shows within ~0.3 s even at 100 ms lag
 const RP_NEAR_M := 40.0
-var _rp_wait := {}   # its picture (_row_wait_ghost) -> [mp id, msec]
+var _rp_wait := {}   # its picture (_row_wait_ghost) -> [mp id, msec, _way_to_belt]
 var _rp_shown := {}  # mp id -> msec
 
 func _belt_replay() -> bool:
@@ -1975,6 +1976,35 @@ func _row_wait_ghost(it: Node3D) -> Node3D:
 	return g
 
 
+# Our copy trails the host's, so it is still in the air when the belt there takes it: the rest of its
+# flight, and last where it lies on the belt.
+const WAY_STEP_MS := 20.0
+
+func _way_to_belt(id: int, it: Node3D) -> Array:
+	var way: Array = [it.global_transform]
+	if _track.has(id) and _shown_at.has(id):
+		var at: float = _shown_at[id]
+		var taken := _owner_ms(id, Time.get_ticks_msec())
+		var off: Vector3 = _apart.get(id, Vector3.ZERO)
+		for k in range(1, ceili(clampf(taken - at, 0.0, BEHIND_MAX_MS) / WAY_STEP_MS) + 1):
+			var xf := _path_at(id, _track[id], at + k * WAY_STEP_MS)
+			xf.origin += off * exp(-k * WAY_STEP_MS / 1000.0 * APART_FADE)
+			way.append(xf)
+	# the word can be late, then the flight goes on through the belt
+	var out: Array = []
+	for n in range(way.size(), 0, -2):
+		var last: Transform3D = way[n - 1]
+		var deck: Variant = _deck_under(last.origin)
+		if deck == null:
+			continue
+		var met := absf(deck.y - last.origin.y) < 0.1
+		if met or out.is_empty():
+			out = way.slice(0, n) + [Transform3D(last.basis, deck)]
+		if met:
+			break
+	return out
+
+
 func _far_from_me(n: Node3D) -> bool:
 	var me: Variant = _player()
 	if me == null or not n.is_inside_tree():
@@ -1982,7 +2012,7 @@ func _far_from_me(n: Node3D) -> bool:
 	return me.global_position.distance_to(n.global_position) > RP_NEAR_M
 
 
-func _rp_wait_tick() -> void:
+func _rp_wait_tick(delta: float) -> void:
 	if _rp_wait.is_empty() and _rp_shown.is_empty():
 		return
 	var now := Time.get_ticks_msec()
@@ -1992,6 +2022,13 @@ func _rp_wait_tick() -> void:
 		elif now - int(_rp_wait[it][1]) > RP_WAIT_MS:
 			_rp_wait.erase(it)
 			it.queue_free()
+		elif not _rp_wait[it][2].is_empty():
+			var way: Array = _rp_wait[it][2]
+			var into: float = (now - int(_rp_wait[it][1])) / WAY_STEP_MS
+			if into < way.size() - 2:
+				it.global_transform = way[int(into)].interpolate_with(way[int(into) + 1], fmod(into, 1.0))
+			else:
+				it.global_position = it.global_position.lerp(way.back().origin, 1.0 - exp(-14.0 * delta))
 	for id in _rp_shown.keys():
 		if now - int(_rp_shown[id]) > RP_WAIT_MS:
 			_rp_shown.erase(id)
@@ -2018,6 +2055,7 @@ func _sink_onto_belt(it: Node3D) -> bool:
 
 # The deck point under `at` when it lies over a belt (within its width, a little above it).
 func _deck_under(at: Vector3) -> Variant:
+	var best := INF
 	for p in BeltPath._live:
 		if not is_instance_valid(p) or not p.is_inside_tree() or not p.has_method("_nearest"):
 			continue
@@ -2030,9 +2068,9 @@ func _deck_under(at: Vector3) -> Variant:
 		if s < 0.0 or s > float(p.call("path_length")) + 0.1:
 			continue
 		var lift := float(n.get("lift", 9.0))
-		if absf(float(n.get("side", 9.0))) <= 0.75 and lift > -0.25 and lift < 1.6:
-			return at - Vector3.UP * maxf(lift - 0.25, 0.0)
-	return null
+		if absf(float(n.get("side", 9.0))) <= 0.75 and lift > -0.25 and lift < 1.6 and absf(lift) < absf(best):
+			best = lift
+	return at + Vector3.UP * (clampf(best, 0.0, 0.25) - best) if best != INF else null
 
 
 func _settle_sinking(delta: float) -> void:
@@ -2131,13 +2169,17 @@ func on_move(sender: int, stamp: int, rows: PackedByteArray) -> void:
 		_goal[id] = to
 
 
+func _owner_ms(id: int, now: float) -> float:
+	return now - float(_clock_off.get(int(_owner.get(id, 0)), 0.0))
+
+
 # Where a copy is on its way at this moment, by its owner's clock.
 func _on_track(id: int, list: Array, now: float, delta: float) -> Transform3D:
 	# nothing comes while an item flies as told: that is no slow line
 	var gap := float(list.back()[0]) - float(list[-2][0]) if list[-2][2] == Vector3.ZERO else 0.0
 	var behind := move_toward(float(_behind.get(id, BEHIND_MS)), clampf(gap * 1.3, BEHIND_MS, BEHIND_MAX_MS), delta * 1000.0 * BEHIND_RATE)
 	_behind[id] = behind
-	var at := now - float(_clock_off.get(int(_owner.get(id, 0)), 0.0)) - behind
+	var at := _owner_ms(id, now) - behind
 	# its game may stand still: no further than this without a word from there
 	at = minf(at, _heard.get(int(_owner.get(id, 0)), 0.0) + COAST_MS)
 	var to := _path_at(id, list, at)
