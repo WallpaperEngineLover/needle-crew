@@ -363,10 +363,23 @@ func _splitters() -> Array:
 func _player_spots() -> Array:
 	var ws: Node = mp.world_sync
 	var out: Array = ws.watcher_spots() if is_instance_valid(ws) else []
-	var me: Variant = world.get("player") if is_instance_valid(world) else null
-	if is_instance_valid(me):
-		out.append((me as Node3D).global_position)
+	var me: Variant = _me_at()
+	if me != null:
+		out.append(me)
 	return out
+
+
+# where our own player is; null: nowhere
+func _me_at() -> Variant:
+	var me: Variant = world.get("player") if is_instance_valid(world) else null
+	return (me as Node3D).global_position if is_instance_valid(me) else null
+
+
+static func _line_box(line: Variant, grow: float) -> AABB:
+	var box := AABB(line[0], Vector3.ZERO)
+	for p in line:
+		box = box.expand(p)
+	return box.grow(grow)
 
 
 const APPLY_NOW_M := 25.0   # guest: belt words this close to a player are applied at once
@@ -383,10 +396,7 @@ func _near(path: Node, spots: Array, reach := NEAR_M) -> bool:
 	if c is Array and int(c[0]) == line.size():
 		box = c[1]
 	else:
-		box = AABB(line[0], Vector3.ZERO)
-		for p in line:
-			box = box.expand(p)
-		box = box.grow(NEAR_M)
+		box = _line_box(line, NEAR_M)
 		_box[id] = [line.size(), box]
 	if reach != NEAR_M:
 		box = box.grow(reach - NEAR_M)
@@ -405,13 +415,7 @@ func _near_pick(path: Node, at: Vector3) -> bool:
 	var now := Time.get_ticks_msec()
 	if not (c is Array) or now - int(c[0]) > 2000:
 		var line: Variant = path.get("_line")
-		var box: Variant = null
-		if line != null and line.size() >= 2:
-			var bx := AABB(line[0], Vector3.ZERO)
-			for p in line:
-				bx = bx.expand(p)
-			box = bx.grow(ST_PICK_M)
-		c = [now, box]
+		c = [now, _line_box(line, ST_PICK_M) if line != null and line.size() >= 2 else null]
 		_pick_box[id] = c
 		if _pick_box.size() > 20000:
 			_pick_box.clear()
@@ -855,16 +859,13 @@ var _ts_joint := 0  # usec this frame inside _restore's long way, by part (perf 
 var _ts_keep := 0
 var _ts_rename := 0
 var _ts_change := 0
-var _t_phase := 0   # usec this frame, for the perf list (belts.phase / .fast / .slow)
-var _t_fast := 0
-var _t_slow := 0
 
 func _drain(all := false) -> void:
 	if _order.is_empty():
 		return
-	_t_phase = 0
-	_t_fast = 0
-	_t_slow = 0
+	var t_phase := 0
+	var t_fast := 0
+	var t_slow := 0
 	_ts_joint = 0
 	_ts_keep = 0
 	_ts_rename = 0
@@ -891,16 +892,16 @@ func _drain(all := false) -> void:
 		var fw := fast_words
 		_restore(path, e.get("r", []), synced)
 		var te := Time.get_ticks_usec()
-		_t_phase += tr - tq
+		t_phase += tr - tq
 		if fast_words != fw:
-			_t_fast += te - tr
+			t_fast += te - tr
 		else:
-			_t_slow += te - tr
+			t_slow += te - tr
 		applied += 1
 	_order = _order.slice(n)
-	mp.perf("belts.phase", _t_phase)
-	mp.perf("belts.fast", _t_fast)
-	mp.perf("belts.slow", _t_slow)
+	mp.perf("belts.phase", t_phase)
+	mp.perf("belts.fast", t_fast)
+	mp.perf("belts.slow", t_slow)
 	mp.perf("belts.s_joint", _ts_joint)
 	mp.perf("belts.s_keep", _ts_keep)
 	mp.perf("belts.s_rename", _ts_rename)
@@ -1721,7 +1722,7 @@ const ST_END_MARGIN := 0.05      # guest: our core never has a row this close to
 const ST_LOCAL_MS := 3000        # guest: our own catch waits this long for the host's row
 const ST_LOCAL_SEQ := 1500000000 # guest: row numbers from here on are our own catches
 # Game builds belt replay was tested on (Steam build ids). Another build whose belt library still has every
-# method this needs (_sw_api_ok) runs replay ON PROBATION: for the first ST_PROBATION_MS of the session
+# method this needs (mp.missing_in) runs replay ON PROBATION: for the first ST_PROBATION_MS of the session
 # _sw_health compares what we show with what the host sent, and on a fault switches replay off for the
 # session. A missing or changed method: the plain words from the start.
 const REPLAY_BUILDS := ["26646592", "26825799", "27482856", "27537364"]
@@ -1872,15 +1873,7 @@ var _sw_snapped0 := 0        # when this module first read them
 var _sw_counts_at := 0
 var _sw_after := {}          # path id -> the row numbers our core had after our last word for it
 # (script replay) usec this frame per part (perf list belts.sw.*)
-var _us_lost := 0
-var _us_want := 0
-var _us_put := 0
-var _us_fix := 0
-var _us_reput := 0
-var _us_after := 0
-var _us_deck := 0
-var _us_tick := 0
-var _us_misc := 0
+var _us := {"misc": 0, "lost": 0, "want": 0, "put": 0, "fix": 0, "reput": 0, "after": 0, "deck": 0, "tick": 0}
 var _sw_core_last := false   # _sw_belt's last belt: its core was made the host's
 var _sw_stall_us := 0       # usec of our last frame after a hitch (words of the next frame are no samples either)
 var _sw_tick_us := 0
@@ -1913,10 +1906,7 @@ func stream_ask(pid: int, on: bool) -> void:
 		var r: Variant = _any_run()
 		if r == null:
 			return   # the guest asks again in 5 s
-		var miss := _sw_api_ok(r, ST_API_HOST)
-		for m in ["end_held", "stepped_tick", "last_dt", "last_seq"]:
-			if not (m in r):
-				miss.append(m)
+		var miss: Array = mp.missing_in(r, ST_API_HOST, ["end_held", "stepped_tick", "last_dt", "last_seq"])
 		_st_api = 1 if miss.is_empty() else 0
 		if _st_api == 0:
 			_sw_note("belt stream not served: this game's belt library differs (%s)" % ", ".join(miss))
@@ -2060,11 +2050,8 @@ func _st_belt(p: Node) -> Array:
 	var e: Array = _st_info.get(p.get_instance_id(), [])
 	if not e.is_empty() and e[0] == n and e[1] == line[0] and e[2] == line[n - 1]:
 		return e
-	var box := AABB(line[0], Vector3.ZERO)
-	for q in line:
-		box = box.expand(q)
 	var mid: Variant = p.get("_mid")
-	var out := [n, line[0], line[n - 1], _st_kid(_key(line[0], line[n - 1])), box.grow(ST_NEAR_M),
+	var out := [n, line[0], line[n - 1], _st_kid(_key(line[0], line[n - 1])), _line_box(line, ST_NEAR_M),
 		mid if mid is Vector3 else (p as Node3D).global_position]
 	_st_info[p.get_instance_id()] = out
 	return out
@@ -2430,17 +2417,7 @@ func _st_near_extra(run: Variant, nj: int, nf: int) -> float:
 	var room := float(_st_buf[2])
 	if step <= 0.0 or v <= 0.0 or is_inf(room) or is_nan(room) or v * step * 1.5 <= room:
 		return 0.0
-	if nj > 0:
-		return minf(v, maxf(_st_buf[4], 0.0)) * step
-	if bool(run.end_held):
-		return 0.0
-	var dn: Variant = run.get("downstream")
-	if not is_instance_valid(dn) or bool(dn.get("blocked")):
-		return 0.0
-	var m := int(dn.count())
-	if m == 0 or not bool(dn.end_held) or float(dn.speed_of(int(dn.first()) + m - 1)) > 0.0:
-		return v * step
-	return 0.0
+	return Motion.front_gain(run, nj, v, _st_buf[4], step)
 
 
 # How far past its end a belt's front row really gets: none when the end is held (a machine, a
@@ -2480,17 +2457,11 @@ func _sw_check() -> bool:
 			return false   # not known yet (Steam not up): ask again later
 		b = "unknown"
 	game_build = b
-	var miss := _sw_api_ok(run, ST_API_GUEST)
-	for m in ST_CORE_PROPS:
-		if not (m in run):
-			miss.append(m)
+	var miss: Array = mp.missing_in(run, ST_API_GUEST, ST_CORE_PROPS)
 	_sw_script = false
 	if not miss.is_empty():
 		# no core of ours: the row table, if the game's own belt library has what that needs
-		var miss2 := _sw_api_ok(run, ST_API_SCRIPT)
-		for m in ST_PROPS_SCRIPT:
-			if not (m in run):
-				miss2.append(m)
+		var miss2: Array = mp.missing_in(run, ST_API_SCRIPT, ST_PROPS_SCRIPT)
 		if miss2.is_empty():
 			_sw_script = true
 			miss = []
@@ -2509,23 +2480,6 @@ func _sw_check() -> bool:
 		var why := "the NEEDLE PARTY belt core is not installed" if miss.has("np_stream_all") else "game build %s, belt library differs: %s" % [b, _sw_missing]
 		_sw_note("belt replay off: %s (belts run as before)" % why)
 	return _sw_core == 1
-
-
-# every method in `want` on this object (its native class and its script), with that many arguments;
-# the ones missing or changed, by name
-func _sw_api_ok(obj: Object, want: Dictionary) -> Array:
-	var have := {}
-	for m in obj.get_method_list():
-		if m is Dictionary and m.has("name"):
-			var args: Variant = m.get("args")
-			have[String(m["name"])] = (args as Array).size() if args is Array else -1
-	var miss: Array = []
-	for name in want:
-		if not have.has(name):
-			miss.append(String(name))
-		elif int(have[name]) != int(want[name]):
-			miss.append("%s(%d args, want %d)" % [name, int(have[name]), int(want[name])])
-	return miss
 
 
 func _sw_note(text: String) -> void:
@@ -2939,30 +2893,15 @@ func _sw_tick() -> void:
 		table.tick(_sw_disp())
 		if st_glide:
 			table.look_ahead(_sw_queue, _sw_disp(), _motion.told_gap() + 10.0, _sw_path_of, _sw_downs_of)
-		_us_tick += Time.get_ticks_usec() - tt
+		_us["tick"] += Time.get_ticks_usec() - tt
 	var to := Time.get_ticks_usec()
 	_recheck_outlets()
 	_sw_health(now)
-	_us_misc += Time.get_ticks_usec() - to
+	_us["misc"] += Time.get_ticks_usec() - to
 	if _sw_script:
-		mp.perf("belts.sw.misc", _us_misc)
-		_us_misc = 0
-		mp.perf("belts.sw.lost", _us_lost)
-		mp.perf("belts.sw.want", _us_want)
-		mp.perf("belts.sw.put", _us_put)
-		mp.perf("belts.sw.fix", _us_fix)
-		mp.perf("belts.sw.reput", _us_reput)
-		mp.perf("belts.sw.after", _us_after)
-		mp.perf("belts.sw.deck", _us_deck)
-		mp.perf("belts.sw.tick", _us_tick)
-		_us_lost = 0
-		_us_want = 0
-		_us_put = 0
-		_us_fix = 0
-		_us_reput = 0
-		_us_after = 0
-		_us_deck = 0
-		_us_tick = 0
+		for part in _us:
+			mp.perf("belts.sw." + part, _us[part])
+			_us[part] = 0
 	if not replay_on:
 		return   # the health watch just turned it off
 	if now - _sw_counts_at >= 1000:
@@ -3027,32 +2966,37 @@ func _sw_on_caught(rb: Node, path: Node) -> void:
 	if _sw_script and is_instance_valid(table):
 		# drawn from this frame on (the item is gone from the screen now)
 		var run: Variant = path.run
-		var f := int(run.first())
-		for i in range(f + int(run.count()) - 1, f - 1, -1):
-			if int(run.seq_of(i)) == int(q):
-				table.add_local(path, int(q), float(run.s_of(i)), int(run.kind_of(i)), int(run.strands_of(i)),
-					float(run.side_of(i)), float(run.lift_of(i)), maxf(float(run.speed_of(i)), 0.0),
-					maxf(float(run.row_room(i)), 0.0), _sw_disp())
-				break
+		var i := _row_of(run, int(q))
+		if i >= 0:
+			table.add_local(path, int(q), float(run.s_of(i)), int(run.kind_of(i)), int(run.strands_of(i)),
+				float(run.side_of(i)), float(run.lift_of(i)), maxf(float(run.speed_of(i)), 0.0),
+				maxf(float(run.row_room(i)), 0.0), _sw_disp())
 
 
 # Our core's row `q` (newest first) put in again with our own number from ST_LOCAL_SEQ on, same
 # spot and fields; the new number, -1 if it is not there.
 func _sw_renumber(path: Node, q: int) -> int:
 	var run: Variant = path.run
+	var i := _row_of(run, q)
+	if i < 0:
+		return -1
+	var stv: Variant = run.state_of(i)
+	var st := [int(run.kind_of(i)), int(run.strands_of(i)), int(run.needle_of(i)), float(run.gap_of(i)),
+		float(run.reach_of(i)), float(run.side_of(i)), float(run.lift_of(i)), stv if stv is Dictionary else {}]
+	var s := float(run.s_of(i))
+	var v := float(run.speed_of(i))
+	_sw_local_next += 1
+	_rm_row(run, i)
+	_sw_put(run, i, s, v, _sw_local_next, st, not _sw_hidden(path))
+	return _sw_local_next
+
+
+# the row with number `q` on this run, looked for from the back; -1: not there
+func _row_of(run: Variant, q: int) -> int:
 	var f := int(run.first())
 	for i in range(f + int(run.count()) - 1, f - 1, -1):
-		if int(run.seq_of(i)) != q:
-			continue
-		var stv: Variant = run.state_of(i)
-		var st := [int(run.kind_of(i)), int(run.strands_of(i)), int(run.needle_of(i)), float(run.gap_of(i)),
-			float(run.reach_of(i)), float(run.side_of(i)), float(run.lift_of(i)), stv if stv is Dictionary else {}]
-		var s := float(run.s_of(i))
-		var v := float(run.speed_of(i))
-		_sw_local_next += 1
-		_rm_row(run, i)
-		_sw_put(run, i, s, v, _sw_local_next, st, not _sw_hidden(path))
-		return _sw_local_next
+		if int(run.seq_of(i)) == q:
+			return i
 	return -1
 
 
@@ -3068,12 +3012,7 @@ func _sw_locals_tick(now: int) -> void:
 				table.taken(int(q))
 			var p: Variant = e[1]
 			if is_instance_valid(p):
-				var run: Variant = p.run
-				var f := int(run.first())
-				for i in range(f + int(run.count()) - 1, f - 1, -1):
-					if int(run.seq_of(i)) == int(q):
-						_rm_row(run, i)
-						break
+				_rm_row(p.run, _row_of(p.run, int(q)))
 	for id in _sw_bd.keys():
 		if now - int(_sw_bd[id][1]) > ST_LOCAL_MS:
 			_sw_bd.erase(id)
@@ -3309,8 +3248,7 @@ func _sw_apply(d: Dictionary, disp: float, due: float) -> void:
 	var rs: PackedFloat32Array = rv
 	var gs: PackedFloat32Array = gv
 	var ls: PackedFloat32Array = lv
-	var me: Variant = world.get("player") if is_instance_valid(world) else null
-	var me_at: Variant = (me as Node3D).global_position if is_instance_valid(me) else null
+	var me_at: Variant = _me_at()
 	var a := 0     # in ints
 	var b := 0     # in s / v / r
 	var c := 0     # in g
@@ -3363,7 +3301,7 @@ func _sw_apply(d: Dictionary, disp: float, due: float) -> void:
 			_sw_after.erase((t[0] as Node).get_instance_id())
 			continue
 		_sw_lost_rows(t[0])
-	_us_lost += Time.get_ticks_usec() - tl
+	_us["lost"] += Time.get_ticks_usec() - tl
 	_sw_apply_rest([todo, 0, ss, vs, rs, disp, due, d])
 
 
@@ -3488,17 +3426,16 @@ func _sw_apply_rest(w: Array) -> void:
 				_sw_aims(p, seqs, int(t[5]), disp))
 			for q in seqs:
 				_sw_shown_now[q] = true
-			_us_put += Time.get_ticks_usec() - tf
+			_us["put"] += Time.get_ticks_usec() - tf
 			_sw_hold_as_host(p, int(t[5]), float(p.run.length()), ss, vs, rs, int(t[2]))
 		else:
 			var tb := Time.get_ticks_usec()
-			_sw_wflags = int(t[5])
-			_sw_belt(p, seqs, ss, vs, rs, int(t[2]), float(t[3]) + dd, float(t[4]) - dd, near)
+			_sw_belt(p, seqs, ss, vs, rs, int(t[2]), float(t[3]) + dd, float(t[4]) - dd, near, int(t[5]))
 			if _sw_core_last and not near:
 				_sw_core_us += Time.get_ticks_usec() - tb
 		var tl := Time.get_ticks_usec()
 		_sw_deck(p, int(t[5]))
-		_us_deck += Time.get_ticks_usec() - tl
+		_us["deck"] += Time.get_ticks_usec() - tl
 		# the frame's budget used up: the rest of the word next frame (_sw_tick raises the budget when the words
 		# fall behind)
 		if _sw_script and i < todo.size() and tl - _sw_apply_t0 > _sw_budget:
@@ -3527,8 +3464,7 @@ func _sw_empty_others(nz: PackedInt32Array) -> void:
 			continue
 		var p: Variant = _sw_hp[kid]
 		if is_instance_valid(p) and int(p.run.count()) > 0:
-			_sw_wflags = 0
-			_sw_belt(p, empty, none, none, none, 0, 0.0, ST_KEEP_FAR, false)
+			_sw_belt(p, empty, none, none, none, 0, 0.0, ST_KEEP_FAR, false, 0)
 
 
 func _sw_list(run: Variant) -> PackedInt32Array:
@@ -3538,7 +3474,8 @@ func _sw_list(run: Variant) -> PackedInt32Array:
 # One belt of a word: our core's rows made the host's (by number, in the host's order), and the
 # host's motion of each handed to the table (script) or our core.
 func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: PackedFloat32Array,
-		rs: PackedFloat32Array, b: int, ago: float, keep: float, near_me: bool, core_only := false) -> void:
+		rs: PackedFloat32Array, b: int, ago: float, keep: float, near_me: bool, flags: int,
+		core_only := false) -> void:
 	var run: Variant = path.run
 	var id := path.get_instance_id()
 	if not core_only:
@@ -3599,7 +3536,7 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 					locals.append(q)
 	var length := float(run.length())
 	var hi := maxf(length - ST_END_MARGIN, 0.0)
-	if script and _sw_hold_as_host(path, _sw_wflags, length, ss, vs, rs, b + want_k[0] if not want.is_empty() else -1):
+	if script and _sw_hold_as_host(path, flags, length, ss, vs, rs, b + want_k[0] if not want.is_empty() else -1):
 		hi = maxf(length - 0.005, 0.0)   # held: our core passes nothing on, the front row at the host's spot
 	# (script) our core's s_of is its spot at its last step, `dt0` ago (the game's drawer and the pick-up carry
 	# it on from there): rows go in, and are compared, at the host's spot at that moment, else every row we put
@@ -3611,7 +3548,7 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 			dt0 = 0.0   # not stepping now (asleep): it stands where it is put
 	var deferred := false
 	if st_defer > 0 and not core_only and near_me and dt0 > ST_DEFER_DT:
-		_sw_defer[id] = [path, seqs, ss, vs, rs, b, ago, keep, near_me, _sw_disp(), _sw_wflags]
+		_sw_defer[id] = [path, seqs, ss, vs, rs, b, ago, keep, near_me, _sw_disp(), flags]
 		deferred = true
 	# where each wanted row is drawn now on the host's motion (no glide), its speed
 	var tgt := PackedFloat32Array()
@@ -3651,7 +3588,7 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 	if not ins_now and not ins_step:
 		tin = tgt
 	var tq := Time.get_ticks_usec()
-	_us_want += tq - tp
+	_us["want"] += tq - tp
 	if script and not core_only and is_instance_valid(table):
 		# the table first: what is drawn; an item waiting for its row goes this frame
 		var disp := _sw_disp()
@@ -3670,9 +3607,9 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 						float(run.side_of(i)), float(run.lift_of(i)), lv, lroom - lmove + lv * ago])
 		var tbv: Variant = table
 		tbv.put(path, want, want_k, ss, vs, rs, b, disp - ago * 1000.0, disp + keep * 1000.0, disp, la,
-			_sw_aims(path, seqs, _sw_wflags, disp))
+			_sw_aims(path, seqs, flags, disp))
 	tp = Time.get_ticks_usec()
-	_us_put += tp - tq
+	_us["put"] += tp - tq
 	for q in want:
 		_sw_shown_now[q] = true
 	if not core_now or (deferred and st_defer == 1):
@@ -3689,7 +3626,7 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 		_sw_fix(path, run, want, want_k, ss, b, locals, hi, tin, tv, seam, script and not near_me)
 		refused = int(_hm_now[1]) != rf0
 	tq = Time.get_ticks_usec()
-	_us_fix += tq - tp
+	_us["fix"] += tq - tp
 	var held := int(run.count()) - int(seam.get("kept", 0))
 	var wanted := want.size() + locals.size() - int(seam.get("skip", 0))
 	_hm_now[3] += want.size()
@@ -3733,7 +3670,7 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 					_sw_put(run, int(run.first()) + r, s_host, tv[int(wv)], q, st)
 					sw_reput += 1
 	tp = Time.get_ticks_usec()
-	_us_reput += tp - tq
+	_us["reput"] += tp - tq
 	if script:
 		var aft := _sw_list(run) if changed else ours
 		if near_me:
@@ -3751,7 +3688,7 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 		# awake state, only woken for rows we put in that move
 		if changed and ev:
 			_sw_wake(run, true, moving or bool(run.awake))
-		_us_after += Time.get_ticks_usec() - tp
+		_us["after"] += Time.get_ticks_usec() - tp
 		return
 	# the host's motion of every row, from the moment the host had it
 	var tab := PackedFloat64Array()
@@ -3788,7 +3725,6 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 	_sw_wake(run, changed, moving)
 
 
-var _sw_wflags := 0           # the flags of the word _sw_belt works on now (1 end held, 4 near, ...)
 # test tools only (dev/mp_lagtest.gd): near our player our core's rows made the host's 0 = at once, 1 = after
 # our core's next step (a row put in moves at the next step only from when it went in), 2 = re-placing only
 var st_defer := 0
@@ -3811,8 +3747,7 @@ func _sw_defer_tick() -> void:
 		if d > ST_DEFER_DT and d <= ST_STEP_MAX and dd < ST_DEFER_MAX:
 			continue   # not stepped yet
 		_sw_defer.erase(id)
-		_sw_wflags = int(e[10])
-		_sw_belt(p, e[1], e[2], e[3], e[4], int(e[5]), float(e[6]) + dd * 0.001, float(e[7]) - dd * 0.001, e[8], true)
+		_sw_belt(p, e[1], e[2], e[3], e[4], int(e[5]), float(e[6]) + dd * 0.001, float(e[7]) - dd * 0.001, e[8], int(e[10]), true)
 
 
 const ST_CORE_MS := 250       # (script) our core's rows of belts away from our player: made the host's this often
@@ -4125,8 +4060,8 @@ func _sw_lost_rows(path: Node) -> void:
 				_taken.erase(t0)
 	if _sw_script:
 		# our core moves rows on by itself; only our player takes rows, and only near it
-		var me: Variant = world.get("player") if is_instance_valid(world) else null
-		if not is_instance_valid(me) or not _near(path, [(me as Node3D).global_position], ST_PICK_M):
+		var me: Variant = _me_at()
+		if me == null or not _near(path, [me], ST_PICK_M):
 			return
 	var dn_seqs: Variant = null   # read when first needed
 	for q in was:

@@ -199,3 +199,21 @@ static func way(ns: float, nv: float, nr: float, t0: float, now: float, prev: fl
 		out[1] = 0.0
 		out[2] = 0.0
 		out[3] = -gap
+
+
+# How far past its room the front of a belt's free group gets in one step (the host's drawer and the word for
+# a guest work it out alike). It runs into the jam if there is one (as fast as that clears), else into what is
+# after the end: the next belt takes rows on unless its own end is held and it is full to the joint.
+# A jam that clears is left as it is (more room for it measured worse: rows stepped back).
+static func front_gain(run: Variant, nj: int, v: float, jam_v: float, step: float) -> float:
+	if nj > 0:
+		return minf(v, maxf(jam_v, 0.0)) * step
+	if bool(run.end_held):
+		return 0.0
+	var dn: Variant = run.get("downstream")
+	if not is_instance_valid(dn) or bool(dn.get("blocked")):
+		return 0.0
+	var m := int(dn.count())
+	if m == 0 or not bool(dn.end_held) or float(dn.speed_of(int(dn.first()) + m - 1)) > 0.0:
+		return v * step
+	return 0.0

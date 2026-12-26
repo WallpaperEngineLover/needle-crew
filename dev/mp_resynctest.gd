@@ -78,10 +78,6 @@ func round_of(tag: String, who: String, presses: int) -> void:
 	report(tag)
 
 
-func buckets() -> Array:
-	return mp.world_sync.world.get("props").items.filter(func(it): return is_instance_valid(it) and String(it.item_id) == "bucket")
-
-
 func guard() -> void:
 	await meet("held")
 	if role == "guest":
@@ -89,21 +85,21 @@ func guard() -> void:
 		await sleep(0.5)
 		mp._rx_world_begin(1, 1, 1, mp._world_in)
 		await sleep(0.2)
-		var y0: float = buckets()[0].global_position.y
+		var y0: float = items_of("bucket")[0].global_position.y
 		await sleep(1.0)
-		w("held: paused %s, bucket fell %.2f m" % [get_tree().paused, y0 - buckets()[0].global_position.y])
+		w("held: paused %s, bucket fell %.2f m" % [get_tree().paused, y0 - items_of("bucket")[0].global_position.y])
 	else:
 		await wait_for(other, "held: paused", 20.0)
 		press_f8()
 	await sleep(11.0)
 	report("held")
-	w("held: paused %s, %d buckets" % [get_tree().paused, buckets().size() if mp.world_sync != null else -1])
+	w("held: paused %s, %d buckets" % [get_tree().paused, items_of("bucket").size() if mp.world_sync != null else -1])
 	await meet("stranger")
 	if role == "host":
 		await wait_for(other, "sent as a stranger", 20.0)
 		await sleep(3.0)
 		report("stranger")
-		w("stranger: %d buckets, peers %s" % [buckets().size(), mp.multiplayer.get_peers().size()])
+		w("stranger: %d buckets, peers %s" % [items_of("bucket").size(), mp.multiplayer.get_peers().size()])
 		await sleep(13.0)
 		w("stranger: later peers %s" % mp.multiplayer.get_peers().size())
 		return
@@ -140,7 +136,4 @@ func _ready() -> void:
 		await round_of("many", "host", 5)
 		await round_of("guest", "guest", 3)
 		await round_of("pile", "", 0)
-	w("end")
-	await wait_for(other, "end", 10.0)
-	await sleep(0.5)
-	get_tree().quit()
+	await finish(10.0)

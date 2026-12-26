@@ -35,6 +35,17 @@ func meet(word: String, limit := 60.0) -> void:
 	await wait_for(other, "@" + word + ";", limit)
 
 
+func finish(limit: float) -> void:
+	w("end")
+	await wait_for(other, "end", limit)
+	await sleep(0.5)
+	get_tree().quit()
+
+
+func items_of(kind: String) -> Array:
+	return props().items.filter(func(it: Variant) -> bool: return is_instance_valid(it) and String(it.item_id) == kind)
+
+
 func world() -> Node:
 	return mp.world_sync.world
 

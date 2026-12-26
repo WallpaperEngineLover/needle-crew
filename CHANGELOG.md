@@ -51,6 +51,8 @@ Every player needs this version (protocol 28).
   and input doors, and how thrown hay flies.
 - A little less work per frame in big yards: walls and roofs are left out where only moving machines or machine mouths
   are looked for, and the belt under a vac hose's outlet is no longer searched for at every step.
+- Less stutter when another player takes down many pieces at once: they are looked up by where they stand, not by a walk
+  through the whole yard for each. Sliding machine parts and items cost a guest a little less per frame.
 - The test scripts share their start and tools (`dev/mp_testlib.gd`, `dev/mp_haylib.gd`), about 700 lines less.
 - Less stutter while others build: several changes that arrive together are read once, not once each, and
   a guest's machines are held once a frame.

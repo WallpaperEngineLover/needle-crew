@@ -104,7 +104,4 @@ func _ready() -> void:
 	w("drones here %d, stopped %s" % [drones().size(), drones().all(func(d): return not d.is_processing() and not d.is_physics_processing())])
 	await round_at("by the guest", -FAR)
 	await round_at("off", FAR * 0.6)
-	w("end")
-	await wait_for(other, "end", 30.0)
-	await sleep(0.5)
-	get_tree().quit()
+	await finish(30.0)

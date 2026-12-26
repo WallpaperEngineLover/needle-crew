@@ -97,7 +97,4 @@ func _ready() -> void:
 	await sleep(SECS)
 	rates(SECS)
 	tables(SECS)
-	w("end")
-	await wait_for(other, "end", 15.0)
-	await sleep(0.5)
-	get_tree().quit()
+	await finish(15.0)

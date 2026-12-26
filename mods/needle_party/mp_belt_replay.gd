@@ -70,7 +70,6 @@ var _recs := {}              # path instance id -> Rec
 var _where := {}             # row seq -> Rec it is on (in its rows or its transit list)
 var _tr_recs := {}           # path instance id -> Rec with transit rows
 var _sweep_at := 0
-var _cur_run: Variant = null  # put(): the belt's run (fields of a row not cached any more)
 # counters
 var eased := 0
 var snapped := 0
@@ -383,7 +382,6 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 	var to := float(ahead[0]) if known else now + Motion.GUESS_MS
 	var aim_s: PackedFloat32Array = ahead[1] if known else PackedFloat32Array()
 	var aim_m: PackedFloat32Array = ahead[2] if known else PackedFloat32Array()
-	_cur_run = r.run
 	# the old rows' clock and glide, and the new word's, once for all rows (as _drawn works it out)
 	var lead_o := maxf((minf(now, r.until) - r.t0) * 0.001, 0.0)
 	var ease_o := _ease_left(now, r.et)
@@ -427,21 +425,16 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 				side[j] = r.side[o]
 				lift[j] = r.lift[o]
 			else:
-				if _where.has(q):
-					var from: Rec = _where.get(q)
-					var fi := from.seq.find(q) if from != null and from != r else -1
-					if fi >= 0:
-						kind[j] = from.kind[fi]
-						strands[j] = from.strands[fi]
-						side[j] = from.side[fi]
-						lift[j] = from.lift[fi]
-					prev = _take_prev(q, r, now)
-					if from == r:
-						fi = -1
-					if fi < 0:
-						_fields(j, q, kind, strands, side, lift, locals, n)
+				var from: Rec = _where.get(q)
+				var fi := from.seq.find(q) if from != null and from != r else -1
+				if fi >= 0:
+					kind[j] = from.kind[fi]
+					strands[j] = from.strands[fi]
+					side[j] = from.side[fi]
+					lift[j] = from.lift[fi]
 				else:
-					_fields(j, q, kind, strands, side, lift, locals, n)
+					_fields(j, q, kind, strands, side, lift, locals, n, r.run)
+				prev = _take_prev(q, r, now)
 		if glide:
 			var kk := want_k[j] if j < n else -1
 			var has := known and kk >= 0
@@ -684,7 +677,7 @@ func changed_take() -> Array:
 
 
 func _fields(j: int, q: int, kind: PackedInt32Array, strands: PackedInt32Array, side: PackedFloat32Array,
-		lift: PackedFloat32Array, locals: Array, n: int) -> void:
+		lift: PackedFloat32Array, locals: Array, n: int, run: Variant) -> void:
 	if j >= n:
 		var le: Array = locals[j - n]
 		kind[j] = int(le[2])
@@ -700,7 +693,6 @@ func _fields(j: int, q: int, kind: PackedInt32Array, strands: PackedInt32Array, 
 		lift[j] = float(st[6])
 		return
 	# fixed fields no longer cached (mp_belts clears them now and then): our core's row with that number
-	var run: Variant = _cur_run
 	if not is_instance_valid(run):
 		return
 	var f := int(run.call("first"))

@@ -17,7 +17,6 @@ const FIELD_TICK := 0.5
 const SETTINGS_TICK := 0.1  # switches/recipes go out this fast (see _send_fields)
 const EDIT_TICK := 0.05   # how often a guest looks for a setting it changed
 var _settings_t := 0.0
-var _scan_offset_done := false   # the first scan is late, so it stays out of step with the 2 s full pose refresh
 const FIELDS_FULL_TICK := 6.0  # every machine's fields go out in full this often
 const EDIT_GUARD_MS := 1500    # see _apply_fields_of
 const EDIT_RESEND_MS := 2000   # see _send_edits
@@ -227,7 +226,7 @@ var _parts := {}    # key -> Array[Node3D] in walk order
 var _ids := {}      # key -> PackedInt32Array, each part named by its path
 var _slot := {}     # key -> {part id: index into _parts}
 var _sent := {}     # key -> {part id: last transform broadcast}
-var _full := false  # this machine (in _send_poses) / this packet gets a full refresh
+var _full := false  # this machine (in _send_poses) gets a full refresh
 const FULL_SLICES := 20  # one a TICK: each machine gets a full refresh every 2 s
 var _full_phase := 0
 # A full refresh only repeats what went out since the last one; every DEEP_EVERY rounds it repeats
@@ -244,7 +243,7 @@ var _flags := {}    # key -> PackedByteArray last broadcast
 var _vals := {}     # key -> Dictionary of fields last broadcast
 var _nodes := {}    # key -> machine node
 var _group := {}    # key -> which build array it came from
-var _scan_t := 0.0
+var _scan_t := -1.0   # the first scan is late, so it stays out of step with the 2 s full pose refresh
 var _t := 0.0
 var _edit_t := 0.0
 var _mouth_t := 0.0
@@ -353,7 +352,7 @@ func _rescan() -> void:
 		_key_cache.clear()
 	for d: Dictionary in [_sent, _flags, _vals, _fx_sent, _fx_seen, _theirs, _edit_sent, _edit_at, _far_sent,
 			_moved_ever, _anim_sent, _anim_on, _pbuf, _claw_sent, _claw_due, _claw_on, _claw_t, _wrote,
-			_local_parts, _gap_ms, _last_word, _since, _queue_at, _queue_said]:
+			_local_parts, _gap_ms, _last_word, _since, _queue_at, _queue_said, _behind, _guest_edit_at]:
 		for key in d.keys():
 			if not _nodes.has(key):
 				d.erase(key)
@@ -499,8 +498,8 @@ const ROW_FIELDS := {
 }
 # Every wall, roof and fixture has some of these, too many to read each tick: the host sends them in
 # its full pass only, a guest looks at a building's every SLOW_SPREAD-th edit tick.
-const SLOW_SETTINGS := ["paint", "_p", "mat", "glass", "_part_paints", "_part_mats", "_swaps", "_tile_mats",
-	"_tile_paints", "_deck_marks"]
+const SLOW_SETTINGS := {"paint": true, "_p": true, "mat": true, "glass": true, "_part_paints": true, "_part_mats": true,
+	"_swaps": true, "_tile_mats": true, "_tile_paints": true, "_deck_marks": true}
 const SLOW_SPREAD := 10
 # near and whole-yard turns count apart: they alternate, and one shared count would skip some keys for good
 var _slow_near := 0
@@ -728,7 +727,7 @@ func _lod_for_guests(delta: float) -> void:
 		for w: Dictionary in watched:
 			var root: Variant = w.get("root")
 			if not is_instance_valid(root) or not root.is_inside_tree() \
-			or not _near_within(root.global_position, spots, LOD_GUEST_M):
+			or not mp.near_any(root.global_position, spots, LOD_GUEST_M):
 				continue
 			var id: int = root.get_instance_id()
 			keep[id] = true
@@ -803,9 +802,6 @@ func _process_inner(delta: float) -> void:
 		_lod_for_guests(delta)
 	if not mp.active() or not mp.linked():
 		return
-	if not _scan_offset_done:
-		_scan_offset_done = true
-		_scan_t = -1.0
 	if mp.is_host:
 		if mp.players.size() >= 2:
 			_host_tick(delta)
@@ -907,7 +903,7 @@ func _watchers() -> Array:
 
 
 func _near(at: Vector3, watchers: Array) -> bool:
-	return _near_within(at, watchers, RANGE)
+	return mp.near_any(at, watchers, RANGE)
 
 
 const FAR_RANGE := 90.0     # metres: out to here every MID_POSE_EVERY-th pose tick
@@ -915,12 +911,6 @@ const MID_POSE_EVERY := 2   # 5 a second
 const FAR_POSE_EVERY := 4   # the rest of the yard: 2.5 a second (FULL_SLICES is a multiple of both)
 const NEAR_SHARE_US := 4000 # of POSE_BUDGET_US: the near ones first, the rest for the far ones
 var _due_at := 0            # host: where the far ones carry on next tick
-
-func _near_within(at: Vector3, watchers: Array, r: float) -> bool:
-	for w in watchers:
-		if at.distance_squared_to(w) < r * r:
-			return true
-	return false
 
 
 # Where a drone in the air is, null for one that is parked (or no drone).
@@ -958,7 +948,7 @@ func _send_poses() -> void:
 			continue
 		if _pose_second:
 			continue   # far ones: once per whole tick, in its first half
-		var every := MID_POSE_EVERY if _near_within(at, watchers, FAR_RANGE) else FAR_POSE_EVERY
+		var every := MID_POSE_EVERY if mp.near_any(at, watchers, FAR_RANGE) else FAR_POSE_EVERY
 		if flies != null:
 			every = 1
 		# by the same turn as the full refresh below, so a far one still gets its full one
@@ -1025,7 +1015,7 @@ func _send_poses() -> void:
 			var xf := node.transform
 			var was: Variant = last.get(id)
 			if was != null:
-				if _same(was, xf):
+				if was == xf or _same(was, xf):
 					continue
 				ever[id] = true
 			last[id] = xf
@@ -1076,14 +1066,12 @@ func _send_poses() -> void:
 	_pose_at = (first + near_done) % maxi(1, n_near) if near_done < n_near else 0
 	if not _pose_second:   # the second half has no far ones: keep their turn where it is
 		_due_at = (dfirst + due_done) % maxi(1, due_k.size()) if due_done < due_k.size() else 0
-	# from here on _full means: this packet carries a full refresh (reliable)
-	_full = any_full
 	if batch.is_empty():
 		return
 	if mp.over_steam:
-		_send_small(batch)
+		_send_small(batch, any_full)
 	else:
-		_send_batch(batch)
+		_send_batch(batch, any_full)
 
 
 # Over Steam in small pieces: big machine updates (up to 9 KB in one message) crashed guests
@@ -1093,7 +1081,7 @@ const PIECE_PARTS := 10
 const PIECE_PAIRS := 40
 const SMALL_PACKET := 900
 
-func _send_small(batch: Dictionary) -> void:
+func _send_small(batch: Dictionary, full: bool) -> void:
 	var pieces: Array = []  # [key, sub entry]
 	for key in batch:
 		var e: Dictionary = batch[key]
@@ -1124,25 +1112,25 @@ func _send_small(batch: Dictionary) -> void:
 	for p in pieces:
 		var key: String = p[0]
 		if out.has(key):
-			_send_batch(out)
+			_send_batch(out, full)
 			out = {}
 			size = 8
 		out[key] = p[1]
 		size += var_to_bytes(key).size() + var_to_bytes(p[1]).size()
 		if size > SMALL_PACKET * 3:   # they compress about 3:1
-			_send_batch(out)
+			_send_batch(out, full)
 			out = {}
 			size = 8
 	if not out.is_empty():
-		_send_batch(out)
+		_send_batch(out, full)
 
 
-func _send_batch(batch: Dictionary) -> void:
+func _send_batch(batch: Dictionary, full: bool) -> void:
 	batch["@t"] = _host_ms()
 	var p: Array = mp.pack(batch)
 	# The periodic full refresh has to arrive, the moves in between may drop. A batch bigger
 	# than a packet would be lost with any fragment of it (over Steam none gets that big).
-	if _full or (not mp.over_steam and p[0].size() > BIG_PACKET):
+	if full or (not mp.over_steam and p[0].size() > BIG_PACKET):
 		mp._rx_machines_big.rpc(p[0], p[1])
 	else:
 		mp._rx_machines.rpc(p[0], p[1])
@@ -1210,7 +1198,7 @@ var _queue_said := {} # host: key -> msec its list last went out
 
 func _queue_waits(key: String, at: Vector3, watchers: Array) -> bool:
 	var now := Time.get_ticks_msec()
-	var wait := QUEUE_NEAR_MS if _near_within(at, watchers, QUEUE_NEAR_M) else QUEUE_MS
+	var wait := QUEUE_NEAR_MS if mp.near_any(at, watchers, QUEUE_NEAR_M) else QUEUE_MS
 	if now - int(_queue_at.get(key, -QUEUE_MS)) < wait:
 		return true
 	_queue_at[key] = now
@@ -1627,8 +1615,8 @@ func _send_edits() -> void:
 			sent[f] = [_copy(v), now]
 			diff[f] = v
 			known[f] = _copy(v)
-		_edit_sent[key] = sent
 		if not diff.is_empty():
+			_edit_sent[key] = sent
 			batch[key] = diff
 			# a repeat does not restart the guard: once that runs out the host's value wins
 			if fresh_value:
@@ -3084,7 +3072,6 @@ func _add_sample(key: String, id: int, t: float, to: Transform3D, now_xf: Transf
 # as the made-up field _sale, and a guest near the stand plays the game's own celebration for
 # it. Not its till drawer and work clip: those follow the host's clips. No coins: they are
 # items of their own. The combo count travels as _combo.
-var _sales_watched := {}  # host: stand instance id -> true (sold connected)
 var _sale_seen := {}      # host: stand instance id -> [number, best_sale, combo told, popup tween ids]
 var _stand_first := {}    # guest: stand instance id -> ms its first field came
 var _sale_last := {}      # guest: stand instance id -> number of the last sale seen
@@ -3100,9 +3087,8 @@ var sack_notched := 0.0   # guest: strands put on the sack from the host's sales
 
 func _watch_sales(s: Node) -> void:
 	var id := s.get_instance_id()
-	if _sales_watched.has(id) or not s.has_signal("sold"):
+	if _sale_seen.has(id) or not s.has_signal("sold"):
 		return
-	_sales_watched[id] = true
 	_sale_seen[id] = [0, float(GameState.get("best_sale")), s.get("_combo_told") == true, _tween_ids(s)]
 	s.connect("sold", _on_stand_sold.bind(s))
 
@@ -3388,9 +3374,10 @@ func _play_samples() -> void:
 				if rt - float(list.back()[0]) > 1000.0:
 					ids.erase(id)  # settled: nothing to slide any more
 			else:
-				var k := 1
-				while k < list.size() and float(list[k][0]) < rt:
-					k += 1
+				# from the newest back: what is shown is never far behind it
+				var k := list.size() - 1
+				while k > 1 and float(list[k - 1][0]) >= rt:
+					k -= 1
 				var a: Array = list[k - 1]
 				var b: Array = list[k]
 				var f := clampf((rt - float(a[0])) / maxf(float(b[0]) - float(a[0]), 0.001), 0.0, 1.0)

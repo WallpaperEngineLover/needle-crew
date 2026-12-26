@@ -11,9 +11,6 @@ extends "res://mods/needle_party/mp_testlib.gd"
 # and a separate APPDATA each. MP_PORT for two pairs side by side.
 const AT := Vector3(30, 1, 30)
 
-func _process(_d: float) -> void:
-	pass
-
 func ps() -> Node:
 	return mp.world_sync.props_sync
 

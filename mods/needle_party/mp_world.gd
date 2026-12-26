@@ -473,7 +473,6 @@ const WATCH_TICK := 0.5
 const SPOTS := {"stand": "stand_spot", "shop": "shop_spot"}
 var _watch_t := 0.0
 var _spot_seen := {}   # kind -> the spot as last seen here
-var _applying_watch := false
 
 
 func _watch_tick(delta: float) -> void:
@@ -486,8 +485,7 @@ func _watch_tick(delta: float) -> void:
 		if not (spot is Dictionary):
 			continue
 		var seen: Variant = _spot_seen.get(kind)
-		if seen != null and spot != seen and not _applying_watch \
-				and not spot.is_empty():
+		if seen != null and spot != seen and not spot.is_empty():
 			_send_spot(kind, spot)
 		_spot_seen[kind] = spot.duplicate(true)
 
@@ -513,11 +511,9 @@ func _on_spot(kind: String, sender: int, spot: Dictionary) -> void:
 	var cur: Variant = Cfg.get(key)
 	if cur == null or (cur is Dictionary and cur == spot):
 		return
-	_applying_watch = true
 	_put_spot(kind, spot)
 	Cfg.set(key, spot.duplicate(true))   # the game's calls set it too; this makes sure
 	_spot_seen[kind] = spot.duplicate(true)
-	_applying_watch = false
 	if mp.is_host and sender != 1:
 		_send_spot(kind, spot)
 
@@ -576,21 +572,8 @@ func _day_cycle() -> Node:
 	if Time.get_ticks_msec() < _day_look_t:
 		return null
 	_day_look_t = Time.get_ticks_msec() + 10000  # look again at most every 10 s
-	_day = _find_by_script(world, DAY_SCRIPT, 0)
+	_day = mp.find_by_script(world, DAY_SCRIPT, 6)
 	return _day
-
-
-func _find_by_script(n: Node, file: String, depth: int) -> Node:
-	if n == null or depth > 6:
-		return null
-	var s: Script = n.get_script()
-	if s != null and s.resource_path.ends_with(file):
-		return n
-	for c in n.get_children():
-		var hit := _find_by_script(c, file, depth + 1)
-		if hit != null:
-			return hit
-	return null
 
 
 func _day_tick(delta: float) -> void:
@@ -735,10 +718,9 @@ func _hands() -> int:
 		return 0
 	var straws: int = clampi(int(hand.count()), 0, 15)
 	var needle := 0
-	if hand.has_method("held_needle_index"):
-		var idx: int = int(hand.held_needle_index())
-		if idx >= 0:
-			needle = int(GameState.type_of(idx)) + 1
+	var idx := _held_needle()
+	if idx >= 0:
+		needle = int(GameState.type_of(idx)) + 1
 	return straws | (needle << 4)
 
 
@@ -973,7 +955,7 @@ func _send_hay_sums() -> void:
 		return
 	var sums := _hay_block_sums()
 	for pid in mp.players.keys():
-		if pid != 1 and str(mp.players[pid].get("state", "")) == "world":
+		if mp.in_yard(pid):
 			mp._rx_hay_sums.rpc_id(pid, sums)
 
 
@@ -1425,13 +1407,15 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 	var gone: Array = []
 	var again: Array = []
 	var moved: Array = []
+	# each search walks the whole yard: for more than a few they look in its cells
+	var cells: Variant = _yard_cells() if removes.size() > 3 else null
 	for d in removes:
 		if not (d is Dictionary):
 			continue
 		var key := _bkey(d)
 		leaving[key] = true
 		_own_built.erase(key)
-		var n := _find_building(d, rows)
+		var n := _find_building(d, rows, cells)
 		if n != null and not gone.has(n):
 			gone.append(n)
 			# our player may have made the same change already: then its row is the new one
@@ -1603,14 +1587,49 @@ func _types_of(dicts: Array) -> String:
 
 const NEAR_FIND_M := 1.0
 
-func _near_buildings(d: Dictionary) -> Array:
+# cell of NEAR_FIND_M -> {place in every_placed(): building}
+func _yard_cells() -> Dictionary:
+	var cells := {}
+	var all: Array = builds.every_placed()
+	for i in all.size():
+		var n: Variant = all[i]
+		if not is_instance_valid(n):
+			continue
+		var spots: Array = [n.get("a")]
+		if n is Node3D:
+			spots.append(n.position)
+			if n.is_inside_tree():
+				spots.append(n.global_position)
+		for at in spots:
+			if at is Vector3:
+				cells.get_or_add(Vector3i((at / NEAR_FIND_M).floor()), {})[i] = n
+	return cells
+
+
+# the buildings of the cells around a row's spot, in the yard's order
+func _around(d: Dictionary, cells: Dictionary) -> Array:
+	var at: Variant = d["a"] if d.get("a") is Vector3 and d.get("b") is Vector3 else d.get("position")
+	if not (at is Vector3):
+		return []
+	var c := Vector3i((at / NEAR_FIND_M).floor())
+	var found := {}
+	for x in range(-1, 2):
+		for y in range(-1, 2):
+			for z in range(-1, 2):
+				found.merge(cells.get(c + Vector3i(x, y, z), {}))
+	var order: Array = found.keys()
+	order.sort()
+	return order.map(func(i: int) -> Variant: return found[i])
+
+
+func _near_buildings(d: Dictionary, among: Array) -> Array:
 	var out: Array = []
 	var da: Variant = d.get("a")
 	var db: Variant = d.get("b")
 	var dp: Variant = d.get("position")
 	if not (da is Vector3 and db is Vector3) and not (dp is Vector3):
 		return out
-	for n in builds.every_placed():
+	for n in among:
 		if not is_instance_valid(n) or n.is_queued_for_deletion() or not n.has_method("to_dict"):
 			continue
 		if da is Vector3 and db is Vector3:
@@ -1630,11 +1649,12 @@ func _near_buildings(d: Dictionary) -> Array:
 const FIND_SLACK := 0.15
 
 # rows: every building with its row, filled here and shared by searches with nothing changed in between.
-func _find_building(d: Dictionary, rows: Array = []) -> Node3D:
+# cells: _yard_cells(), for many searches in one go
+func _find_building(d: Dictionary, rows: Array = [], cells: Variant = null) -> Node3D:
 	var want := str(d.get("type", ""))
 	var key := _bkey(d)
 	# to_dict() of the whole yard takes 10-18 ms, so first only what stands at this spot
-	for n in _near_buildings(d):
+	for n in _near_buildings(d, builds.every_placed() if cells == null else _around(d, cells)):
 		var nd: Dictionary = n.to_dict()
 		if str(nd.get("type", "")) == want and _bkey(nd) == key:
 			return n
@@ -1700,7 +1720,10 @@ func _demolish(n: Node3D, quiet := false) -> void:
 		builds._demolish_one(n)
 	if ps != null:
 		if ps.props.items != had:
-			for it in ps.props.items.filter(func(x: Variant) -> bool: return not had.has(x)):
+			var before := {}
+			for it in had:
+				before[it] = true
+			for it in ps.props.items.filter(func(x: Variant) -> bool: return not before.has(x)):
 				ps._props_remove(it)
 		ps._busy = false
 	if back.keys().any(func(f: String) -> bool: return GameState.get(f) != back[f]):
@@ -2123,12 +2146,10 @@ func _state_tick() -> void:
 		snap["key_xf"] = hk.global_transform \
 				if is_instance_valid(hk) and hk is Node3D and hk.is_inside_tree() else null
 		for pid in mp.players.keys():
-			if pid == 1:
-				continue
-			if str(mp.players[pid].get("state", "")) != "world":
+			if mp.in_yard(pid):
+				_tell_state(pid, snap)
+			else:
 				_told.erase(pid)
-				continue
-			_tell_state(pid, snap)
 		return
 	var cur := _capture_state()
 	var delta := {}
@@ -2278,16 +2299,10 @@ func _tell_state(pid: int, snap: Dictionary) -> void:
 
 
 func on_state_change(ack: int, changed: Dictionary) -> void:
-	_host_state.merge(changed, true)
-	var snap := _host_state.duplicate(true)
-	if not changed.has("income_log"):
-		snap.erase("income_log")
-	on_state_snap(ack, snap)
-
-
-func on_state_snap(ack: int, snap: Dictionary) -> void:
 	if mp.is_host:
 		return
+	_host_state.merge(changed, true)
+	var snap := _host_state.duplicate(true)
 	while not _st_pending.is_empty() and int(_st_pending[0][0]) <= ack:
 		_st_pending.pop_front()
 	var pend := {}
@@ -2382,7 +2397,7 @@ func on_state_snap(ack: int, snap: Dictionary) -> void:
 	for f in SHARED_BEST:
 		if snap.has(f):
 			_best_sent[f] = snap[f]  # what the host has, not what we have
-	if snap.get("income_log") is Array:
+	if changed.get("income_log") is Array:
 		_income_from_ages(snap["income_log"])
 	if snap.has("key_xf"):
 		_show_host_key(snap["key_xf"])

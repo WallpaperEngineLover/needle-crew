@@ -1,10 +1,6 @@
 extends "res://mods/needle_party/mp_testlib.gd"
 # What a guest builds or takes down must stay that way when a list the host wrote earlier comes in late.
 
-func _process(_d: float) -> void:
-	pass
-
-
 func pieces() -> String:
 	var out := []
 	for d in builds().to_array():

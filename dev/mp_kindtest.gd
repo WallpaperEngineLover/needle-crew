@@ -17,10 +17,6 @@ const KINDS := ["add_robotic_arm", "add_scanner", "add_compressor", "add_sugar_c
 const TURNS := [PI, -PI, -PI / 2, PI * 1.5, PI / 2]
 
 
-func _process(_d: float) -> void:
-	pass
-
-
 func save_keys(tag: String) -> void:
 	var f := FileAccess.open(dir + "/" + role + "_" + tag + ".txt", FileAccess.WRITE)
 	var keys := build_keys()

@@ -287,8 +287,6 @@ func shutdown() -> void:
 		if is_instance_valid(_pushed[id]):
 			_pushed[id].push_item(null)
 	_pushed.clear()
-	_carrying.clear()
-	_flying.clear()
 	for it in _sinking.keys():
 		if is_instance_valid(it):
 			_remove_copy(it)
@@ -300,11 +298,8 @@ func shutdown() -> void:
 			g.queue_free()
 	_rp_wait.clear()
 	_rp_shown.clear()
-	_held.clear()
-	_hidden.clear()
-	_by_id.clear()
-	_owner.clear()
-	_goal.clear()
+	for d in _item_tables():
+		d.clear()
 
 
 func _carry_tool() -> Variant:
@@ -355,18 +350,15 @@ func _adopt(item: Node, id: int, owner: int) -> void:
 		_puppet(item)
 
 
+# Everything kept per item, by mp id.
+func _item_tables() -> Array[Dictionary]:
+	return [_by_id, _owner, _sent, _sent_at, _told_flight, _hash, _held, _hidden, _carrying, _flying, _poured,
+		_goal, _track, _behind, _shown_at, _apart]
+
+
 func _forget(id: int) -> void:
-	_carrying.erase(id)
-	_hidden.erase(id)
-	_held.erase(id)
-	_by_id.erase(id)
-	_owner.erase(id)
-	_sent.erase(id)
-	_sent_at.erase(id)
-	_told_flight.erase(id)
-	_hash.erase(id)
-	_end_playback(id)
-	_poured.erase(id)
+	for d in _item_tables():
+		d.erase(id)
 
 
 func _end_playback(id: int) -> void:
@@ -423,12 +415,18 @@ func _mine(id: int) -> bool:
 	return int(_owner.get(id, 0)) == _me()
 
 
-# It is ours from now on, and everybody hears it.
-func _claim(id: int, it: Variant) -> void:
-	_owner[id] = _me()
+# How an item moves and what it holds is by its last owner's word: that goes with the owner.
+func _set_owner(id: int, owner: int) -> void:
+	_owner[id] = owner
 	_end_playback(id)
 	_held.erase(id)
+	_sent.erase(id)
 	_hash.erase(id)
+
+
+# It is ours from now on, and everybody hears it.
+func _claim(id: int, it: Variant) -> void:
+	_set_owner(id, _me())
 	if is_instance_valid(it):
 		_release(it)
 	mp._rx_prop_claim.rpc(id)
@@ -770,7 +768,6 @@ func _watch_fetch() -> void:
 		var was: Variant = _fetch_seen.get(id)
 		_fetch_seen[id] = at
 		if was != null and was.distance_squared_to(at) > 1.0:
-			_sent.erase(id)
 			_claim(id, it)
 
 
@@ -1005,9 +1002,7 @@ func _hand_rider(iid: int) -> void:
 	var xf: Transform3D = _boarded.get(id, rb.global_transform)
 	_boarded.erase(id)
 	_release_rider(rb)
-	_owner[id] = 1
-	_end_playback(id)
-	_hash.erase(id)
+	_set_owner(id, 1)
 	_puppet(rb)
 	_place(rb, xf)
 	_flush_builds_first()
@@ -1546,12 +1541,15 @@ func _smooth(delta: float) -> void:
 # Claim anything our own player holds, whichever way it got into the hands: carry_changed does not
 # fire for all of them (hay and paper).
 func _claim_held_copies() -> void:
+	var me := _me()
 	for id in _by_id:
-		if _mine(id) or bool(_held.get(id, false)) or _hatch_recent(id):
-			continue  # ours already, or its owner says they are carrying it
+		if int(_owner.get(id, 0)) == me:
+			continue
 		var it: Variant = _by_id[id]
 		if not is_instance_valid(it) or not it.is_held():
 			continue
+		if bool(_held.get(id, false)) or _hatch_recent(id):
+			continue  # its owner says they are carrying it
 		_claim(id, it)
 		_carrying[id] = true
 		_state_t = STATE_TICK
@@ -1562,11 +1560,12 @@ func _claim_held_copies() -> void:
 var _carrying := {}  # mp id -> true while our player holds it
 
 func _hand_drops() -> void:
+	var me := _me()
 	for id in _by_id:
-		var it: Variant = _by_id[id]
-		if not is_instance_valid(it) or not _mine(id):
+		if int(_owner.get(id, 0)) != me:
 			continue
-		if it.is_held():
+		var it: Variant = _by_id[id]
+		if is_instance_valid(it) and it.is_held():
 			_carrying[id] = true
 	for id in _carrying.keys():
 		var it: Variant = _by_id.get(id)
@@ -1639,13 +1638,10 @@ func _give_to_host(id: int, rb: RigidBody3D) -> void:
 	var xf: Transform3D = rb.global_transform
 	var vel := rb.linear_velocity
 	var spin := rb.angular_velocity
-	_owner[id] = 1
-	_hash.erase(id)
-	_sent.erase(id)
+	_set_owner(id, 1)
 	_puppet(rb)
 	_iev(id, "handover", rb, " to=host")
 	# keep it moving the way it was thrown until the host's moves arrive
-	_track.erase(id)
 	_goal[id] = Transform3D(xf.basis, xf.origin + vel * 0.1)
 	mp.to_host(&"_rx_prop_drop", [id, xf, vel, spin])
 
@@ -1690,20 +1686,23 @@ func _move_tick() -> void:
 	var now := Time.get_ticks_msec()
 	var spots: Array = mp.world_sync.watcher_spots()
 	var due: Array = []   # [-urgency, mp id, where it is]
+	var me := _me()
 	for id in _by_id:
+		if int(_owner.get(id, 0)) != me:
+			continue
 		var it: Variant = _by_id[id]
 		# out of the tree (mid-reparent) it reads as the origin and would
 		# teleport the copy on the other side
-		if not is_instance_valid(it) or not _mine(id) or not it.is_inside_tree():
+		if not is_instance_valid(it) or not it.is_inside_tree():
 			continue
 		var xf: Transform3D = it.global_transform
 		var last: Variant = _sent.get(id)
-		if last != null and _same(last, xf):
+		if last != null and (last == xf or _same(last, xf)):
 			continue
 		var wait := now - int(_sent_at.get(id, now - 1000))
 		if _flies_as_told(id, it, xf, wait):
 			continue
-		if wait < FAR_MOVE_MS and not it.call("is_held") and not _near_any(xf.origin, spots):
+		if wait < FAR_MOVE_MS and not it.call("is_held") and not mp.near_any(xf.origin, spots, FAR_MOVE_M):
 			continue
 		due.append([-_move_urgency(it, xf.origin, wait, spots), id, xf])
 	if due.size() > MOVE_BUDGET:
@@ -1784,13 +1783,6 @@ func _flight_tick() -> void:
 			told[3] = FLY_REPEAT + 1
 			due.append([0.0, id, it.global_transform])
 	_send_moves(due, now)
-
-
-func _near_any(at: Vector3, spots: Array) -> bool:
-	for s in spots:
-		if at.distance_squared_to(s) < FAR_MOVE_M * FAR_MOVE_M:
-			return true
-	return false
 
 
 func _speed_of(it: Node3D) -> Vector3:
@@ -1914,9 +1906,7 @@ func on_del(ids: PackedInt64Array, why := "guest") -> void:
 			continue
 		var it: Variant = _by_id.get(id)
 		_gone(id, it, why)
-		_forget(id)
-		if is_instance_valid(it):
-			_remove_copy(it)
+		on_gone(id)
 
 
 # Guest: the host's belt took these and they are rows now (see below).
@@ -2089,8 +2079,7 @@ func _movable(sender: int, id: int, owns: bool) -> bool:
 	if int(_owner.get(id, 0)) != sender:
 		if not owns:
 			return false
-		_owner[id] = sender
-		_track.erase(id)
+		_set_owner(id, sender)
 		_puppet(it)
 	return not it.is_held()
 
@@ -2268,10 +2257,7 @@ func on_claim(sender: int, id: int) -> void:
 			return
 		_owner[id] = sender
 		_let_go(it)
-	_owner[id] = sender
-	_held.erase(id)
-	_sent.erase(id)
-	_end_playback(id)   # the moves here are by the last owner's clock
+	_set_owner(id, sender)
 	if sender != _me():
 		_taken_at[id] = Time.get_ticks_msec()
 	if not alive:
@@ -2296,11 +2282,7 @@ func on_owner(id: int, owner: int) -> void:
 	var it: Variant = _by_id.get(id)
 	if not is_instance_valid(it) or int(_owner.get(id, 0)) == owner:
 		return
-	_owner[id] = owner
-	_end_playback(id)
-	_held.erase(id)
-	_sent.erase(id)
-	_hash.erase(id)
+	_set_owner(id, owner)
 	if owner == _me():
 		_release(it)
 		return
@@ -2366,10 +2348,7 @@ func on_census(sender: int, ids: PackedInt64Array, have: PackedInt64Array) -> vo
 	elif unsure.size() > 0:
 		mp.to_host(&"_rx_prop_ask", [unsure])
 	for id in drop:
-		var it: Variant = _by_id.get(id)
-		_forget(id)
-		if is_instance_valid(it):
-			_remove_copy(it)
+		on_gone(id)
 	var missing := PackedInt64Array()
 	for id in ids:
 		var it: Variant = _by_id.get(id)
@@ -2420,21 +2399,9 @@ func on_reset(first: bool, ids: PackedInt64Array, owners: PackedInt32Array, entr
 		_busy = true
 		props.clear()
 		_busy = false
-		_by_id.clear()
-		_owner.clear()
-		_sent.clear()
-		_hash.clear()
-		_goal.clear()
-		_track.clear()
-		_behind.clear()
-		_shown_at.clear()
-		_apart.clear()
-		_sent_at.clear()
-		_told_flight.clear()
+		for d in _item_tables():
+			d.clear()
 		_want.clear()
-		_held.clear()
-		_carrying.clear()
-		_flying.clear()
 		for it in _sinking.keys():
 			if is_instance_valid(it):
 				_remove_copy(it)
@@ -2461,16 +2428,12 @@ func peer_gone(pid: int) -> void:
 	for id in _owner:
 		if int(_owner[id]) != pid:
 			continue
-		_owner[id] = 1
-		_held.erase(id)
-		# its last moves are by a clock that is gone
-		_end_playback(id)
+		_set_owner(id, 1)
 		var it: Variant = _by_id.get(id)
 		if not is_instance_valid(it):
 			continue
 		if _me() == 1:
 			_release(it)
-			_sent.erase(id)
 
 
 # ------------------------------------------------------------------ Forcetron
@@ -2578,9 +2541,12 @@ func _watch_hatches() -> void:
 					ld.set("docked_in", null)
 				h.set("_load", null)
 				h.set("_state", 0)
+	var me := _me()
 	for id in _by_id.keys():
+		if int(_owner.get(id, 0)) != me:
+			continue
 		var it: Variant = _by_id[id]
-		if not is_instance_valid(it) or not _mine(id) or not _is_a(it, "HayContainer"):
+		if not is_instance_valid(it) or not _is_a(it, "HayContainer"):
 			continue
 		var hatch: Variant = it.get("docked_in")
 		var docked: bool = is_instance_valid(hatch)

@@ -18,6 +18,7 @@ extends Node
 #   - "native": newer game builds draw their belts smoothly in the game's own library, with no record
 #     pool to correct, so this file leaves them alone.
 
+const Motion = preload("mp_belt_motion.gd")
 const NEAR_M := 40.0          # belts this close to the player and in view are drawn smooth
 const VIEW_SLACK := 6.0       # m: a belt this far outside the view still counts (the view turns)
 const FIND_MS := 500          # how often the near / in-view list is made again (spread over frames)
@@ -96,8 +97,7 @@ var game_build := ""
 var probation := false
 var fault := ""              # why smooth drawing went off this run of the game ("" = it did not)
 var _build_asked := -1
-var _api := -1               # -1 not checked yet, 0 something missing (_off_state says what), 1 fine
-var _off_state := ""
+var _api := -1               # -1 not checked yet, 0 something missing (_off_why says what), 1 fine
 var _off_why := ""
 var _probation_end := 0
 var _probation_world := 0
@@ -221,22 +221,7 @@ func _step(e: Entry, t: int) -> void:
 		return
 	if e.v * step * 1.5 <= e.room:
 		return   # this step the group cannot reach its room: the drawer's own drawing is right
-	# the front of the run: what comes after its end (nothing moves on at a held end)
-	var v_out := false
-	if nj == 0 and not bool(run.end_held):
-		var dn: Variant = run.get("downstream")
-		if is_instance_valid(dn) and not bool(dn.get("blocked")):
-			# the next belt takes rows on unless its own end is held and it is full to the joint
-			var m := int(dn.count())
-			if m == 0 or not bool(dn.end_held) or float(dn.speed_of(int(dn.first()) + m - 1)) > 0.0:
-				v_out = true
-	# the free group runs into the jam if there is one (as fast as it clears), else into what is
-	# after the end: a belt whose last row moves, or an empty one, lets it on at its own speed.
-	# A jam that clears is left as it is (more room for it measured worse: rows stepped back).
-	if nj > 0:
-		e.extra = minf(e.v, maxf(_st[4], 0.0)) * step
-	elif v_out:
-		e.extra = e.v * step
+	e.extra = Motion.front_gain(run, nj, e.v, _st[4], step)
 	if e.extra > 0.0:
 		e.hot = true
 	updates += 1
@@ -530,7 +515,7 @@ func _check(now: int) -> bool:
 	if _api == 1:
 		return true
 	if _api == 0:
-		_set_state(_off_state, _off_why)
+		_set_state("off_update", _off_why)
 		return false
 	var run: Variant = _any_run()
 	if run == null:
@@ -546,7 +531,7 @@ func _check(now: int) -> bool:
 	game_build = b
 	if (run as Object).has_method("np_core_version"):
 		core_version = str(run.call("np_core_version"))
-	var miss := _api_missing(run)
+	var miss: Array = mp.missing_in(run, API, PROPS)
 	if drawer == "pool":
 		var pool: Variant = _pool_now()
 		if not is_instance_valid(pool):
@@ -564,9 +549,10 @@ func _check(now: int) -> bool:
 	elif not (BeltRunBatch as Script).get_script_property_list().any(func(pr): return pr["name"] == "_by_run"):
 		miss.append("BeltRunBatch._by_run")
 	if not miss.is_empty():
-		_set_state("off_update", "game update: belts differ (%s)" % ", ".join(miss))
+		_off_why = "game update: belts differ (%s)" % ", ".join(miss)
+		_set_state("off_update", _off_why)
 		event("belt smooth off: game build %s, belts differ: %s (normal drawing)" % [b, ", ".join(miss)])
-		_api_off()
+		_api = 0
 		return false
 	_api = 1
 	probation = not SMOOTH_BUILDS.has(b)
@@ -603,12 +589,6 @@ func _frac() -> float:
 	return Engine.get_physics_interpolation_fraction()
 
 
-func _api_off() -> void:
-	_api = 0
-	_off_state = state
-	_off_why = why
-
-
 func _start_probation(wid: int) -> void:
 	_probation_world = wid
 	_probation_end = Time.get_ticks_msec() + PROBATION_MS
@@ -633,24 +613,6 @@ func _note_old_core() -> void:
 				why_code += c
 	if why_code != "":
 		event("belt core: installer note %s" % why_code)
-
-
-func _api_missing(obj: Object) -> Array:
-	var have := {}
-	for m in obj.get_method_list():
-		if m is Dictionary and m.has("name"):
-			var args: Variant = m.get("args")
-			have[String(m["name"])] = (args as Array).size() if args is Array else -1
-	var miss: Array = []
-	for name in API:
-		if not have.has(name):
-			miss.append(String(name))
-		elif int(have[name]) != int(API[name]) and int(have[name]) >= 0:
-			miss.append("%s(%d args, want %d)" % [name, int(have[name]), int(API[name])])
-	for pr in PROPS:
-		if not (pr in obj):
-			miss.append(pr)
-	return miss
 
 
 func _set_state(s: String, w: String) -> void:

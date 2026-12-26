@@ -216,9 +216,7 @@ var _cost_i := 0
 var _runs_started := 0
 var _runs_done := 0
 var rewatched := 0               # hidden runs the game took back (and we took out again)
-var rows_drawn := 0
 var rows_written := 0
-var belts_drawn := 0
 var takes := 0                   # belts whose rows were taken from the table again (count)
 var frame_now := 0.0             # the display ms (the table's clock) this frame's rows were worked out for
 var _fpar := 0                   # frame parity: which half of the far belts is worked on
@@ -318,10 +316,8 @@ func stats() -> Dictionary:
 		nd += _bnr[_vis[j]]
 		if (_bfl[_vis[j]] & F_FAR) != 0:
 			nf += 1
-	rows_drawn = nd
-	belts_drawn = _nvis
 	return {"active": active, "fault": fault, "belts_hidden": _belts.size(),
-		"belts_drawn": belts_drawn, "rows_drawn": rows_drawn, "rows_written": rows_written, "slots": slots,
+		"belts_drawn": _nvis, "rows_drawn": nd, "rows_written": rows_written, "slots": slots,
 		"groups": _order.size(), "rewatched": rewatched, "bad_kinds": _kd_why.duplicate(), "frames": _cost_i,
 		"drawer": _drawer_name(),
 		"headless": _headless, "takes": takes, "belts_far": nf, "chg_on": _chg_on, "belts_act": _nact,
@@ -1843,9 +1839,7 @@ func _release_all() -> void:
 	for pid in _belts:
 		_show(_belts[pid])
 	_belts.clear()
-	rows_drawn = 0
 	rows_written = 0
-	belts_drawn = 0
 	_scan_i = -1
 	_scan = []
 	_scanv = []

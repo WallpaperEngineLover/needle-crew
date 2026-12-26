@@ -101,8 +101,6 @@ func _ready() -> void:
 
 var _font_cache: Font = null
 var _font_tried := false
-var _ui_font_cls: Script = null
-var _ui_font_tried := false
 
 
 # the game's bold UI font, if its UiFont helper is there
@@ -116,10 +114,7 @@ func _font() -> Font:
 
 
 func _ui_font() -> Script:
-	if not _ui_font_tried:
-		_ui_font_tried = true
-		_ui_font_cls = _global_class("UiFont")
-	return _ui_font_cls
+	return _global_class("UiFont")
 
 
 # a label the way the game does every one of its own: its font, regular or
@@ -377,6 +372,16 @@ func _fill_friends() -> void:
 		_friends_list.add_child(row)
 
 
+func _rich(size: int, width: float) -> RichTextLabel:
+	var l := RichTextLabel.new()
+	l.bbcode_enabled = true
+	l.fit_content = true
+	l.scroll_active = false
+	l.custom_minimum_size = Vector2(width, 0)
+	l.add_theme_font_size_override("normal_font_size", size)
+	return l
+
+
 func _edit(text: String, placeholder: String) -> LineEdit:
 	var e := LineEdit.new()
 	e.text = text
@@ -525,12 +530,7 @@ func _build_panel() -> void:
 	v = _friends_page
 
 	# step-by-step guide; the current step is highlighted in refresh()
-	_steps_label = RichTextLabel.new()
-	_steps_label.bbcode_enabled = true
-	_steps_label.fit_content = true
-	_steps_label.scroll_active = false
-	_steps_label.custom_minimum_size = Vector2(560, 0)
-	_steps_label.add_theme_font_size_override("normal_font_size", 17)
+	_steps_label = _rich(17, 560)
 	v.add_child(_steps_label)
 
 	_name_edit = _edit(mp.my_name, mp.t("name_hint"))
@@ -580,12 +580,7 @@ func _build_panel() -> void:
 	_style_bar(_progress)
 	v.add_child(_progress)
 
-	_players_label = RichTextLabel.new()
-	_players_label.bbcode_enabled = true
-	_players_label.fit_content = true
-	_players_label.scroll_active = false
-	_players_label.custom_minimum_size = Vector2(560, 0)
-	_players_label.add_theme_font_size_override("normal_font_size", 17)
+	_players_label = _rich(17, 560)
 	v.add_child(_players_label)
 
 	_help_label = _label(mp.t("panel_help"), 14, COL_DIM, true)
@@ -996,16 +991,11 @@ func _build_feed() -> void:
 
 
 func _build_roster() -> void:
-	_roster = RichTextLabel.new()
-	_roster.bbcode_enabled = true
-	_roster.fit_content = true
-	_roster.scroll_active = false
+	_roster = _rich(16, 284)
 	_roster.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_roster.add_theme_font_size_override("normal_font_size", 16)
 	_roster.add_theme_constant_override("outline_size", 5)
 	_roster.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
 	# bottom right, growing upwards: at the top right it sat on the game's own HUD
-	_roster.custom_minimum_size = Vector2(284, 0)
 	_roster.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	# the box around it: sized by its content (padding included), pinned to the bottom right
 	_roster_box = PanelContainer.new()

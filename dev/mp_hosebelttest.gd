@@ -6,24 +6,6 @@ extends "res://mods/needle_party/mp_hosetest.gd"
 # and a separate APPDATA each.
 
 
-func equip() -> void:
-	var p := player()
-	var t: int = Player.Tool.YARD_VAC
-	if not bool(GameState.call("has_tool", "yard_vac")):
-		GameState.call("grant_tool", "yard_vac")
-	var ranks: Variant = Tech.get("ranks")
-	if ranks is Dictionary:
-		ranks["vac_hose"] = maxi(1, int(ranks.get("vac_hose", 0)))
-	for i in 10:
-		p.call("_set_tool", t, true)
-		await frames(15)
-		if vac() != null and int(p.get("current_tool")) == t:
-			break
-		await sleep(0.5)
-	w("tool %d now %s vac=%s hose=%s has_vac_hose=%s" % [t, p.get("current_tool"), vac(), hose(),
-		Tech.call("has_vac_hose") if Tech.has_method("has_vac_hose") else "?"])
-
-
 func rounds() -> void:
 	await equip()
 	if vac() == null:

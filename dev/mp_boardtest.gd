@@ -13,10 +13,6 @@ const INK := Color8(200, 30, 30)
 const SPOTS := {"host": Vector2i(8, 8), "both_host": Vector2i(40, 8), "both_guest": Vector2i(80, 8), "held": Vector2i(8, 40)}
 
 
-func _process(_d: float) -> void:
-	pass
-
-
 func board() -> Node:
 	return mp.world_sync.builds.paint_boards.back()
 

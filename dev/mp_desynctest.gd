@@ -134,8 +134,8 @@ func stress_zone(n: Node) -> bool:
 
 func buckets() -> Dictionary:
 	var out := {}
-	for it in mp.world_sync.world.get("props").items:
-		if is_instance_valid(it) and String(it.item_id) == "bucket" and it.has_meta("mp_id"):
+	for it in items_of("bucket"):
+		if it.has_meta("mp_id"):
 			out[int(it.get_meta("mp_id"))] = [(it as Node3D).global_position, int(it.get("stored"))]
 	return out
 
@@ -448,7 +448,4 @@ func _ready() -> void:
 	await anew()
 	await order()
 	await turn()
-	w("end")
-	await wait_for(other, "end", 60.0)
-	await sleep(0.5)
-	get_tree().quit()
+	await finish(60.0)

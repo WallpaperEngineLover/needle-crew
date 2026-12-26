@@ -21,8 +21,8 @@ extends "res://mods/needle_party/mp_haylib.gd"
 
 
 func bucket_at(at: Vector3) -> Node3D:
-	for it in world().get("props").items:
-		if is_instance_valid(it) and String(it.item_id) == "bucket" and (it as Node3D).global_position.distance_to(at) < 0.8:
+	for it in items_of("bucket"):
+		if (it as Node3D).global_position.distance_to(at) < 0.8:
 			return it
 	return null
 
@@ -231,8 +231,8 @@ func lost(at: Vector3) -> void:
 		mp._rx_prop_hay.rpc_id(1, 987654321, 40, at)
 	await sleep(3.0)
 	var n := 0
-	for it in world().get("props").items:
-		if is_instance_valid(it) and String(it.item_id) == "hay_tuft" and (it as Node3D).global_position.distance_to(at) < 4.0:
+	for it in items_of("hay_tuft"):
+		if (it as Node3D).global_position.distance_to(at) < 4.0:
 			n += int(it.get("strands"))
 	w("lost: %d straws on the ground" % n)
 	await meet("lost done")

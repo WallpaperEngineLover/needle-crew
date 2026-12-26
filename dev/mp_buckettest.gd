@@ -12,9 +12,8 @@ var _last := ""
 
 func seen() -> String:
 	if not is_instance_valid(bucket):
-		for it in world().get("props").items:
-			if is_instance_valid(it) and String(it.item_id) == "bucket":
-				bucket = it
+		for it in items_of("bucket"):
+			bucket = it
 	if not is_instance_valid(bucket):
 		return "no bucket"
 	var id := int(bucket.get_meta("mp_id", 0))

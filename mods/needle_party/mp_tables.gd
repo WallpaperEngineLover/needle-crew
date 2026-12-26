@@ -319,9 +319,7 @@ func send_changes() -> void:
 		var h: int = d.hash()
 		if int(_hash.get(name, 0)) == h:
 			continue
-		_hash[name] = h
-		if name == "clocks":
-			_clock_agreed = _clock_rows(d)
+		_agree_on(name, d)
 		_note_table("changed here", name, d)
 		# a row whose building does not stand on the other side yet is dropped there
 		mp.world_sync.flush_builds_now()
@@ -464,9 +462,14 @@ func _expect(name: String, method: String, rows: Array) -> void:
 func _agree(name: String) -> void:
 	var d: Variant = _dict_of(name)
 	if d != null:
-		_hash[name] = d.hash()
-		if name == "clocks":
-			_clock_agreed = _clock_rows(d)
+		_agree_on(name, d)
+
+
+# Both sides have the table like this now.
+func _agree_on(name: String, d: Dictionary) -> void:
+	_hash[name] = d.hash()
+	if name == "clocks":
+		_clock_agreed = _clock_rows(d)
 
 
 # The game puts the needles of a row whose machine does not stand into the stock. A guest that
@@ -637,18 +640,12 @@ func on_table(sender: int, name: String, data: Dictionary) -> void:
 # is not sent straight back. The host passes a guest's edit on to everybody, that guest included.
 func _settle(sender: int, name: String, data: Dictionary) -> void:
 	var now: Variant = _dict_of(name)
-	_hash[name] = now.hash() if now is Dictionary else data.hash()
-	if name == "clocks" and now is Dictionary:
-		_clock_agreed = _clock_rows(now)
+	if now is Dictionary:
+		_agree_on(name, now)
+	else:
+		_hash[name] = data.hash()
 	if mp.is_host and sender != 1:
 		mp._rx_table.rpc(name, now if now is Dictionary else data)
-
-
-# Clocks are read in without a reset (see on_table), and from_dict only touches the machines it
-# has rows for, so one set back to 100% elsewhere would keep its old clock here. Rows are
-# [where the machine stands, clock, needles, ...]. Only a row that both sides had (the last
-# table sent or taken here) and that is now gone counts as "set back to 100%". Never touches
-# needles: a machine without a row has none.
 
 
 # Clocks are read in without a reset (see on_table). A machine set back to 100% somewhere

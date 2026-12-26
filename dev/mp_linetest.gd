@@ -17,10 +17,6 @@ extends "res://mods/needle_party/mp_testlib.gd"
 const ROWS := {"cut": 60.0, "pipe": 63.0, "host": 66.0, "same_host": 69.0, "same_guest": 72.0, "lost": 75.0}
 
 
-func _process(_d: float) -> void:
-	pass
-
-
 func on_row(z: float) -> Array:
 	return (builds().conveyors + builds().water_mains).filter(func(c: Node) -> bool:
 		return is_instance_valid(c) and not c.is_queued_for_deletion() and absf(c.a.z - z) < 0.5)

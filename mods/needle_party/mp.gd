@@ -376,7 +376,7 @@ func _keep_yard_running() -> void:
 		var now := Time.get_ticks_msec()
 		if not is_instance_valid(_pause_menu) and now >= _pause_look_at:
 			_pause_look_at = now + 1000
-			_pause_menu = _find_pause_menu(get_tree().current_scene)
+			_pause_menu = find_by_script(get_tree().current_scene, "pause_menu.gd")
 		if is_instance_valid(_pause_menu) and _pause_menu.has_method("is_open") and bool(_pause_menu.call("is_open")):
 			get_tree().paused = false
 
@@ -416,17 +416,43 @@ func _tell_pause_setting(cfg: Node, on: bool) -> void:
 			cfg.connect("pause_in_menu_changed", e[0], e[1])
 
 
-func _find_pause_menu(n: Node) -> Node:
-	if n == null:
+func find_by_script(n: Node, file: String, levels := 64) -> Node:
+	if n == null or levels < 0:
 		return null
 	var s: Script = n.get_script()
-	if s != null and s.resource_path.ends_with("pause_menu.gd"):
+	if s != null and s.resource_path.ends_with(file):
 		return n
 	for c in n.get_children():
-		var hit := _find_pause_menu(c)
+		var hit := find_by_script(c, file, levels - 1)
 		if hit != null:
 			return hit
 	return null
+
+
+func near_any(at: Vector3, spots: Array, reach: float) -> bool:
+	for s in spots:
+		if at.distance_squared_to(s) < reach * reach:
+			return true
+	return false
+
+
+# Of these methods (name -> number of arguments) and properties, the ones this object lacks or has changed, by name.
+func missing_in(obj: Object, methods: Dictionary, props: Array) -> Array:
+	var have := {}
+	for m in obj.get_method_list():
+		if m is Dictionary and m.has("name"):
+			var args: Variant = m.get("args")
+			have[String(m["name"])] = (args as Array).size() if args is Array else -1
+	var miss: Array = []
+	for name in methods:
+		if not have.has(name):
+			miss.append(String(name))
+		elif int(have[name]) != int(methods[name]):
+			miss.append("%s(%d args, want %d)" % [name, int(have[name]), int(methods[name])])
+	for p in props:
+		if not (p in obj):
+			miss.append(p)
+	return miss
 
 
 # ---------------------------------------------------------------- scenes
@@ -496,10 +522,9 @@ func _start_world_sync(world: Node) -> void:
 	if not active():
 		return
 	if is_host:
-		_public_t = PUBLIC_TICK  # the list says we are playing right away
 		_broadcast_host_in_world(true)
 		for pid in players.keys():
-			if pid != 1 and str(players[pid].get("state", "")) != "world":
+			if pid != 1 and not in_yard(pid):
 				send_world(pid)
 	elif _mp_world_load:
 		_mp_world_load = false
@@ -918,17 +943,13 @@ func leave(reason: String = "") -> void:
 	phase = Phase.OFFLINE
 	is_host = false
 	players.clear()
-	pings.clear()
-	_way_out.clear()
-	way_ms.clear()
-	_behind_since.clear()
+	for d in _peer_tables():
+		d.clear()
 	restore_rules()
 	_rules_hash = 0
 	_world_rx.clear()
 	_next_world.clear()
 	_let_yard_go()
-	_loading_since.clear()
-	_world_no.clear()
 	_mp_world_load = false
 	if world_sync != null:
 		world_sync.clear_avatars()
@@ -1004,13 +1025,15 @@ const ANSWER_LEAVE_S := 60.0
 var _welcomed := false   # guest: the host has let us in
 
 
+# What is kept per connected player, by peer id.
+func _peer_tables() -> Array[Dictionary]:
+	return [pings, _way_out, way_ms, _behind_since, _loading_since, _world_no]
+
+
 func _on_peer_disconnected(id: int) -> void:
 	trace.note("peer %d disconnected" % id)
-	_loading_since.erase(id)
-	_world_no.erase(id)
-	_way_out.erase(id)
-	way_ms.erase(id)
-	_behind_since.erase(id)
+	for d in _peer_tables():
+		d.erase(id)
 	if players.has(id):
 		ui.notify(t("left") % players[id]["name"], players[id]["color"])
 		players.erase(id)
@@ -1551,6 +1574,10 @@ func unpack(packed: PackedByteArray, raw_size: int, limit := UNPACK_MAX) -> Vari
 	return bytes_to_var(raw) if raw.size() == raw_size else null
 
 
+func in_yard(id: int) -> bool:
+	return id != 1 and players.has(id) and str(players[id].get("state", "")) == "world"
+
+
 func _is_loading(id: int) -> bool:
 	return players.has(id) and str(players[id].get("state", "")) == "loading"
 
@@ -1907,7 +1934,7 @@ func _on_achievement_heard(api: String) -> void:
 func _pass_achievement(api: String, earner: int) -> void:
 	for pid in players.keys():
 		var id := int(pid)
-		if id != 1 and id != earner and str(players[pid].get("state", "")) == "world":
+		if id != earner and in_yard(id):
 			_rx_unlock.rpc_id(id, api, earner)
 
 
@@ -1931,7 +1958,7 @@ func _rx_unlock(api: String, earner: int) -> void:
 	if not _ach_names.has(api):
 		return
 	if is_host:
-		if not players.has(from) or str(players[from].get("state", "")) != "world":
+		if not in_yard(from):
 			return
 		earner = from
 		_pass_achievement(api, earner)

@@ -6,9 +6,6 @@ extends "res://mods/needle_party/mp_testlib.gd"
 # and a separate APPDATA each. MP_PORT for two pairs side by side.
 const AT := Vector3(13, 0, 5)
 
-func _process(_d: float) -> void:
-	pass
-
 func in_file(k: String) -> Variant:
 	var c := ConfigFile.new()
 	c.load("user://settings.cfg")

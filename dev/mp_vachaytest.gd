@@ -25,8 +25,8 @@ func _physics_process(_delta: float) -> void:
 
 
 func bucket_near(at: Vector3) -> Node3D:
-	for it in world().get("props").items:
-		if is_instance_valid(it) and String(it.item_id) == "bucket" and (it as Node3D).global_position.distance_to(at) < 3.0:
+	for it in items_of("bucket"):
+		if (it as Node3D).global_position.distance_to(at) < 3.0:
 			return it
 	return null
 
@@ -147,8 +147,8 @@ func full_hatch() -> void:
 			took += int(h.call("take_loose", 100))
 	await sleep(3.0)
 	var loose := 0
-	for it in world().get("props").items:
-		if is_instance_valid(it) and String(it.item_id) == "hay_tuft" and (it as Node3D).global_position.distance_to(h.global_position) < 8.0:
+	for it in items_of("hay_tuft"):
+		if (it as Node3D).global_position.distance_to(h.global_position) < 8.0:
 			loose += int(it.get("strands"))
 	w("full hatch: took %d, stored %d of %d, %d on the ground" % [took, h.get("stored"), DumpHatch.CAPACITY, loose])
 	await meet("hatch full done")

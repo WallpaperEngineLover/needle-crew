@@ -124,7 +124,4 @@ func _ready() -> void:
 		falls.size(), never, stands[stands.size() / 2] if stands else -1, stands[-1] if stands else -1,
 		times[times.size() / 2] if times else -1, times[-1] if times else -1, jumps, frames, props().items.size()])
 	await carried()
-	w("end")
-	await wait_for(other, "end", 10.0)
-	await sleep(0.5)
-	get_tree().quit()
+	await finish(10.0)

@@ -152,13 +152,6 @@ func _process_inner(delta: float) -> void:
 		_census()
 
 
-func _near(at: Vector3, spots: Array, reach := RANGE) -> bool:
-	for s in spots:
-		if at.distance_squared_to(s) < reach * reach:
-			return true
-	return false
-
-
 const SCAN_SLICE := 500   # new straws are looked for in a slice of the pile per tick
 var _scan_at := 0
 
@@ -180,7 +173,7 @@ func _mouths_here() -> Array:
 
 
 func _at_mouth(at: Vector3) -> bool:
-	return _near(at, _mouths, MOUTH_R)
+	return mp.near_any(at, _mouths, MOUTH_R)
 
 
 # Straw at a mouth that _scan leaves out, also one slice of the pile per tick.
@@ -227,7 +220,7 @@ func _scan() -> void:
 		var b: Variant = _mine[sid]
 		var keep: bool = not watchers.is_empty() and is_instance_valid(b) \
 			and b.is_inside_tree() and not bool(b.get_meta("protected", false)) \
-			and (_near(b.global_position, watchers) or _at_mouth(b.global_position))
+			and (mp.near_any(b.global_position, watchers, RANGE) or _at_mouth(b.global_position))
 		if keep:
 			continue
 		_mine.erase(sid)
@@ -256,7 +249,7 @@ func _scan() -> void:
 			if bool(b.get_meta("protected", false)):
 				continue
 			var body := b as Node3D
-			if not body.is_inside_tree() or not _near(body.global_position, watchers):
+			if not body.is_inside_tree() or not mp.near_any(body.global_position, watchers, RANGE):
 				continue
 			_take_on(body, adds)
 		_scan_at = (_scan_at + looked) % n
