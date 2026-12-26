@@ -3026,6 +3026,7 @@ func _sw_tick() -> void:
 func _sw_map() -> void:
 	_sw_hp.clear()
 	_sw_depth.clear()
+	_after_belt.clear()
 	for k in _paths:
 		var p: Variant = _paths[k]
 		if p == null or not is_instance_valid(p):
@@ -3264,10 +3265,34 @@ func _sw_aims(path: Node, seqs: PackedInt32Array, flags: int, disp: float) -> Va
 	if not st_glide or (flags & 4) == 0:
 		return null
 	var key := _key_of(path)
-	var downs: Array = []
-	for k in (_down.get(key, []) as Array):
-		downs.append(_st_kid(k))
-	return Motion.future(_sw_queue, _st_kid(key), seqs, disp, downs, float(path.run.length()))
+	return Motion.future(_sw_queue, _st_kid(key), seqs, disp, _sw_after_belt(key, path))
+
+
+# the belts a row of this one can be on soon: [[number, where it starts in this belt's s], ...], nearest first
+const AFTER_M := 6.0          # a row at 5 m/s goes this far in more than a second
+var _after_belt := {}         # belt key -> that list (cleared with the map)
+
+func _sw_after_belt(key: String, path: Node) -> Array:
+	var got: Variant = _after_belt.get(key)
+	if got is Array:
+		return got
+	var out: Array = []
+	var seen := {key: true}
+	var line: Array = [[key, float(path.run.length())]]
+	var i := 0
+	while i < line.size() and out.size() < 24:
+		var e: Array = line[i]
+		i += 1
+		for k in (_down.get(e[0], []) as Array):
+			if seen.has(k):
+				continue
+			seen[k] = true
+			out.append([_st_kid(k), e[1]])
+			var p: Variant = _paths.get(k)
+			if p != null and is_instance_valid(p) and float(e[1]) - float(line[0][1]) < AFTER_M:
+				line.append([k, float(e[1]) + float(p.run.length())])
+	_after_belt[key] = out
+	return out
 
 
 func _sw_apply(d: Dictionary, disp: float, due := -1.0) -> void:

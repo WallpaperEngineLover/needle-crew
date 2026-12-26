@@ -87,10 +87,11 @@ static func index_word(d: Dictionary) -> Dictionary:
 
 
 # Where the host has the rows of belt `kid` next, seen from `now`. `queue`: [[due, word], ...] with
-# word["ix"] = index_word(). `downs`: numbers of the belts after it; `length`: its own.
+# word["ix"] = index_word(). `downs`: the belts after it, [[number, where it starts in this belt's s], ...],
+# several belts on: a quick row is over a 1 m belt and onto the one after that between two words.
 # Returns [host ms, spots, how much further each goes in GRACE_MS], both by place in `seqs`, NAN for a
 # row no later word has; [] when no later word has the belt.
-static func future(queue: Array, kid: int, seqs: PackedInt32Array, now: float, downs: Array, length: float) -> Array:
+static func future(queue: Array, kid: int, seqs: PackedInt32Array, now: float, downs: Array) -> Array:
 	var word: Dictionary = {}
 	var e: Array = []
 	for w in queue:
@@ -137,15 +138,15 @@ static func future(queue: Array, kid: int, seqs: PackedInt32Array, now: float, d
 		spots[j] = NAN
 		more[j] = 0.0
 		# gone over the end by then: on a belt after this one
-		for dk in downs:
-			var c: Variant = (word["ix"] as Dictionary).get(dk)
+		for dn in downs:
+			var c: Variant = (word["ix"] as Dictionary).get(dn[0])
 			if c == null:
 				continue
 			var bd := int(c[2])
 			for k in range(int(c[1]) - 1, -1, -1):   # it came on at the back
 				if ints[int(c[0]) + k] == q:
 					var go := maxf(vs[bd + k], 0.0)
-					spots[j] = length + ss[bd + k] + go * (float(e[3]) - float(c[3])) * 0.001
+					spots[j] = float(dn[1]) + ss[bd + k] + go * (float(e[3]) - float(c[3])) * 0.001
 					more[j] = minf(go * GRACE_MS * 0.001, maxf(rs[bd + k], 0.0))
 					break
 			if not is_nan(spots[j]):

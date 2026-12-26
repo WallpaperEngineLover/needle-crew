@@ -200,7 +200,7 @@ func guest_run(words: Array, truth: Array, net: Array, glide: bool, fps: float) 
 				var seqs: PackedInt32Array = w["i"].slice(e[0], e[0] + e[1])
 				var ident := PackedInt32Array(range(seqs.size()))
 				var cap: float = w["l"][(b - 1) * 2 + 1]
-				var aims: Variant = Motion.future(queue, b, seqs, disp, [2] if b == 1 else [], LEN) if glide else null
+				var aims: Variant = Motion.future(queue, b, seqs, disp, [[2, LEN]] if b == 1 else []) if glide else null
 				table.put(paths[b - 1], seqs, ident, w["s"], w["v"], w["r"], e[2], e[3], e[3] + (cap + 0.15) * 1000.0, disp, [], aims)
 		table.tick(disp)
 		if t < 6000.0:

@@ -29,7 +29,6 @@ const ROUNDS := [
 	["glide_40fps_bad_line", {"st_net": NET}, 40],
 	["before_40fps_bad_line", {"st_glide": false, "st_net": NET}, 40],
 	["glide_full_fps", {}, 0],
-	["before_full_fps", {"st_glide": false}, 0],
 ]
 const DEFAULTS := {"st_glide": true, "st_net": [], "st_ins_now": false, "st_ins_step": false, "st_defer": 0, "st_pick_off": 0.06, "st_slack": 0.15}
 
@@ -136,21 +135,23 @@ func _go_reset() -> void:
 	_g_big = 0.0
 	_g_s = 0.0
 
+# cur: row number -> [place in the world, belt]: followed over the joints too
 func _go_frame(cur: Dictionary, dt: float) -> void:
 	var out := {}
 	for k in cur:
 		var e: Array = _g.get(k, [])
 		if e.is_empty():
-			out[k] = [cur[k], 0.0, -1.0]   # spot, usual speed, how long it stands (-1: has not gone yet)
+			out[k] = [cur[k][0], 0.0, -1.0]   # spot, usual speed, how long it stands (-1: has not gone yet)
 			continue
-		var d := float(cur[k]) - float(e[0])
+		var d := (cur[k][0] as Vector3).distance_to(e[0])
 		var v := d / maxf(dt, 0.001)
 		var usual := float(e[1])
 		var st := float(e[2])
 		if v > 0.08:
 			if st > 0.015 and st < 0.25:
 				_g_stops += 1
-			if usual > 0.0 and v > 2.5 * usual and d > 0.03:
+			# quicker than the belt itself can carry it (a row leaving a queue is much quicker than it was: no leap)
+			if d > 0.03 and v > 1.5 * _top_of(str(cur[k][1])):
 				_g_leaps += 1
 				_g_big = maxf(_g_big, d)
 			usual = v if usual <= 0.0 else usual + (minf(v, usual * 2.0) - usual) * 0.05
@@ -158,8 +159,28 @@ func _go_frame(cur: Dictionary, dt: float) -> void:
 			_g_s += dt
 		elif st >= 0.0:
 			st += dt
-		out[k] = [cur[k], usual, st]
+		out[k] = [cur[k][0], usual, st]
 	_g = out
+
+# the speed a belt runs at: the quickest row on it (or on any, 4.4 m/s at least) seen so far
+var _tops := {}
+var _tops_at := -10000
+
+func _top_of(key: String) -> float:
+	var now := Time.get_ticks_msec()
+	if now - _tops_at > 1000:
+		_tops_at = now
+		for p in BeltPath._live:
+			if not is_instance_valid(p) or not p.is_inside_tree():
+				continue
+			var top := 0.0
+			var f := int(p.run.first())
+			for i in range(f, f + int(p.run.count())):
+				top = maxf(top, float(p.run.speed_of(i)))
+			for kk in [bs().call("_key_of", p), str(p.get_instance_id())]:
+				_tops[kk] = maxf(float(_tops.get(kk, 0.0)), top)
+	var t := float(_tops.get(key, 0.0))
+	return t if t > 0.0 else 4.4
 
 func _go_line(tag: String) -> void:
 	var m := maxf(_g_s, 1.0) / 100.0
@@ -167,12 +188,9 @@ func _go_line(tag: String) -> void:
 
 
 # the host's own rows near `center`, as the game draws them
-var _hb := PackedFloat64Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
-
 func host_rows(center: Vector3) -> Dictionary:
 	var out := {}
 	mp.factory_join()
-	var frac := Engine.get_physics_interpolation_fraction()
 	for p in BeltPath._live:
 		if not is_instance_valid(p) or not p.is_inside_tree() or not (p.get("_mid") is Vector3):
 			continue
@@ -183,15 +201,17 @@ func host_rows(center: Vector3) -> Dictionary:
 		var n := int(run.count())
 		if n == 0:
 			continue
-		run.draw_into(_hb)
-		var lead := maxf(float(run.lead_seconds(frac, mp.belt_tick())), 0.0)
-		var nj := int(_hb[7])
-		var nf := int(_hb[8])
 		var f := int(run.first())
+		var ln: PackedVector3Array = run.line()
+		var a := ln[0]
+		var ab := (ln[ln.size() - 1] - a) / maxf(float(run.length()), 0.01)
 		for k in n:
-			var v := float(_hb[4]) if k < nj else (float(_hb[1]) if k < nj + nf else float(run.speed_of(f + k)))
-			var room := float(_hb[5]) if k < nj else (float(_hb[2]) if k < nj + nf else float(run.row_room(f + k)))
-			out["%d|%d" % [p.get_instance_id(), int(run.seq_of(f + k))]] = float(run.s_of(f + k)) + (minf(v * lead, maxf(room, 0.0)) if v > 0.0 else 0.0)
+			# where the game's own drawer has it (mp_flowtest)
+			var q := int(run.seq_of(f + k))
+			var got: Variant = ClassDB.class_call_static("BeltFrameDraw", "debug_drawn", run, q)
+			if got == null or got.size() < 2 or float(got[1]) < 0.0:
+				continue
+			out[q] = [a + ab * float(got[0]), p.get_instance_id()]
 	return out
 
 func host_eye() -> void:
@@ -230,7 +250,9 @@ func measure(tag: String) -> void:
 		last = now
 		frames += 1
 		var cur := {}
+		var eye := {}
 		for r in drawn(center):
+			eye[int(r[1])] = [r[3], str(r[0])]
 			var k := "%s|%d" % [str(r[0]), int(r[1])]
 			var s := float(r[4])
 			cur[k] = s
@@ -239,7 +261,7 @@ func measure(tag: String) -> void:
 				var a0: PackedFloat32Array = steps.get(k, PackedFloat32Array())
 				a0.append(s - float(prev[k]))
 				steps[k] = a0
-		_go_frame(cur, (now - was_us) / 1e6)
+		_go_frame(eye, (now - was_us) / 1e6)
 		prev = cur
 		_why_frame(center)
 	var secs := (Time.get_ticks_usec() - t0) / 1e6
@@ -276,7 +298,7 @@ func measure(tag: String) -> void:
 	if _tab != null and is_instance_valid(_tab):
 		var sl: Array = _tab.get("snap_log")
 		for i in mini(sl.size(), 400):
-			if i % maxi(sl.size() / 12, 1) == 0:
+			if i % maxi(sl.size() / 6, 1) == 0:
 				w("  SNAP %s" % sl[i])
 		w("  SNAPS noted: %d, queue %d, gap told %d" % [sl.size(), (bs().get("_sw_queue") as Array).size(), int((bs().get("_motion") as RefCounted).get("_gap"))])
 	w("ROUND %s: fps=%.0f worst_frame_ms=%.0f rows=%d frames=%d stood=%.1f%% jump=%.1f%% back=%.2f%% | reput_near=%d behind=%d over20cm=%d mean_cm=%.1f snapped=%.1f%% blinks=%d late95=%.0f buf=%.0f" % [
