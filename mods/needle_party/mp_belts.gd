@@ -185,6 +185,7 @@ func _process_inner(delta: float) -> void:
 	if _t < TICK or not _send_slot.take():
 		return
 	_t = 0.0
+	mp.factory_join()
 	send_all()
 
 
@@ -1466,7 +1467,7 @@ func _run_len(run: Variant) -> float:
 
 var word_tap := Callable()
 var ev_tap := Callable()
-var stuck_tap := Callable()  # test tools only: why a let-go row did not come over     # test tools only: ("walias"|"forced", key, seq, ...)
+var stuck_tap := Callable()  # test tools only: why a let-go row did not come over
 var _cur_k := ""   # test tools only (mp_control "caught"): (key, host rows, alias map)
 
 func _restore(path: Node, rows: Array, synced := false) -> void:
@@ -1595,6 +1596,7 @@ func _restore(path: Node, rows: Array, synced := false) -> void:
 		if not found:
 			rest2.append(e)
 	_pend_since[k] = pend
+	var all_rest := rest
 	rest = rest2
 	var ts1 := Time.get_ticks_usec()
 	_ts_joint += ts1 - ts0
@@ -1727,7 +1729,7 @@ func _restore(path: Node, rows: Array, synced := false) -> void:
 			touched = true
 		else:
 			# gone from the other route after all: the host's row, as before
-			for e in rest:
+			for e in all_rest:
 				if int((e[0] as Dictionary).get("seq", -1)) == int(m[3]):
 					boards.append(e)
 	for b in boards:
@@ -2300,6 +2302,9 @@ func _st_send_all() -> void:
 	for pid in _st_peers.keys():
 		if not mp.players.has(pid):
 			_st_peers.erase(pid)
+			continue
+		# the ask was its old world's, the new one makes its own
+		if mp._is_loading(int(pid)):
 			continue
 		_st_send(int(pid), _st_peers[pid], now)
 	mp.perf("belts.stream", Time.get_ticks_usec() - t0)

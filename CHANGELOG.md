@@ -1,7 +1,7 @@
 # Changelog (NEEDLE CREW)
 
 ## 1.0.11 (not released yet)
-Every player needs this version (protocol 27).
+Every player needs this version (protocol 28).
 - Fixed: **belt lines and pipes a guest built disappeared, and sometimes came back a minute later.** When
   one piece of a line was taken out or swapped (a splitter put into it is enough), every other PC took
   down the whole line. If that was the host's, the building check later removed it for the guest as well.
@@ -16,6 +16,30 @@ Every player needs this version (protocol 27).
 - Thrown items fly smoothly for the other players. The host sends the throw, both sides work out the same
   flight from it, and a new message only comes when the item hits something. A lost or late message no
   longer stops it in the air, and a correction fades in instead of a jump.
+- Fixed: what a guest carried or had thrown when it left the session jumped back for the others, by up to
+  9 m, and hung in the air for a moment. It falls from where it was.
+- Fixed: joining a friend out of your own yard threw away what you did there since the last save, also when
+  the host turned you away. Your yard is saved first now, also by the button that closes the game after an
+  update.
+- Fixed: when the host changed a yard option (or GUESTS MAY USE F6) in a session, items a guest had put
+  down could vanish again as "floor full". After a session the host's limit for items on the floor stayed
+  in place of your own.
+- Fixed: playing on after UPDATE NOW without a restart could mix parts of the old and the new version.
+- Fixed: a cancelled join over Steam, or two clicks on CREATE LOBBY, left you in a lobby nobody plays in.
+- Fixed: hay could be missing on a guest's belt behind a splitter until the next update, when it had gone the
+  other way there.
+- F8 (RESYNC): the host sends no belts to a guest that is still loading, so the world arrives sooner.
+- Fixed: over Steam a guest never got the last part of the host's world (what changed while it loaded, loose
+  needles, tech) in a yard with several full silos: the message was bigger than Steam takes. It is packed now.
+- Fixed: another player's farmer sank up to 1.2 m into the ground after a jump or a fall and came up again
+  half a second later.
+- Fixed: a world restored from a guest's backup counted every mission as paid, so none of the open ones gave
+  money or a building any more. A backup is also no longer written while the belts are stepping.
+- Fixed: a guest's own yard options (tidy up, always day, limits for loose items) could be the host's after
+  the next start of the game, and "pause in menu" could be off.
+- Installer: it finds the game in a Steam library whose path has letters like "ü" in it, no longer stops
+  at a library on a disk that is not plugged in, and works when the zip was unpacked straight into the game
+  folder. An install that fails leaves no override.cfg behind that names a mod which is not there.
 - Less stutter while others build: several changes that arrive together are read once, not once each, and
   a guest's machines are held once a frame.
 - A guest gets much less data: about 90 KB/s instead of 356 in a yard with 560 buildings while three

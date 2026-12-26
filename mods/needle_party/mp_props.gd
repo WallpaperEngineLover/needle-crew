@@ -16,7 +16,7 @@ const CENSUS_TICK := 6.0
 const MOVE_EPS := 0.005
 const BASIS_EPS := 0.01
 const MOVE_BUDGET := 120   # items a tick
-const MOVE_PACKET := 30    # MOVE_ROW bytes each: fits one packet, a lost one takes no others with it
+const MOVE_PACKET := 27    # MOVE_ROW bytes each: Steam cuts what is over about 1130 bytes in two, and then either half lost loses all
 const MOVE_ROW := 40       # bytes, written by _put_row
 const FAR_MOVE_M := 35.0   # nobody within this: fewer updates, the playback fills them in
 const FAR_MOVE_MS := 280
@@ -93,16 +93,16 @@ func session_started() -> void:
 # keeps the floor tidy now; the guest gets what it folds away like any other removal. The
 # cap is lifted for as long as we are a guest and put back when we leave (it is not
 # written to the settings file, checked).
+const NO_CAP := 1000000
 var _cap_was: Variant = null
 
+# Every frame: the host's rules set the cap again whenever one of them changes.
 func _lift_floor_cap() -> void:
-	if _cap_was != null:
-		return
 	var cfg := get_node_or_null("/root/Cfg")
-	if cfg == null or cfg.get("prop_cap") == null:
+	if cfg == null or cfg.get("prop_cap") == null or int(cfg.get("prop_cap")) == NO_CAP:
 		return
 	_cap_was = cfg.get("prop_cap")
-	cfg.set("prop_cap", 1000000)
+	cfg.set("prop_cap", NO_CAP)
 
 
 # (1.2.19) Over the floor cap the host's game folds loose items away ("FLOOR FULL"), and
@@ -273,7 +273,8 @@ func _restore_floor_cap() -> void:
 	# (shutdown as the game quits: we are out of the tree, so no absolute path)
 	var ml := Engine.get_main_loop()
 	var cfg: Node = (ml as SceneTree).root.get_node_or_null("Cfg") if ml is SceneTree else null
-	if cfg != null:
+	# leaving a session has put the player's own cap back before this, _cap_was is the host's
+	if cfg != null and int(cfg.get("prop_cap")) == NO_CAP:
 		cfg.set("prop_cap", _cap_was)
 	_cap_was = null
 
@@ -1903,7 +1904,8 @@ func _flight_tick() -> void:
 		var it: Variant = _by_id.get(id)
 		if due.size() >= MOVE_PACKET:
 			break
-		if not is_instance_valid(it) or not _mine(id) or not it.is_inside_tree():
+		# slow or lying: nobody takes it to fly on
+		if not is_instance_valid(it) or not _mine(id) or not it.is_inside_tree() or _speed_of(it).length_squared() < 1.0:
 			_told_flight.erase(id)
 			continue
 		var left: int = _told_flight[id][3]
@@ -2304,7 +2306,13 @@ func _on_track(id: int, list: Array, now: float, delta: float) -> Transform3D:
 func _path_at(id: int, list: Array, at: float) -> Transform3D:
 	var last: Array = list.back()
 	if at >= last[0]:
-		return last[1] if last[2] == Vector3.ZERO else _flown_on(_by_id[id], last[1], last[2], last[3], (at - last[0]) / 1000.0)
+		if last[2] == Vector3.ZERO:
+			return last[1]
+		# its owner is only quiet about what flies: a slow one has stopped, or its last word is lost
+		var on: float = at - last[0]
+		if last[2].length_squared() < 1.0:
+			on = minf(on, COAST_MS)
+		return _flown_on(_by_id[id], last[1], last[2], last[3], on / 1000.0)
 	var k := 1
 	while k < list.size() - 1 and list[k][0] < at:
 		k += 1
@@ -2607,6 +2615,8 @@ func peer_gone(pid: int) -> void:
 			continue
 		_owner[id] = 1
 		_held.erase(id)
+		# its last moves are by a clock that is gone
+		_end_playback(id)
 		var it: Variant = _by_id.get(id)
 		if it == null or not is_instance_valid(it):
 			continue

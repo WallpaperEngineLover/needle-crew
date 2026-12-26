@@ -180,8 +180,13 @@ func _link(sig: String, cb: Callable) -> void:
 # ---------------------------------------------------------------- lobbies
 
 var public_info := {}  # what a public server shows in the list; empty = friends only
+# Steam answers a moment later. When that is not wanted any more, we would stay in a lobby nobody plays in.
+var _creating := false
+var _joining := 0        # the lobby we asked to enter
 
 func host_lobby(max_players: int = 8) -> void:
+	_creating = true
+	_joining = 0
 	# 2 = LOBBY_TYPE_PUBLIC is searchable; FRIENDS_ONLY keeps it to invites
 	steam.call("createLobby", 2 if not public_info.is_empty() else 1, max_players)
 
@@ -210,10 +215,14 @@ func _on_lobby_match_list(lobbies: Array) -> void:
 
 
 func join_lobby(id: int) -> void:
+	_creating = false
+	_joining = id
 	steam.call("joinLobby", id)
 
 
 func leave_lobby() -> void:
+	_creating = false
+	_joining = 0
 	if lobby_id != 0:
 		steam.call("leaveLobby", lobby_id)
 		# or friends can still "join game" a lobby that is gone
@@ -255,6 +264,10 @@ func get_lobby_data(key: String) -> String:
 
 
 func _on_lobby_created(connect_code: int, id: int) -> void:
+	if connect_code == 1 and not _creating:
+		steam.call("leaveLobby", id)
+		return
+	_creating = false
 	if connect_code == 1:
 		lobby_id = id
 		lobby_owner = steam_id
@@ -294,6 +307,10 @@ func lobby_from_command_line() -> int:
 
 
 func _on_lobby_joined(id: int, _perms: int, _locked: bool, response: int) -> void:
+	# our own new lobby says "joined" too, maybe before "created"
+	if response == 1 and id != _joining and id != lobby_id and not _creating:
+		steam.call("leaveLobby", id)
+		return
 	if response == 1:
 		lobby_id = id
 		lobby_owner = int(steam.call("getLobbyOwner", id))

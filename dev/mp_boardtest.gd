@@ -72,6 +72,8 @@ func door() -> void:
 	var belt: Node = b.conveyors.filter(func(c: Node) -> bool: return absf(c.a.z - 60.0) < 0.5)[0]
 	var key: String = mp.world_sync.belts_sync._key_of(belt)
 	var doors: Node = mp.world_sync.doors_sync
+	if role == "host":
+		doors.set_process(false)   # its own, empty list goes out every 5 s
 	for s in [2.0, 3.0, -1.0]:
 		var row := [key, "bucket", s, 0.25, 0.3, 4, -1]
 		if role == "host":

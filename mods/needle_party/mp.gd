@@ -10,7 +10,7 @@ const VERSION := "1.0.11"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.5  # full ga
 # belt messages the older host never sent, and every belt jammed. Host and guest must match.
 # Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
 # older guest's _rx_hello lands on another method and the version check never runs.
-const PROTOCOL := 27
+const PROTOCOL := 28
 const WIRE_VERSION := "crew-" + VERSION + "p%d" % PROTOCOL
 # Public servers (the PUBLIC SERVERS tab, mp_ui._build_servers): off for now. The code
 # stays; set this to true to bring the tab and public lobbies back.
@@ -103,7 +103,8 @@ func _ready() -> void:
 	if OS.get_environment("MP_PROBE") != "":
 		# dev only, not shipped: dump the game's script API for a new game build
 		_add_dev("mp_probe.gd")
-	for f in ["mp_world.gd", "mp_avatar.gd", "mp_i18n.gd", "mp_props.gd",
+	# all of them now: after UPDATE NOW the folder has the next version's, and the two do not fit together
+	for f in ["mp_world.gd", "mp_avatar.gd", "mp_i18n.gd", "mp_props.gd", "mp_belts.gd", "mp_belt_replay.gd",
 			"mp_machines.gd", "mp_strands.gd", "mp_contracts.gd", "mp_trace.gd", "mp_boards.gd", "mp_tables.gd", "mp_hose.gd", "mp_doors.gd"]:
 		var s: Script = load(base_dir + "/" + f)
 		if s == null or not s.can_instantiate():
@@ -275,6 +276,7 @@ func update_blocked() -> bool:
 func update_click() -> void:
 	match int(updater.state):
 		updater.State.DONE:
+			_save_own_yard()
 			get_tree().quit()
 		updater.State.FAILED:
 			open_update_page()
@@ -390,6 +392,7 @@ func _keep_yard_running() -> void:
 			if _pause_saved:
 				cfg.set("pause_in_menu", true)
 				_tell_pause_setting(cfg, true)
+				_write_settings(cfg)
 			_pause_saved = null
 	# safety net: the menu paused the tree anyway
 	if want and get_tree().paused:
@@ -399,6 +402,13 @@ func _keep_yard_running() -> void:
 			_pause_menu = _find_pause_menu(get_tree().current_scene)
 		if _pause_menu != null and _pause_menu.has_method("is_open") and bool(_pause_menu.call("is_open")):
 			get_tree().paused = false
+
+
+# The game writes its whole settings file at many small moments (the first building of a kind, a hint
+# seen), in a session too, and then our values are in it. So once more with the player's own.
+func _write_settings(cfg: Node) -> void:
+	if cfg.has_method("save_settings"):
+		cfg.call("save_settings")
 
 
 # The belt drawers name game classes. When a game update breaks one, only that drawer stays off.
@@ -487,7 +497,17 @@ func _on_scene_changed(cs: Node) -> void:
 					players[pid]["state"] = "lobby"
 
 
+var _own_yard := false   # the loaded world is the player's own, not a copy of the host's
+
+# Joining takes the player out of their own yard, also when the host turns them away. Every way out of
+# a yard saves it.
+func _save_own_yard() -> void:
+	if _own_yard and in_world() and is_instance_valid(world_sync.world) and world_sync.world.has_method("save_now"):
+		world_sync.world.save_now()
+
+
 func _start_world_sync(world: Node) -> void:
+	_own_yard = not _mp_world_load
 	trace.note("world sync starts (%s, %s)" % ["host" if is_host else "guest", "steam" if over_steam else "ip"])
 	world_sync = load(base_dir + "/mp_world.gd").new()
 	world_sync.name = "MPWorld"
@@ -525,12 +545,12 @@ func _stay_last() -> void:
 
 func _exit_tree() -> void:
 	_stop_world_sync()
-	restore_rules()
-	# put the player's "pause in menu" choice back before the game saves settings
 	var cfg := get_node_or_null("/root/Cfg")
 	if cfg != null and _pause_saved != null and bool(_pause_saved):
 		cfg.set("pause_in_menu", true)
 		_pause_saved = null
+		_write_settings(cfg)
+	restore_rules()
 
 
 func _stop_world_sync() -> void:
@@ -673,6 +693,7 @@ func join_steam(lobby_id: int) -> bool:
 		return false
 	if active():
 		leave()
+	_save_own_yard()
 	remind_update(true)
 	ui.notify(t("steam_entering"))
 	_steam_joining = true
@@ -753,8 +774,10 @@ func _on_steam_lobby_joined(ok: bool, id: int, reason: String) -> void:
 
 # The host's Steam id: from the lobby's data (it is readable without being in the lobby,
 # after a lookup), else from the invite that brought us here.
+# True as well when the player has gone on to something else meanwhile.
 func _join_host_directly(lobby: int) -> bool:
 	var st: Object = steam.get("steam")
+	var joining := _join_try
 	var host := 0
 	for attempt in 2:
 		host = str(st.call("getLobbyData", lobby, "np_host")).to_int()
@@ -762,6 +785,8 @@ func _join_host_directly(lobby: int) -> bool:
 			break
 		st.call("requestLobbyData", lobby)
 		await get_tree().create_timer(2.0).timeout
+		if joining != _join_try or phase != Phase.CONNECTING:
+			return true
 	if host == 0 and int(pending_invite.get("lobby", 0)) == lobby:
 		host = int(pending_invite.get("from", 0))
 	if host == 0 or host == int(steam.steam_id):
@@ -878,6 +903,7 @@ func join(ip: String, port: int) -> bool:
 	if err != OK:
 		ui.notify(t("peer_failed") % err)
 		return false
+	_save_own_yard()
 	multiplayer.multiplayer_peer = peer
 	over_steam = false
 	is_host = false
@@ -892,10 +918,11 @@ func join(ip: String, port: int) -> bool:
 func leave(reason: String = "") -> void:
 	trace.note("leave session: %s (%s)" % [reason if reason != "" else "our own doing", Phase.keys()[phase]])
 	var was_client := active() and not is_host
-	var was_in_mp_world := was_client and in_world()
 	# the host's world is still loading: it arrives after we have left, see
 	# _on_scene_changed. Nothing may save until it is gone.
 	var was_loading := was_client and _mp_world_load
+	# without its sync too: the next copy could not be written
+	var was_in_mp_world := was_client and (in_world() or (not was_loading and is_world(get_tree().current_scene)))
 	# the host plays on in this world: the guests' items must not stay frozen
 	# copies, their straw must go and the needles they held come back
 	if active() and is_host and world_sync != null:
@@ -1488,12 +1515,16 @@ func apply_rules(d: Variant) -> void:
 func restore_rules() -> void:
 	_host_lets_debug = false
 	var cfg := get_node_or_null("/root/Cfg")
+	var changed := false
 	if cfg != null:
 		for k in _rules_saved:
 			if cfg.get(k) != _rules_saved[k]:
 				cfg.set(k, _rules_saved[k])
 				_rule_changed(cfg, k)
+				changed = true
 	_rules_saved.clear()
+	if changed:
+		_write_settings(cfg)
 
 
 func _rule_changed(cfg: Node, k: String) -> void:
@@ -2066,12 +2097,14 @@ func _rx_tech(id: String, rank: int, paid: bool) -> void:
 		world_sync.on_tech(multiplayer.get_remote_sender_id(), id, rank, paid)
 
 
+# Packed: one full silo alone is over 100 KB in here, and Steam sends no message of over 512 KB.
 @rpc("authority", "call_remote", "reliable", 0)
-func _rx_full_sync(heights: PackedFloat32Array, builds: Array, tech: Dictionary, needles: Array) -> void:
+func _rx_full_sync(packed: PackedByteArray, raw_size: int) -> void:
 	var _t0_perf := Time.get_ticks_usec()
-	_trace("full_sync", heights.size())
-	if world_sync != null:
-		world_sync.on_full_sync(heights, builds, tech, needles)
+	_trace("full_sync", packed.size())
+	var got: Variant = unpack(packed, raw_size)
+	if world_sync != null and got is Array and got.size() == 4:
+		world_sync.on_full_sync(got[0], got[1], got[2], got[3])
 	perf("rx_full_sync", Time.get_ticks_usec() - _t0_perf)
 
 
@@ -2930,6 +2963,7 @@ func _backup_tick(delta: float) -> void:
 func backup_world(why: String) -> String:
 	if is_host or phase != Phase.IN_WORLD or not backups_on or world_sync == null or not is_instance_valid(world_sync.world):
 		return ""
+	factory_join()
 	# 0: for ourselves, with our own vac's hay and hose outlet
 	var payload: Variant = world_sync.build_payload(0)
 	if not (payload is Dictionary):

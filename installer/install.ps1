@@ -151,17 +151,20 @@ function Find-Game {
     }
     $roots += "${env:ProgramFiles(x86)}\Steam"
     $libs = @()
+    # (Join-Path stops the script on a drive that is not there, an unplugged disk with a library on it)
     foreach ($r in ($roots | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $r)) { continue }
         $libs += $r
         $vdf = Join-Path $r "steamapps\libraryfolders.vdf"
         if (Test-Path $vdf) {
             # (no [regex]: Constrained Language Mode)
-            foreach ($vl in (Get-Content $vdf)) {
+            foreach ($vl in (Get-Content -LiteralPath $vdf -Encoding UTF8)) {
                 if ($vl -match '"path"\s+"([^"]+)"') { $libs += ($Matches[1] -replace "\\\\", "\") }
             }
         }
     }
     foreach ($lib in ($libs | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $lib)) { continue }
         $acf = Join-Path $lib "steamapps\appmanifest_$AppId.acf"
         if (Test-Path $acf) {
             if ((Get-Content $acf -Raw) -match '"installdir"\s+"([^"]+)"') {
@@ -251,6 +254,10 @@ if (-not $Uninstall -and -not (Test-Path (Join-Path $Src "mp.gd"))) {
     Done 1
 }
 
+# the zip unpacked straight into the game folder: the mod is in its place already, nothing to move or copy
+$target  = Join-Path $mods $ModName
+$inPlace = -not $Uninstall -and (Test-Path $target) -and ((Get-Item $target).FullName -eq (Get-Item $Src).FullName)
+
 # belt core: uninstalling puts the game's own belt library back first (byte for byte)
 $beltStatus = ""
 if ($Uninstall -and (Get-Command Uninstall-BeltCore -ErrorAction SilentlyContinue)) {
@@ -269,6 +276,7 @@ try {
     if (Test-Path $mods) {
         foreach ($d in Get-ChildItem $mods -Directory) {
             $isOurs = $d.Name -eq $ModName
+            if ($isOurs -and $inPlace) { continue }
             if ($isOurs -or (Test-OldMpMod $d)) {
                 $dest = Join-Path $backup ("mods\" + $d.Name)
                 New-Item -ItemType Directory -Force (Split-Path -Parent $dest) | Out-Null
@@ -322,7 +330,7 @@ try {
 
     Step $(if ($Uninstall) { "Finishing" } else { "Copying NEEDLE CREW" })
     # 3. copy the mod
-    if (-not $Uninstall) {
+    if (-not $Uninstall -and -not $inPlace) {
         New-Item -ItemType Directory -Force $mods | Out-Null
         Copy-Item $Src (Join-Path $mods $ModName) -Recurse -Force
     }
@@ -330,12 +338,12 @@ try {
     Say ""
     Say "Something went wrong: $($_.Exception.Message)" "Red"
     Say "Putting everything back the way it was..." "Yellow"
-    if (-not $Uninstall) { Remove-Item (Join-Path $mods $ModName) -Recurse -Force -ErrorAction SilentlyContinue }
+    if (-not $Uninstall -and -not $inPlace) { Remove-Item (Join-Path $mods $ModName) -Recurse -Force -ErrorAction SilentlyContinue }
     for ($k = $moved.Count - 1; $k -ge 0; $k--) {
         try { Move-Item $moved[$k][1] $moved[$k][0] -Force } catch { Say "  could not restore $($moved[$k][0])" "Red" }
     }
     $bcfg = Join-Path $backup "override.cfg"
-    if (Test-Path $bcfg) { Copy-Item $bcfg $cfg -Force }
+    if (Test-Path $bcfg) { Copy-Item $bcfg $cfg -Force } elseif (Test-Path $cfg) { Remove-Item $cfg -Force }
     Say "Nothing was changed. Backup folder: $backup" "Yellow"
     Done 1
 }

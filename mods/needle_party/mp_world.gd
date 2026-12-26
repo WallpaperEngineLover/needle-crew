@@ -136,6 +136,7 @@ var _hay_scan_at := 0
 const FrameSlots = preload("mp_frame_slots.gd")
 var _hay_sum_slot := FrameSlots.new()
 var _pose_last: Array = []   # what our last pose packet said
+var _pose_still := false     # ... and it said the same as the one before
 var _pose_sent_at := 0  # where the rolling pile scan is
 var _tech_queue := {}  # tech id -> rank changed this frame, sent at the end of it
 var _tech_paid := {}   # tech id -> true if that change was bought, not granted
@@ -367,11 +368,27 @@ func apply_session_rules() -> void:
 # there. Marking every step as paid and rewarded on the guest makes its
 # director skip the money, the free building and the card; the host's payout
 # arrives with the shared money like anything else.
+var _missions_real := {}    # guest: the host's own marks and mission when its world came, for our backup
+var _missions_from := 0
+
 func _leave_missions_to_host() -> void:
+	_missions_real = {"missions_paid": GameState.missions_paid.keys(), "gifts_given": GameState.gifts_given.keys()}
+	_missions_from = int(GameState.mission_index)
 	for i in MissionBook.count():
 		var id := String(MissionBook.id_at(i))
 		GameState.missions_paid[id] = true
 		GameState.gifts_given[id] = true
+
+
+# A backup with every mission marked as paid would never pay for one again.
+func _real_missions(state: Dictionary) -> void:
+	for f in _missions_real:
+		var marks: Array = _missions_real[f].duplicate()
+		for i in range(_missions_from, mini(int(GameState.mission_index), MissionBook.count())):
+			var id := String(MissionBook.id_at(i))
+			if not marks.has(id):
+				marks.append(id)
+		state[f] = marks
 
 
 var _refreeze_t := 0.0
@@ -484,14 +501,18 @@ func _send_pose() -> void:
 	var now := Time.get_ticks_msec()
 	var pose := [player.global_position, player.rotation.y, pitch,
 		int(player.get("current_tool")), crouch, moving, _hands()]
-	if _pose_last.size() == pose.size() and now - _pose_sent_at < POSE_KEEPALIVE_MS \
+	var still: bool = _pose_last.size() == pose.size() \
 	and (pose[0] as Vector3).distance_squared_to(_pose_last[0]) < 0.000001 \
 	and absf(float(pose[1]) - float(_pose_last[1])) < 0.001 \
 	and absf(float(pose[2]) - float(_pose_last[2])) < 0.001 \
 	and pose[3] == _pose_last[3] and absf(float(pose[4]) - float(_pose_last[4])) < 0.01 \
-	and absf(float(pose[5]) - float(_pose_last[5])) < 0.01 and pose[6] == _pose_last[6]:
+	and absf(float(pose[5]) - float(_pose_last[5])) < 0.01 and pose[6] == _pose_last[6]
+	# the first unchanged one goes out as well: the others carry a farmer on along his last two poses,
+	# and after a landing he sank more than a metre into the ground until the keep-alive
+	if still and _pose_still and now - _pose_sent_at < POSE_KEEPALIVE_MS:
 		_poll_emote()
 		return
+	_pose_still = still
 	_pose_last = pose
 	_pose_sent_at = now
 	mp._rx_pose.rpc(now, pose[0], pose[1], pitch, pose[3], crouch, moving, pose[6])
@@ -2650,6 +2671,7 @@ func build_payload(pid: int) -> Dictionary:
 	if pid != 0:
 		gs.erase("vac_outlet")
 	else:
+		_real_missions(gs)
 		var vac: Variant = player.get("yard_vac")
 		if vac != null and is_instance_valid(vac) and vac.has_method("fill"):
 			var hose: Variant = vac.get("hose")
@@ -2753,7 +2775,8 @@ func send_full_sync(pid: int) -> void:
 		if not bodies.has(idx):
 			needles.append([idx, Vector3.ZERO, int(_holder[idx])])
 	_told.erase(pid)
-	mp._rx_full_sync.rpc_id(pid, field.heights, builds.to_array(), Tech.to_dict(), needles)
+	var p: Array = mp.pack([field.heights, builds.to_array(), Tech.to_dict(), needles])
+	mp._rx_full_sync.rpc_id(pid, p[0], p[1])
 	if props_sync != null and is_instance_valid(props_sync):
 		props_sync.send_all(pid)
 	if belts_sync != null and is_instance_valid(belts_sync):

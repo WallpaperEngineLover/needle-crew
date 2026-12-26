@@ -47,14 +47,14 @@ func start(mp_node: Node, world_node: Node) -> void:
 
 
 func shutdown() -> void:
-	for sid in _ghost:
-		var b: Variant = _ghost[sid]
+	# copies of both lists: each straw takes itself off them as it goes (_on_body_left)
+	for b in _ghost.values():
 		if b != null and is_instance_valid(b) and live != null:
 			_revive(b)
 			_consume(b)
 	_ghost.clear()
 	for pid in _hands:
-		for b in _hands[pid]:
+		for b in _hands[pid].duplicate():
 			if b != null and is_instance_valid(b) and live != null:
 				_revive(b)
 				_consume(b)
@@ -874,6 +874,7 @@ func _drop_row(belt: Variant, q: int, sid: int) -> void:
 	var gone := false
 	var run: Variant = (belt as Object).get("run") if belt is Object and is_instance_valid(belt) else null
 	if q >= 0 and run is Object and (run as Object).has_method("remove_at"):
+		mp.factory_join()
 		var f := int(run.first())
 		for i in range(f + int(run.count()) - 1, f - 1, -1):
 			if int(run.seq_of(i)) == q:
