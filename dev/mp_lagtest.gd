@@ -16,18 +16,21 @@ var o: FileAccess
 var dir := ""
 var role := ""
 const PORT := 7798
-const ROUND_S := 40.0
-const SETTLE_S := 6.0
+const ROUND_S := 30.0
+const SETTLE_S := 14.0
 const RADIUS := 12.0
 const SPOTS := [Vector3(1, 2, -28), Vector3(12, 2, -41), Vector3(37, 2, -33), Vector3(7, 6, -45)]
 
-# [tag, {belts_sync var: value}, max_fps]
+# [tag, {belts_sync var: value}, max_fps]; NET = the line of the 9 December session (late95 ~345 ms)
+const NET := [60, 900, 380]
 const ROUNDS := [
-	["fixed", {}, 0],
-	["fixed_40fps", {}, 40],
-	["guest_slack_old_40fps", {"st_slack": 0.04}, 40],
+	["glide_40fps", {}, 40],
+	["before_40fps", {"st_glide": false}, 40],
+	["glide_40fps_bad_line", {"st_net": NET}, 40],
+	["before_40fps_bad_line", {"st_glide": false, "st_net": NET}, 40],
+	["glide_full_fps", {}, 0],
 ]
-const DEFAULTS := {"st_ins_now": false, "st_ins_step": false, "st_defer": 0, "st_pick_off": 0.06, "st_slack": 0.15}
+const DEFAULTS := {"st_glide": true, "st_net": [], "st_ins_now": false, "st_ins_step": false, "st_defer": 0, "st_pick_off": 0.06, "st_slack": 0.15}
 
 
 func w(s) -> void:
@@ -117,7 +120,93 @@ func counters() -> Dictionary:
 		"buf": float(st.get("buffer_ms", 0.0))}
 
 
+# What an eye sees, the same sum on both sides: a row that goes, stands 15 to 250 ms and goes on ("stop"), and a
+# frame it moves at more than 2.5 x its usual speed and 3 cm or more ("leap"). Per 100 seconds of a moving row.
+var _g := {}
+var _g_stops := 0
+var _g_leaps := 0
+var _g_big := 0.0
+var _g_s := 0.0
+
+func _go_reset() -> void:
+	_g = {}
+	_g_stops = 0
+	_g_leaps = 0
+	_g_big = 0.0
+	_g_s = 0.0
+
+func _go_frame(cur: Dictionary, dt: float) -> void:
+	var out := {}
+	for k in cur:
+		var e: Array = _g.get(k, [])
+		if e.is_empty():
+			out[k] = [cur[k], 0.0, -1.0]   # spot, usual speed, how long it stands (-1: has not gone yet)
+			continue
+		var d := float(cur[k]) - float(e[0])
+		var v := d / maxf(dt, 0.001)
+		var usual := float(e[1])
+		var st := float(e[2])
+		if v > 0.08:
+			if st > 0.015 and st < 0.25:
+				_g_stops += 1
+			if usual > 0.0 and v > 2.5 * usual and d > 0.03:
+				_g_leaps += 1
+				_g_big = maxf(_g_big, d)
+			usual = v if usual <= 0.0 else usual + (minf(v, usual * 2.0) - usual) * 0.05
+			st = 0.0
+			_g_s += dt
+		elif st >= 0.0:
+			st += dt
+		out[k] = [cur[k], usual, st]
+	_g = out
+
+func _go_line(tag: String) -> void:
+	var m := maxf(_g_s, 1.0) / 100.0
+	w("EYE %s: stops=%.1f leaps=%.1f per 100 s of a moving row, biggest leap %.0f cm (%.0f s of moving rows)" % [tag, _g_stops / m, _g_leaps / m, _g_big * 100.0, _g_s])
+
+
+# the host's own rows near `center`, as the game draws them
+var _hb := PackedFloat64Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+
+func host_rows(center: Vector3) -> Dictionary:
+	var out := {}
+	mp.factory_join()
+	var frac := Engine.get_physics_interpolation_fraction()
+	for p in BeltPath._live:
+		if not is_instance_valid(p) or not p.is_inside_tree() or not (p.get("_mid") is Vector3):
+			continue
+		var mid: Vector3 = p.get("_mid")
+		if Vector2(mid.x - center.x, mid.z - center.z).length() > RADIUS:
+			continue
+		var run: Variant = p.run
+		var n := int(run.count())
+		if n == 0:
+			continue
+		run.draw_into(_hb)
+		var lead := maxf(float(run.lead_seconds(frac, mp.belt_tick())), 0.0)
+		var nj := int(_hb[7])
+		var nf := int(_hb[8])
+		var f := int(run.first())
+		for k in n:
+			var v := float(_hb[4]) if k < nj else (float(_hb[1]) if k < nj + nf else float(run.speed_of(f + k)))
+			var room := float(_hb[5]) if k < nj else (float(_hb[2]) if k < nj + nf else float(run.row_room(f + k)))
+			out["%d|%d" % [p.get_instance_id(), int(run.seq_of(f + k))]] = float(run.s_of(f + k)) + (minf(v * lead, maxf(room, 0.0)) if v > 0.0 else 0.0)
+	return out
+
+func host_eye() -> void:
+	_go_reset()
+	var t0 := Time.get_ticks_usec()
+	var last := t0
+	while Time.get_ticks_usec() - t0 < int(ROUND_S * 1e6):
+		await get_tree().process_frame
+		var now := Time.get_ticks_usec()
+		_go_frame(host_rows(Vector3(12, 2, -41)), (now - last) / 1e6)
+		last = now
+	_go_line("host_itself")
+
+
 func measure(tag: String) -> void:
+	_go_reset()
 	var c0 := counters()
 	_why_reset()
 	var center := player().global_position
@@ -134,6 +223,7 @@ func measure(tag: String) -> void:
 			break
 		var now := Time.get_ticks_usec()
 		worst_frame = maxi(worst_frame, now - last)
+		var was_us := last
 		last = now
 		frames += 1
 		var cur := {}
@@ -146,6 +236,7 @@ func measure(tag: String) -> void:
 				var a0: PackedFloat32Array = steps.get(k, PackedFloat32Array())
 				a0.append(s - float(prev[k]))
 				steps[k] = a0
+		_go_frame(cur, (now - was_us) / 1e6)
 		prev = cur
 		_why_frame(center)
 	var secs := (Time.get_ticks_usec() - t0) / 1e6
@@ -178,6 +269,7 @@ func measure(tag: String) -> void:
 	var es: int = c1["eased"] - c0["eased"]
 	var sn: int = c1["snapped"] - c0["snapped"]
 	_why_line(tag)
+	_go_line(tag)
 	w("ROUND %s: fps=%.0f worst_frame_ms=%.0f rows=%d frames=%d stood=%.1f%% jump=%.1f%% back=%.2f%% | reput_near=%d behind=%d over20cm=%d mean_cm=%.1f snapped=%.1f%% blinks=%d late95=%.0f buf=%.0f" % [
 		tag, frames / secs, worst_frame / 1000.0, n_rows, n, 100.0 * stood / maxi(n, 1), 100.0 * jump / maxi(n, 1),
 		100.0 * back / maxi(n, 1), dn, c1["behind"] - c0["behind"], c1["far"] - c0["far"],
@@ -277,6 +369,13 @@ func _ready() -> void:
 		SaveManager.block_save = true
 	w("ready after %ss" % t)
 	if role == "host":
+		var tg := 0.0
+		while tg < 400.0 and not has_line("guest", "standing at"):
+			await sleep(1.0)
+			tg += 1.0
+		await host_eye()
+		var hb: Dictionary = bs().call("replay_stats")
+		w("host stream: %s kB/s, level %s" % [hb.get("st_rate_kbs"), hb.get("st_level")])
 		await wait_for_guest()
 		get_tree().quit()
 		return
@@ -292,6 +391,7 @@ func _ready() -> void:
 		await sleep(3.0)
 		get_tree().quit()
 		return
+	w("drawer: %s" % str(mp.belt_show.call("stats")).left(400))
 	w("replay_on=%s script=%s (waited %ss)" % [b.get("replay_on"), b.get("_sw_script"), tw])
 	if not bool(b.get("replay_on")):
 		w("guest done (replay never came on)")
@@ -327,7 +427,7 @@ func wait_for_guest() -> void:
 	var t := 0.0
 	var had := false
 	var alone := 0.0
-	while t < 600.0 and not has_line("guest", "guest done"):
+	while t < 700.0 and not has_line("guest", "guest done"):
 		await sleep(2.0)
 		t += 2.0
 		if not mp.multiplayer.get_peers().is_empty():

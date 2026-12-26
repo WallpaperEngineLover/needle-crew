@@ -26,6 +26,7 @@ const NEAR_M := 40.0         # "near": within this of any player
 const MAX_RAW := 8 << 20
 const APPLY_BUDGET_US := 2500  # guest: belt work per frame
 const FrameSlots = preload("mp_frame_slots.gd")
+const Motion = preload("mp_belt_motion.gd")
 
 var mp: Node
 var world: Node
@@ -142,12 +143,15 @@ func _process_inner(delta: float) -> void:
 			set_replay(false)   # left the session: our belts run on their own again at once
 		return
 	if not mp.is_host:
+		mp.factory_join()   # rows are put in and taken off below
 		# (belt replay, L2) the switch, read every frame (F9 panel, dev command)
 		if _sw_quiet and not replay_on:
 			_sw_quiet_tick()   # (F59) off after a silence of the host: on again by itself
 		var want_rp := bool(mp.get("belt_replay")) if mp.get("belt_replay") != null else false
 		if want_rp != replay_on and (not want_rp or _sw_core != 0):
 			set_replay(want_rp)
+		if not _net_wait.is_empty():
+			_net_take()
 		if replay_on:
 			_sw_tick()
 			return
@@ -170,6 +174,7 @@ func _process_inner(delta: float) -> void:
 	# (in a frame, where the drawer's lead and the clock agree), at most every ST_SEND_MS
 	if not _st_peers.is_empty() and Time.get_ticks_msec() - _st_sent_at >= st_send_ms:
 		_st_sent_at = Time.get_ticks_msec()
+		mp.factory_join()
 		_st_send_all()
 	_t += delta
 	_since += delta
@@ -1647,7 +1652,9 @@ const ST_MATCH_M := 0.002        # a row this close to where the last word says 
 # Upload budget per guest (belt stream only). Over it, belts away from the guest go less often first
 # (by distance and behind the guest), the far belts' 2 s round becomes 4 / 8 s; the nearest stay exact.
 var st_budget_kbs := 120.0
-const ST_SEND_MS := 12           # host: stream words at most this often (a belt steps every ~67 ms)
+# (issue #14) was 12: since the game steps its belts every frame that was a word a frame with every
+# near belt in it. The guest goes in a straight line between words now, so 20 a second are enough.
+const ST_SEND_MS := 50           # host: stream words at most this often
 var st_send_ms := ST_SEND_MS     # test tools only (F59: 2000 = the words of a yard with no belts)
 const ST_STAT_WORDS := 2         # host: a row's fixed fields go with it in its first words on a belt
 const ST_BD_MS := 400            # host: item -> row pairs go in every word this long (words can be lost)
@@ -2190,9 +2197,9 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 			# over the budget: belts away from the guest no more often than this (set changes too)
 			var gap := 0
 			if lvl >= 1 and dc == 2:
-				gap = 250 if lvl == 1 else (500 if lvl == 2 else 1000)
+				gap = 100 if lvl == 1 else (175 if lvl == 2 else 300)
 			elif lvl >= 2 and dc == 1:
-				gap = 250 if lvl == 2 else 500
+				gap = 100 if lvl == 2 else 175
 			if not far and gap > 0 and since < gap:
 				continue
 			var keepalive := ST_KEEPALIVE_MS if lvl == 0 or dc == 0 else 3000
@@ -2368,7 +2375,9 @@ func _st_send(pid: int, ps: Dictionary, bd: Array, now: int) -> void:
 	var w := int(ps["w"]) + 1
 	ps["w"] = w
 	var at := at_step if at_step > -INF else float(now)
-	var data := {"q": w, "ms": now, "at": at, "i": ints, "s": ss, "v": vs, "r": rs, "g": gs, "l": ls}
+	# "gp": how long a near belt can wait for its next word now (the guest stays that far behind)
+	var data := {"q": w, "ms": now, "at": at, "i": ints, "s": ss, "v": vs, "r": rs, "g": gs, "l": ls,
+		"gp": maxi(st_send_ms, [0, 100, 175, 300][clampi(lvl, 0, 3)])}
 	if not states.is_empty():
 		data["st"] = states
 	if not bd.is_empty():
@@ -2839,12 +2848,38 @@ func _sw_release_all() -> void:
 	_sw_core_due.clear()
 	_sw_rest = []
 	_deck_ok.clear()
+	_motion.clock_reset()
 	_sw_q = -1
 	_paths_n = -1   # _map_paths again with the next word: end holds, forks, outlets as before
 
 
+# test tools only: a bad line on one PC: [jitter ms, a stall every ms, stall ms]; in order, like the real one
+var st_net: Array = []
+var _net_wait: Array = []
+var _net_last := 0.0
+
+func _net_take() -> void:
+	while not _net_wait.is_empty() and float(_net_wait[0][0]) <= Time.get_ticks_msec():
+		var e: Array = _net_wait.pop_front()
+		_on_stream(e[1], e[2])
+
+
 # mp._rx_belt_stream
 func on_belt_stream(packed: PackedByteArray, raw_size: int) -> void:
+	if st_net.is_empty() and _net_wait.is_empty():
+		_on_stream(packed, raw_size)
+		return
+	var now := float(Time.get_ticks_msec())
+	var at := now
+	if not st_net.is_empty():
+		at += randf() * float(st_net[0])
+		if fmod(now, float(st_net[1])) < 120.0:
+			at += float(st_net[2]) * randf_range(0.5, 1.0)
+	_net_last = maxf(_net_last, at)
+	_net_wait.append([_net_last, packed, raw_size])
+
+
+func _on_stream(packed: PackedByteArray, raw_size: int) -> void:
 	# (F59) when words come, put on or not: a silence of the host is told from words that do not fit
 	var now := Time.get_ticks_msec()
 	if _sw_heard_at > 0:
@@ -2871,10 +2906,13 @@ func on_belt_stream(packed: PackedByteArray, raw_size: int) -> void:
 		_sw_pending.append([packed, raw_size, float(tu) / 1000.0, stood, extra])
 
 
+var _sw_dt_ms := 0.0
+
 func _sw_tick() -> void:
 	var t0 := Time.get_ticks_usec()
 	if _sw_tick_us > 0:
 		var fr := float(t0 - _sw_tick_us)
+		_sw_dt_ms = fr / 1000.0
 		_sw_frame_max = maxf(_sw_frame_max, fr / 1000.0)
 		if fr > maxf(ST_STALL_US, 3.0 * _sw_frame_avg):
 			_sw_stall_us = t0
@@ -2888,6 +2926,8 @@ func _sw_tick() -> void:
 	if BeltPath._live.size() != _paths_n:
 		_map_paths()
 		_sw_map()
+	if _off_min != INF:
+		_motion.clock_step(_off_min + buffer_ms, _sw_dt_ms)
 	_sw_shown_now.clear()
 	_pending.clear()   # words of the other kind, until the host has our ask
 	while not _sw_pending.is_empty():
@@ -3133,7 +3173,13 @@ func _sw_buffer(late: float) -> void:
 	_sw_pct_now = pct
 	_sw_late_max = maxf(_sw_late_max, late)
 	_sw_late_n += 1
-	var want := clampf(float(ls[mini(ls.size() - 1, int(ls.size() * pct))]) + ST_BUF_MARGIN, ST_BUF_MIN, ST_BUF_MAX)
+	var late_p := float(ls[mini(ls.size() - 1, int(ls.size() * pct))])
+	if st_glide:
+		# the clock itself changes softly (Motion.clock_step), so this can say at once what is needed:
+		# the lateness and enough time to know the next word or two
+		buffer_ms = _motion.behind_ms(late_p)
+		return
+	var want := clampf(late_p + ST_BUF_MARGIN, ST_BUF_MIN, ST_BUF_MAX)
 	_sw_buf_n += 1
 	if _sw_buf_n <= ST_BUF_WARM:
 		buffer_ms = want
@@ -3173,6 +3219,7 @@ func _sw_unpack(packed: PackedByteArray, raw_size: int, arrived: float, stood :=
 	at = clampf(at, host_ms - 1000.0, host_ms)
 	at = maxf(at, _sw_at_last)   # never before a word already queued
 	_sw_at_last = at
+	_motion.note_gap(int(d["gp"]) if d.get("gp") is int else 0, Time.get_ticks_msec())
 	if not (stood and st_buf_stall):
 		_sw_buffer(arrived - at - _off_min - extra)
 	else:
@@ -3192,12 +3239,30 @@ func _sw_unpack(packed: PackedByteArray, raw_size: int, arrived: float, stood :=
 				if not _sw_bd.has(int(pair[0])):
 					_sw_bd[int(pair[0])] = [int(pair[1]), tnow]
 					_sw_await[int(pair[1])] = [int(pair[0]), tnow]
+	if _sw_script:
+		d["ix"] = Motion.index_word(d)
 	_sw_queue.append([at, d])
 
 
 # the host's clock as we draw it (host ms)
 func _sw_disp() -> float:
+	if st_glide and _motion.off != INF:
+		return float(Time.get_ticks_usec()) / 1000.0 - _motion.off
 	return float(Time.get_ticks_usec()) / 1000.0 - _off_min - buffer_ms
+
+
+# (issue #14) the later words' spots for this belt, null when the new motion is off for it
+var st_glide := true          # test tools only: false = the motion of 1.0.10
+var _motion := Motion.new()
+
+func _sw_aims(path: Node, seqs: PackedInt32Array, flags: int, disp: float) -> Variant:
+	if not st_glide or (flags & 4) == 0:
+		return null
+	var key := _key_of(path)
+	var downs: Array = []
+	for k in (_down.get(key, []) as Array):
+		downs.append(_st_kid(k))
+	return Motion.future(_sw_queue, _st_kid(key), seqs, disp, downs, float(path.run.length()))
 
 
 func _sw_apply(d: Dictionary, disp: float, due := -1.0) -> void:
@@ -3417,7 +3482,8 @@ func _sw_apply_rest(w: Array) -> bool:
 			var tf := Time.get_ticks_usec()
 			var ago := float(t[3]) + dd
 			var keep := float(t[4]) - dd
-			tbv.put(p, seqs, _sw_ident(n), ss, vs, rs, int(t[2]), disp - ago * 1000.0, disp + keep * 1000.0, disp, _no_locals)
+			tbv.put(p, seqs, _sw_ident(n), ss, vs, rs, int(t[2]), disp - ago * 1000.0, disp + keep * 1000.0, disp, _no_locals,
+				_sw_aims(p, seqs, int(t[5]), disp))
 			for q in seqs:
 				_sw_shown_now[q] = true
 			_us_put += Time.get_ticks_usec() - tf
@@ -3655,7 +3721,8 @@ func _sw_belt(path: Node, seqs: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 					la.append([q, float(run.s_of(i)) + lmove - lv * ago, int(run.kind_of(i)), int(run.strands_of(i)),
 						float(run.side_of(i)), float(run.lift_of(i)), lv, lroom - lmove + lv * ago])
 		var tbv: Variant = table
-		tbv.put(path, want, want_k, ss, vs, rs, b, disp - ago * 1000.0, disp + keep * 1000.0, disp, la)
+		tbv.put(path, want, want_k, ss, vs, rs, b, disp - ago * 1000.0, disp + keep * 1000.0, disp, la,
+			_sw_aims(path, seqs, _sw_wflags, disp))
 	tp = Time.get_ticks_usec()
 	_us_put += tp - tq
 	if not core_now or (deferred and st_defer == 1):

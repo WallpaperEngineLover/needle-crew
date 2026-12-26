@@ -10,8 +10,8 @@ const VERSION := "1.0.11"  # NEEDLE CREW; based on NEEDLE PARTY 1.3.1  # full ga
 # belt messages the older host never sent, and every belt jammed. Host and guest must match.
 # Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
 # older guest's _rx_hello lands on another method and the version check never runs.
-const PROTOCOL := 21
-const WIRE_VERSION := "crew-" + VERSION + "p21"  # keep in step with PROTOCOL
+const PROTOCOL := 22
+const WIRE_VERSION := "crew-" + VERSION + "p22"  # keep in step with PROTOCOL
 # Public servers (the PUBLIC SERVERS tab, mp_ui._build_servers): off for now. The code
 # stays; set this to true to bring the tab and public lobbies back.
 const PUBLIC_SERVERS := true
@@ -2538,6 +2538,14 @@ func belt_tick() -> int:
 func belt_steps_by_frame() -> bool:
 	var c: Variant = _find_belt_clock()
 	return c is Script and c.get("frame_step") == true
+
+
+# The game runs its factory step on a thread since its update of 17 December 2026. A belt row put in or
+# taken off meanwhile breaks its belt core's sums (NEEDLE PARTY 1.3.2, F89). The game's own way: wait for it.
+func factory_join() -> void:
+	var c: Variant = _find_belt_clock()
+	if c is Script and (c as Script).has_script_method("join_now"):
+		c.call("join_now")
 
 
 func game_build() -> String:

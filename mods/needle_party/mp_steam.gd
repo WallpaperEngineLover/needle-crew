@@ -97,10 +97,15 @@ func _process(_delta: float) -> void:
 # A bigger send buffer: the world goes to a guest in one go and the default
 # 512 KB is less than a big yard, so Steam refused the rest of it.
 const SEND_BUFFER := 8 << 20
+# (issue #14; NEEDLE PARTY 1.3.4, F106) Steam sends to one player no faster than this, 256 KB/s by default. A
+# host of a very big world makes more: the rest waited in the buffer above and came late, belts too.
+const SEND_RATE := 512 << 10
 
 func _tune_networking() -> void:
 	_set_global("NETWORKING_CONFIG_P2P_TRANSPORT_ICE_ENABLE", "NETWORKING_CONFIG_P2P_TRANSPORT_ICE_DISABLE")
 	_set_global("NETWORKING_CONFIG_SEND_BUFFER_SIZE", "", SEND_BUFFER)
+	_set_global("NETWORKING_CONFIG_SEND_RATE_MAX", "", SEND_RATE)   # the maximum first
+	_set_global("NETWORKING_CONFIG_SEND_RATE_MIN", "", SEND_RATE)
 
 
 func _set_global(key: String, value_name: String, value: int = 0) -> void:

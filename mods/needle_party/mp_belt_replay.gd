@@ -21,6 +21,7 @@ extends Node
 # Created by mp_belts (guest only). Only plain calls on the belt's run object by name, every one
 # checked first (mp_belts ST_API_SCRIPT): the demo build lacks some game functions.
 
+const Motion = preload("mp_belt_motion.gd")
 const EASE_MAX := 0.20       # m: a correction this small glides (our native core's np_stream_ease)
 const EASE_MIN := 0.002
 const EASE_MS := 80.0
@@ -104,6 +105,7 @@ var _chg := {}               # path instance id -> Rec changed (ver) since the d
 var _cost := PackedInt32Array()
 var _cost_i := 0
 var _us_frame := 0
+var _way := PackedFloat32Array([0, 0, 0, 0, 0])
 
 
 func _ready() -> void:
@@ -351,7 +353,7 @@ func _rm_row(r: Rec, i: int) -> void:
 # our own catches on it: [seq, s, kind, strands, side, lift, (speed, room)] (s at t0, like the
 # host's). Replaces the belt's rows.
 func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: PackedFloat32Array, vs: PackedFloat32Array,
-		rs: PackedFloat32Array, b: int, t0: float, until: float, now: float, locals: Array) -> void:
+		rs: PackedFloat32Array, b: int, t0: float, until: float, now: float, locals: Array, aims: Variant = null) -> void:
 	var tu := Time.get_ticks_usec()
 	var n := want.size()
 	if want_k.size() != n:
@@ -370,7 +372,7 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 	r.fed = true
 	puts += 1
 	if locals.is_empty() and want == r.seq and r.s0.size() == n and r.v.size() == n and r.room.size() == n and r.e0.size() == n:
-		_put_same(r, want_k, ss, vs, rs, b, t0, until, now)
+		_put_same(r, want_k, ss, vs, rs, b, t0, until, now, aims)
 		_us_frame += Time.get_ticks_usec() - tu
 		return
 	var nl := locals.size()
@@ -407,6 +409,13 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 		lift.resize(m)
 		for i in r.seq.size():
 			old_i[r.seq[i]] = i
+	# (issue #14) aims: what Motion.future() found ([] nothing), null = the way before
+	var glide := aims is Array
+	var ahead: Array = aims if glide else []
+	var known := not ahead.is_empty()
+	var to := float(ahead[0]) if known else now + Motion.GUESS_MS
+	var aim_s: PackedFloat32Array = ahead[1] if known else PackedFloat32Array()
+	var aim_m: PackedFloat32Array = ahead[2] if known else PackedFloat32Array()
 	var stat := _bs_dict("_sw_stat")
 	_cur_run = r.run
 	# the old rows' clock and glide, and the new word's, once for all rows (as _drawn works it out)
@@ -474,7 +483,19 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 						_fields(j, q, stat, kind, strands, side, lift, locals, n)
 				else:
 					_fields(j, q, stat, kind, strands, side, lift, locals, n)
-		if not is_nan(prev):
+		if glide:
+			var kk := want_k[j] if j < n else -1
+			var has := known and kk >= 0
+			Motion.way(ns, nv, nr, t0, now, prev, aim_s[kk] if has else NAN, aim_m[kk] if has else 0.0, to, _way)
+			s0[j] = _way[0]
+			v[j] = _way[1]
+			room[j] = _way[2]
+			e0[j] = _way[3]
+			if _way[4] > 0.0:
+				snapped += 1
+			else:
+				eased += 1
+		elif not is_nan(prev):
 			var d := prev - ns - (minf(nv * lead_n, maxf(nr, 0.0)) if nv > 0.0 else 0.0)
 			var a := absf(d)
 			if a > EASE_MIN and a < EASE_MAX:
@@ -517,8 +538,8 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 	r.v = v
 	r.room = room
 	r.e0 = e0
-	r.t0 = t0
-	r.until = until
+	r.t0 = now if glide else t0
+	r.until = to + Motion.GRACE_MS if glide else until
 	r.et = now
 	_bump(r)
 	_us_frame += Time.get_ticks_usec() - tu
@@ -527,7 +548,7 @@ func put(path: Node, want: PackedInt32Array, want_k: PackedInt32Array, ss: Packe
 # put() when the word has the same rows in the same order (most words): the spots and the clock
 # change, glides as put() works them out, the arrays written in place
 func _put_same(r: Rec, want_k: PackedInt32Array, ss: PackedFloat32Array, vs: PackedFloat32Array, rs: PackedFloat32Array,
-		b: int, t0: float, until: float, now: float) -> void:
+		b: int, t0: float, until: float, now: float, aims: Variant = null) -> void:
 	fast_puts += 1
 	var lead_o := maxf((minf(now, r.until) - r.t0) * 0.001, 0.0)
 	var ease_o := 0.0
@@ -537,7 +558,14 @@ func _put_same(r: Rec, want_k: PackedInt32Array, ss: PackedFloat32Array, vs: Pac
 		ease_o = 1.0 - po * po * (3.0 - 2.0 * po)
 	# (2026-11-16) every row stands, and stands where the table has it (the 2 s word of a standing belt):
 	# nothing changes, the drawer need not take the belt again (bursts of such words made its slow frames)
-	if same_skip and _all_stand(r, want_k, ss, vs, rs, b, lead_o, ease_o):
+	# (issue #14) aims: what Motion.future() found ([] nothing), null = the way before
+	var glide := aims is Array
+	var ahead: Array = aims if glide else []
+	var known := not ahead.is_empty()
+	var to := float(ahead[0]) if known else now + Motion.GUESS_MS
+	var aim_s: PackedFloat32Array = ahead[1] if known else PackedFloat32Array()
+	var aim_m: PackedFloat32Array = ahead[2] if known else PackedFloat32Array()
+	if same_skip and (not known or _aims_stand(want_k, ss, b, aim_s)) and _all_stand(r, want_k, ss, vs, rs, b, lead_o, ease_o):
 		same_skips += 1
 		return
 	var lead_n := maxf((minf(now, until) - t0) * 0.001, 0.0)
@@ -559,6 +587,18 @@ func _put_same(r: Rec, want_k: PackedInt32Array, ss: PackedFloat32Array, vs: Pac
 		var ov := v[j]
 		if ov > 0.0:
 			prev += minf(ov * lead_o, maxf(room[j], 0.0))
+		if glide:
+			var kk := want_k[j]
+			Motion.way(ns, nv, nr, t0, now, prev, aim_s[kk] if known else NAN, aim_m[kk] if known else 0.0, to, _way)
+			s0[j] = _way[0]
+			v[j] = _way[1]
+			room[j] = _way[2]
+			e0[j] = _way[3]
+			if _way[4] > 0.0:
+				snapped += 1
+			else:
+				eased += 1
+			continue
 		var d := prev - ns - (minf(nv * lead_n, maxf(nr, 0.0)) if nv > 0.0 else 0.0)
 		var a := absf(d)
 		var ne := 0.0
@@ -575,10 +615,17 @@ func _put_same(r: Rec, want_k: PackedInt32Array, ss: PackedFloat32Array, vs: Pac
 	r.v = v
 	r.room = room
 	r.e0 = e0
-	r.t0 = t0
-	r.until = until
+	r.t0 = now if glide else t0
+	r.until = to + Motion.GRACE_MS if glide else until
 	r.et = now
 	_bump(r)
+
+
+func _aims_stand(want_k: PackedInt32Array, ss: PackedFloat32Array, b: int, aim_s: PackedFloat32Array) -> bool:
+	for k in want_k:
+		if not absf(aim_s[k] - ss[b + k]) <= EASE_MIN:   # (NAN: it goes somewhere)
+			return false
+	return true
 
 
 func _all_stand(r: Rec, want_k: PackedInt32Array, ss: PackedFloat32Array, vs: PackedFloat32Array, rs: PackedFloat32Array,
