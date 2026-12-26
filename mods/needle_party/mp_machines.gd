@@ -1447,6 +1447,9 @@ func _apply_fields_of(host_key: String, diff: Dictionary) -> void:
 		var had := known.has(f)
 		var before: Variant = known.get(f)
 		known[f] = v
+		if f == "stored" and n.has_meta("mp_host"):
+			n.set_meta("mp_host", int(v))   # _hand_hatch_hay adds what is still on its way
+			continue
 		var same := _equal(_get_field(n, f), v)
 		if settings.has(f):
 			var mine: Variant = ours.get(f)   # [value, msec]
@@ -2153,29 +2156,41 @@ func _apply_marks(n: Node, v: Variant) -> void:
 
 
 # A guest's hatch is stopped and its count is the host's. Hay a guest's vac puts in goes to the
-# host's hatch, and stays counted here meanwhile, or the vac would find the same room again.
-# The host says nothing when its hatch emptied as fast, so after a while its last count is back.
-const HATCH_WAIT_MS := 1000
+# host's hatch, and is counted here on top of the host's last word for as long as that may not have it
+# yet, or the vac would find the same room again and the host's hatch would drop it all on the ground.
+const HATCH_WAIT_MS := 1000    # and the way there and back
 const HATCH_HAND_TICK := 0.1
 const HATCH_HAND_MAX := 500
 var _hatch_hay := {}   # guest: hatch -> strands to hand over
 var _hatch_t := 0.0
 
 func _hand_hatch_hay(delta: float) -> void:
+	var now := Time.get_ticks_msec()
+	var wait := HATCH_WAIT_MS + 2000.0 * _one_way()
 	for h in _list("dump_hatches"):
 		if not is_instance_valid(h):
 			continue
-		if not h.has_meta("mp_told"):
-			h.set_meta("mp_told", int(h.get("stored")))
-		var more := int(h.get("stored")) - int(h.get_meta("mp_told"))
+		var stored := int(h.get("stored"))
+		if not h.has_meta("mp_host"):
+			h.set_meta("mp_host", stored)
+			h.set_meta("mp_told", stored)
+			h.set_meta("mp_puts", [])
+		var puts: Array = h.get_meta("mp_puts")
+		var more := stored - int(h.get_meta("mp_told"))
 		if more > 0:
 			_hatch_hay[h] = int(_hatch_hay.get(h, 0)) + more
-			if not h.has_meta("mp_host"):
-				h.set_meta("mp_host", int(h.get_meta("mp_told")))
-			h.set_meta("mp_told", int(h.get("stored")))
-			h.set_meta("mp_put", Time.get_ticks_msec())
-		elif h.has_meta("mp_host") and Time.get_ticks_msec() - int(h.get_meta("mp_put")) > HATCH_WAIT_MS:
-			_apply_field(h, "stored", int(h.get_meta("mp_host")))
+			puts.append([now, more])
+		while not puts.is_empty() and now - puts[0][0] > wait:
+			puts.pop_front()
+		var count := int(h.get_meta("mp_host"))
+		for p in puts:
+			count += p[1]
+		count = mini(count, stored + int(h.call("room")))
+		if count != stored:
+			h.set("stored", count)
+			if h.has_method("_refresh_fill"):
+				h.call("_refresh_fill")   # the hay in its tray
+		h.set_meta("mp_told", count)
 	_hatch_t += delta
 	if _hatch_t < HATCH_HAND_TICK or _hatch_hay.is_empty() or not mp.linked():
 		return
@@ -2260,9 +2275,6 @@ func _apply_jam(n: Node, v: Variant) -> void:
 
 # Through the machine's own setter when it has one: several repaint lamps or dials from there.
 func _apply_field(n: Node, f: String, v: Variant) -> void:
-	if f == "stored" and n.has_meta("mp_told"):
-		n.set_meta("mp_told", int(v))
-		n.remove_meta("mp_host")
 	if ROW_FIELDS.has(f):
 		var loader: String = ROW_FIELDS[f][1]
 		if (v is Array or v is PackedInt32Array) and n.has_method(loader):

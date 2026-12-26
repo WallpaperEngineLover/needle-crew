@@ -7,6 +7,8 @@ extends "res://mods/needle_party/mp_haylib.gd"
 # Out: MP_SYNC/vachay_<role>.txt: per round what is left in the vac, the hay in tufts, buckets and
 # the hatch. Pass: 100 straws in the tuft and in the bucket on both sides each time, and the host's
 # hatch was given 100 by the host's round and 200 after the guest's.
+# Last a guest at the host's hatch with room for 10 more. Pass: "full hatch" says took 10 for the guest,
+# 8400 of 8400 and 0 on the ground on both sides.
 # Run as mods/needle_party/mp_selftest.gd, with mp_testlib.gd and mp_haylib.gd beside it, MP_SELFTEST=host|guest and a separate APPDATA each.
 
 
