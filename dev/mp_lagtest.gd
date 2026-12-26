@@ -27,7 +27,6 @@ const ROUNDS := [
 	["before_40fps", {"st_glide": false}, 40],
 	["glide_40fps", {}, 40],
 	["glide_40fps_bad_line", {"st_net": NET}, 40],
-	["before_40fps_bad_line", {"st_glide": false, "st_net": NET}, 40],
 	["glide_full_fps", {}, 0],
 ]
 const DEFAULTS := {"st_glide": true, "st_net": [], "st_ins_now": false, "st_ins_step": false, "st_defer": 0, "st_pick_off": 0.06, "st_slack": 0.15}
@@ -127,6 +126,8 @@ var _g_stops := 0
 var _g_leaps := 0
 var _g_big := 0.0
 var _g_s := 0.0
+var _g_places := {}   # leaps of over 25 cm: from -> to, how often
+var _g_same := 0      # ... of those on one and the same belt (the rest: over a joint)
 
 func _go_reset() -> void:
 	_g = {}
@@ -134,6 +135,8 @@ func _go_reset() -> void:
 	_g_leaps = 0
 	_g_big = 0.0
 	_g_s = 0.0
+	_g_places = {}
+	_g_same = 0
 
 # cur: row number -> [place in the world, belt]: followed over the joints too
 func _go_frame(cur: Dictionary, dt: float) -> void:
@@ -141,7 +144,7 @@ func _go_frame(cur: Dictionary, dt: float) -> void:
 	for k in cur:
 		var e: Array = _g.get(k, [])
 		if e.is_empty():
-			out[k] = [cur[k][0], 0.0, -1.0]   # spot, usual speed, how long it stands (-1: has not gone yet)
+			out[k] = [cur[k][0], 0.0, -1.0, cur[k][1]]   # spot, usual speed, how long it stands (-1: has not gone yet)
 			continue
 		var d := (cur[k][0] as Vector3).distance_to(e[0])
 		var v := d / maxf(dt, 0.001)
@@ -153,13 +156,18 @@ func _go_frame(cur: Dictionary, dt: float) -> void:
 			# quicker than the belt itself can carry it (a row leaving a queue is much quicker than it was: no leap)
 			if d > 0.03 and v > 1.5 * _top_of(str(cur[k][1])):
 				_g_leaps += 1
+				if d > 0.25:
+					var from: Vector3 = e[0]
+					var pl := "%s -> %s" % [from.snapped(Vector3.ONE * 0.5), (cur[k][0] as Vector3).snapped(Vector3.ONE * 0.5)]
+					_g_places[pl] = int(_g_places.get(pl, 0)) + 1
+					_g_same += 1 if str(e[3]) == str(cur[k][1]) else 0
 				_g_big = maxf(_g_big, d)
 			usual = v if usual <= 0.0 else usual + (minf(v, usual * 2.0) - usual) * 0.05
 			st = 0.0
 			_g_s += dt
 		elif st >= 0.0:
 			st += dt
-		out[k] = [cur[k][0], usual, st]
+		out[k] = [cur[k][0], usual, st, cur[k][1]]
 	_g = out
 
 # the speed a belt runs at: the quickest row on it (or on any, 4.4 m/s at least) seen so far
@@ -185,6 +193,14 @@ func _top_of(key: String) -> float:
 func _go_line(tag: String) -> void:
 	var m := maxf(_g_s, 1.0) / 100.0
 	w("EYE %s: stops=%.1f leaps=%.1f per 100 s of a moving row, biggest leap %.0f cm (%.0f s of moving rows)" % [tag, _g_stops / m, _g_leaps / m, _g_big * 100.0, _g_s])
+	var pls := _g_places.keys()
+	pls.sort_custom(func(a, b): return _g_places[a] > _g_places[b])
+	var sum := 0
+	for pl in pls:
+		sum += int(_g_places[pl])
+	w("  leaps over 25 cm: %d (%d on one belt, the rest over a joint)" % [sum, _g_same])
+	for pl in pls.slice(0, 12):
+		w("    %d x %s" % [_g_places[pl], pl])
 
 
 # the host's own rows near `center`, as the game draws them
