@@ -242,7 +242,7 @@ var _full_phase := 0
 # everything, for a guest that got out of step.
 const DEEP_EVERY := 5
 var _full_round := 0
-var _full_done := {}  # host: key -> the round of its last full refresh
+var _full_done := {}
 var _deep := false
 var _since := {}  # host: key -> what went out since its last refresh:
                   #   {"i": {part id}, "f": {index in the part list}, "x": {effect}}
@@ -927,7 +927,7 @@ func _near(at: Vector3, watchers: Array) -> bool:
 	return mp.near_any(at, watchers, RANGE)
 
 
-const NEAR_POSE_MS := 90.0  # nearer than RANGE: looked at every tick, not every half
+const NEAR_POSE_MS := 90.0
 const FAR_RANGE := 90.0     # metres: out to here every MID_POSE_EVERY-th pose tick
 const MID_POSE_EVERY := 2   # 5 a second
 const FAR_POSE_EVERY := 4   # the rest of the yard: 2.5 a second (FULL_SLICES is a multiple of both)
@@ -948,7 +948,7 @@ func _send_poses() -> void:
 	if watchers.is_empty():
 		return
 	var batch := {}
-	var full_batch := {}   # what has to arrive
+	var full_batch := {}
 	_mat_vals.clear()
 	# a time budget per tick, carried on next tick from where it stopped
 	var t0 := Time.get_ticks_usec()
@@ -1127,7 +1127,7 @@ func _send_poses() -> void:
 # Most of a machine never moves: every time only the parts that ever changed, and one in LOOK_TURNS of the others.
 const LOOK_TURNS := 8
 var _lively := {}   # host: key -> {part id: true} parts seen changing
-var _looked := {}   # host: key -> msec it was last looked at
+var _looked := {}
 var _quiet := {}    # host: key -> true: nothing had changed then
 
 func _parts_to_look_at(key: String, n: int, all: bool) -> Array:
@@ -1329,7 +1329,7 @@ const QUEUE_NEAR_MS := 3000
 const QUEUE_NEAR_M := 8.0
 const QUEUE_AGAIN_MS := 30000  # said again this often, changed or not: a guest's copy can have been built anew
 var _queue_at := {}   # host: key -> msec its list was last looked at
-var _queue_said := {} # host: key -> msec its whole list last went out
+var _queue_said := {}
 
 var _queue_no := {}   # key -> number of the last word of its list, on both sides
 
@@ -1353,7 +1353,7 @@ func _queue_change(was: Array, now: Array) -> Dictionary:
 	var cut := 0
 	for k in mini(was.size(), QUEUE_LOOK):
 		if was[k][0] == now[0][0]:
-			var kept := was.size() - k   # runs of `now` that were there
+			var kept := was.size() - k
 			var c := cut + maxi(int(was[k][1]) - int(now[0][1]), 0)
 			var add: Array = now.slice(kept)
 			if kept <= now.size():
@@ -3071,7 +3071,7 @@ const CYCLE_DRIFT_S := 0.1
 const CYCLE_HELD_S := 0.02   # so far behind its release point a machine that waits for room is shown
 const CYCLE_FEEDS := -2.0   # in place of the cycle: a panel press takes its bales in
 const FEED_SHOWN_S := 1.9   # from 2 s on its code draws as many bales as it holds, a number that comes a little late
-var _cycle_sent := {}  # host: key -> [msec, the row sent]
+var _cycle_sent := {}
 var _cycle_seen := {}  # host: key -> where it waited for room at the last look, -1: it did not
 var _cycle_at := {}    # guest: key -> [the host's row, msec it came, host ms]: [s into the cycle or -1, speed, left to come out, makes, length, s into the feed]
 var _core_const := {}
@@ -3098,7 +3098,7 @@ func _read_cycle(key: String, n: Node, entry: Dictionary) -> void:
 		at = CYCLE_FEEDS
 	var speed: float = n._ci(_core_no("IN_SPEED_NOW")) * n._ci(_core_no("IN_POWER")) if at >= 0.0 or at == CYCLE_FEEDS else 0.0
 	# It waits for room. Not said at the first look: every machine stands there for a moment as its part goes out
-	var seen: float = _cycle_seen.get(key, -1.0)   # where it waited at the last look
+	var seen: float = _cycle_seen.get(key, -1.0)
 	_cycle_seen[key] = at if left > 0.0 and (int(n._ci(_core_no("IN_STATUS"))) & _core_no("ST_HOLDING")) != 0 else -1.0
 	if seen >= 0.0 and _cycle_seen[key] >= 0.0:
 		speed = 0.0
@@ -3118,7 +3118,6 @@ func _read_cycle(key: String, n: Node, entry: Dictionary) -> void:
 	entry["k"] = row
 
 
-# Seconds into the cycle, or into taking a bale in, `later` s after the row was read.
 func _into(row: PackedFloat32Array, later: float) -> float:
 	return (row[5] if row[0] == CYCLE_FEEDS else row[0]) + row[1] * later
 
@@ -3153,7 +3152,7 @@ func _hear_cycle(key: String, row: PackedFloat32Array, t: float) -> void:
 	if is_instance_valid(n) and _runs_on_core(n):
 		if anew and row[0] >= 0.0 and not was.is_empty():
 			_play_part(n, 0)
-		if "_ring_target" in n:   # a wrapper's ring turns
+		if "_ring_target" in n:
 			n.set("_ring_target", _const_of(n, "RING_LOOP_DB" if row[0] >= 0.0 else "RING_LOOP_SILENT", -80.0))
 	_put_cycle(key)
 
@@ -3203,7 +3202,7 @@ func _note_left(key: String, n: Node, at: float, left: int) -> void:
 
 # A rake plays these at three frames of its stroke, in its own tick. The clip runs here as well.
 const RAKE_SOUNDS := {"F_BITE": "rake_clack", "F_RELEASE": "rake_throw"}
-var _rake_at := {}   # guest: rake's instance id -> frame of its stroke when last looked at
+var _rake_at := {}
 
 func _play_rakes() -> void:
 	for n in _list("piston_rakes"):
@@ -3348,7 +3347,7 @@ func _since_word(key: String) -> float:
 # or falls back, and the guest counts on by itself, so its signs come and go with the host's.
 const WAITS := {"starved_for": "PK_STARVED", "blocked_for": "PK_BLOCKED"}
 const WAIT_DRIFT_S := 0.3
-const WAIT_STILL_MS := 400   # one that has not moved for this long has stopped
+const WAIT_STILL_MS := 400
 const WAIT_TICK := 0.1
 var _waits_seen := {}   # host: key -> per timer [value, msec it last changed]
 var _waits_sent := {}   # host: key -> [msec, the row sent, a word that may be lost]
@@ -3409,7 +3408,6 @@ func _set_wait(n: Node, f: String, v: float) -> void:
 		n.set("_info_at", -1)
 
 
-# A bale went into the host's digester: ours takes one in as well, under its water jets.
 func _show_feed(n: Node) -> void:
 	if "_last_fed_at" in n:
 		n.set("_last_fed_at", GameState.run_secs)
@@ -3670,7 +3668,7 @@ const SHOW_BEHIND_MAX_MS := 900.0
 const BEHIND_RATE := 0.15
 var _behind := {}     # guest: key -> how far back this machine is shown (ms)
 var _played_at := 0.0
-var _gap_ms := {}     # guest: key -> how often the host looks at it (ms, smoothed)
+var _gap_ms := {}
 var _words := {}      # guest: key -> [host ms of its last word, of the look before]
 const SAMPLES_MIN := 2
 const SAMPLES_MAX := 16

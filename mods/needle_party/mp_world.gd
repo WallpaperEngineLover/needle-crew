@@ -1438,8 +1438,10 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 	mp.trace.note("builds begin: %s added, %s removed" % [_types_of(adds), _types_of(removes)])
 	_mover_yield(adds, removes)
 	var tb := Time.get_ticks_usec()
-	# one sweep, or every piece works out all the yard's belt joints again
-	var sweep: bool = not gone.is_empty() and builds.has_method("begin_sweep") and builds.has_method("end_sweep")
+	# removed and new pieces in one sweep, or the game works out all the yard's belt joints again
+	var sweep: bool = builds.has_method("begin_sweep") and builds.has_method("end_sweep") \
+		and (not gone.is_empty() or builds.has_method("add_rows"))
+	var adds_too: bool = not adds.is_empty() and builds.has_method("add_rows")
 	if sweep:
 		if builds.has_method("_jx_arm"):
 			builds._jx_arm()
@@ -1447,11 +1449,17 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 	for n in gone:
 		if is_instance_valid(n) and not n.is_queued_for_deletion():
 			_demolish(n, putting_right or moved.has(n))
-	if sweep:
+	if sweep and not adds_too:
 		builds.end_sweep()
+	elif sweep:
+		_string_orphans()
 	mp.perf("builds.remove", Time.get_ticks_usec() - tb)
 	if not adds.is_empty():
 		await _add_buildings(adds)
+	if sweep and adds_too:
+		tb = Time.get_ticks_usec()
+		builds.end_sweep()
+		mp.perf("builds.joints", Time.get_ticks_usec() - tb)
 	var stood := {}
 	if not _builds_settled():
 		stood = _standing()
@@ -1480,6 +1488,15 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 	_freeze_soon()
 	if _is_client():
 		_ask_for_more()
+
+
+# Before the moved pole stands: end_sweep() would string its old neighbours to it, not to each other.
+func _string_orphans() -> void:
+	var orphans: Variant = builds.get("_sweep_orphans")
+	if orphans is Array and not orphans.is_empty() and builds.has_method("_heal_poles"):
+		var left: Array = orphans.duplicate()
+		orphans.clear()
+		builds._heal_poles(left)
 
 
 var _scan_due := false

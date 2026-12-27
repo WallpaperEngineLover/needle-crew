@@ -10,7 +10,7 @@ var other := "guest" if role == "host" else "host"
 var port := 0
 var log_name := "fly"
 var plain := false   # lines without the time
-var suite := OS.has_environment("MP_SUITE")   # one of several in one session, see mp_suite.gd
+var suite := OS.has_environment("MP_SUITE")
 var ended := false
 
 
@@ -46,7 +46,6 @@ func sleep(s: float) -> void:
 	await get_tree().create_timer(s, true, false, true).timeout
 
 
-# Until no hay moves, lies down, rides or is sold any more for 2 s, `limit` at the most.
 func settle(limit: float) -> void:
 	var t := 0.0
 	var calm := 0.0

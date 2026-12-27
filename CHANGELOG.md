@@ -19,6 +19,9 @@ Every player needs this version (protocol 34).
   slabs in it could show "NO PULP SLABS" there.
 - Fixed: a guest did not hear much of what the machines do: a wrapper's ring, a silo's motor, the start and the finished
   part of presses, pulpers, wrappers, fabricators and the like, rakes, robotic arms, and a scanner that finds a needle.
+- The game stutters much less when another player moves or changes a building: a rake took 46 ms and takes 18 now, a power
+  pole 54 -> 27, a water pipe 36 -> 7, a splitter with its belts 53 -> 34. All the yard's belt joints were worked out again
+  each time.
 - Signs like "NO HAY" and "OUTFEED BLOCKED" come and go on a guest within about a tenth of a second of the host's. They
   were up to a second off.
 - Machines near a guest are shown about 0.26 s behind the host instead of 0.4 on a good line, and on a bad one as far
