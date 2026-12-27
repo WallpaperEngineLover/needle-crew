@@ -11,7 +11,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Tag matches VERSION in mp.gd
         id: ver
@@ -43,5 +43,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v="${{ steps.ver.outputs.version }}"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "NEEDLE CREW $v" --notes-file notes.md \
-            "release/NeedleCrew-$v.zip" "release/NeedleParty-$v-manual.zip"
+          zips=("release/NeedleCrew-$v.zip" "release/NeedleParty-$v-manual.zip")
+          # a release made by hand on GitHub creates the tag, and that starts this job: then it only adds the zips that are missing
+          if have=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' 2>/dev/null); then
+            for z in "${zips[@]}"; do
+              if grep -qxF "$(basename "$z")" <<< "$have"; then
+                echo "$(basename "$z") is there already"
+              else
+                gh release upload "$GITHUB_REF_NAME" "$z"
+              fi
+            done
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --title "NEEDLE CREW $v" --notes-file notes.md "${zips[@]}"
+          fi
