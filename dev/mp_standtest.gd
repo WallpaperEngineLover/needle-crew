@@ -1,4 +1,4 @@
-extends Node
+extends "res://mods/needle_party/mp_testlib.gd"
 # Hay a guest throws straight into the sell stand (1.0.10). Fresh Day-0 game, two copies over
 # 127.0.0.1. Rounds, all by the guest:
 #  far:   15 loose straws dropped into the stand's mouth, the host far away (straws untracked)
@@ -9,38 +9,14 @@ extends Node
 # hay_sold rose by as much on both sides; the guest's sales are all taken back.
 # Out: MP_SYNC/stand_<role>.txt. Run as mods/needle_party/mp_selftest.gd with
 # MP_SELFTEST=host|guest and a separate APPDATA each.
-var mp: Node
-var o: FileAccess
-var dir := ""
-const PORT := 7797
 
 var own_sales := 0
 var own_strands := 0.0
 var own_amount := 0.0
 
 
-func w(s) -> void:
-	o.store_line(str(s))
-	o.flush()
-
-
-func sleep(s: float) -> void:
-	await get_tree().create_timer(s, true, false, true).timeout
-
-
 func stand() -> Node:
 	return mp.world_sync.sell_stand() if mp.world_sync != null else null
-
-
-func has_line(role: String, word: String) -> bool:
-	return FileAccess.get_file_as_string(dir + "/stand_" + role + ".txt").contains(word)
-
-
-func wait_for(role: String, word: String, limit: float) -> void:
-	var t := 0.0
-	while t < limit and not has_line(role, word):
-		await sleep(1.0)
-		t += 1.0
 
 
 func _on_sold(strands: Variant, amount: Variant) -> void:
@@ -91,24 +67,11 @@ func throw_wad(s: Node) -> void:
 
 
 func _ready() -> void:
-	var role := OS.get_environment("MP_SELFTEST")
-	dir = OS.get_environment("MP_SYNC")
-	o = FileAccess.open(dir + "/stand_" + role + ".txt", FileAccess.WRITE)
-	await sleep(6.0)
-	SaveManager.block_save = true
-	if role == "host":
-		mp.host(PORT)
-		await sleep(1.0)
-		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
-		Loading.enter_scene("res://scenes/main.tscn")
-	else:
-		await sleep(25.0)
-		mp.join("127.0.0.1", PORT)
-	var t := 0.0
-	while t < 300.0 and not (mp.world_sync != null and stand() != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
-		await sleep(1.0)
-		t += 1.0
-		SaveManager.block_save = true
+	log_name = "stand"
+	plain = true
+	var t := await enter(7797, "ready", 100.0)
+	while stand() == null:
+		await sleep(0.1)
 	w("ready after %ss" % t)
 	var s := stand()
 	if s.has_signal("sold"):
@@ -137,20 +100,20 @@ func _ready() -> void:
 		await state("near after", s)
 		await wait_for("guest", "end", 60.0)
 	else:
-		await sleep(15.0)
+		await settle(15.0)
 		await state("far before", s)
 		drop_straws(s)
-		await sleep(15.0)
+		await settle(15.0)
 		await state("far after", s)
 		await throw_wad(s)
-		await sleep(15.0)
+		await settle(15.0)
 		await state("wad after", s)
 		await wait_for("host", "host near", 120.0)
 		await sleep(5.0)
 		await state("near before", s)
 		drop_straws(s)
-		await sleep(15.0)
+		await settle(15.0)
 		await state("near after", s)
 		w("end")
 	await sleep(2.0)
-	get_tree().quit()
+	quit()

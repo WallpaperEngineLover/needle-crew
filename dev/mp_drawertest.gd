@@ -1,4 +1,4 @@
-extends Node
+extends "res://mods/needle_party/mp_testlib.gd"
 # Issue #10: "needles taken from the scanner by the member get duplicated" (1.0.6, 2026-12-08).
 # A scanner keeps the needles it found in its drawer (`banked`). That list only went from host
 # to guest, so a guest's take came back with the next full field pass (3 s) and the same needle
@@ -13,20 +13,7 @@ extends Node
 # body of it is left in either world; no "already in the world" warning in the guest's log.
 # Out: MP_SYNC/drawer_<role>.txt. Run as mods/needle_party/mp_selftest.gd with
 # MP_SELFTEST=host|guest and a separate APPDATA each (run_duo.bat).
-var mp: Node
-var o: FileAccess
-var dir := ""
-var role := ""
-const PORT := 7799
 const IDX := 1   # the needle the report was about
-
-
-func w(s) -> void:
-	o.store_line("%d %s" % [Time.get_ticks_msec(), str(s)]); o.flush()
-
-
-func sleep(s: float) -> void:
-	await get_tree().create_timer(s, true, false, true).timeout
 
 
 func frames(n: int) -> void:
@@ -34,27 +21,8 @@ func frames(n: int) -> void:
 		await get_tree().physics_frame
 
 
-func world() -> Node:
-	return mp.world_sync.world if mp.world_sync != null else null
-
-
 func player() -> Node:
 	return mp.world_sync.player
-
-
-func builds() -> Node:
-	return world().get("builds")
-
-
-func has_line(r: String, word: String) -> bool:
-	return FileAccess.get_file_as_string(dir + "/drawer_" + r + ".txt").contains(word)
-
-
-func wait_for(r: String, word: String, limit: float) -> void:
-	var t := 0.0
-	while t < limit and not has_line(r, word):
-		await sleep(0.5)
-		t += 0.5
 
 
 func ground(at: Vector3) -> Vector3:
@@ -140,26 +108,8 @@ func take_from_drawer(tag: String) -> void:
 
 
 func _ready() -> void:
-	role = OS.get_environment("MP_SELFTEST")
-	dir = OS.get_environment("MP_SYNC")
-	o = FileAccess.open(dir + "/drawer_" + role + ".txt", FileAccess.WRITE)
-	w("NEEDLE CREW %s drawer test, %s" % [mp.VERSION, role])
-	await sleep(6.0)
-	SaveManager.block_save = true
-	if role == "host":
-		mp.host(PORT)
-		await sleep(1.0)
-		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
-		Loading.enter_scene("res://scenes/main.tscn")
-	else:
-		await sleep(25.0)
-		mp.join("127.0.0.1", PORT)
-	var t := 0.0
-	while t < 240.0 and not (mp.world_sync != null and world() != null and builds() != null \
-	and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
-		await sleep(1.0)
-		t += 1.0
-		SaveManager.block_save = true
+	log_name = "drawer"
+	var t := await enter(7799, "ready", 100.0)
 	w("ready after %ss" % t)
 	await sleep(8.0)
 	if role == "host":
@@ -215,4 +165,4 @@ func _ready() -> void:
 			await sleep(1.0)
 		await wait_for("host", "host done", 60.0)
 	await sleep(2.0)
-	get_tree().quit()
+	quit()

@@ -15,6 +15,8 @@ extends "res://mods/needle_party/mp_testlib.gd"
 # and a separate APPDATA each.
 
 const ROWS := {"cut": 60.0, "pipe": 63.0, "host": 66.0, "same_host": 69.0, "same_guest": 72.0, "lost": 75.0}
+const GUEST_ROW := 45.0   # splice: rows of its own, "line" may have run in this yard before
+const HOST_ROW := 51.0
 
 
 func on_row(z: float) -> Array:
@@ -56,18 +58,18 @@ func watch_rows(secs: float, tag: String) -> void:
 	var t0 := Time.get_ticks_msec()
 	while Time.get_ticks_msec() - t0 < secs * 1000.0:
 		await sleep(0.1)
-		for z in [60.0, 66.0]:
+		for z in [GUEST_ROW, HOST_ROW]:
 			var gone := 22.0 - metres(z)
 			low[z] = low.get(z, 0.0) + 0.1 if gone > 0.5 else 0.0
 			if low[z] > 1.0:
 				worst = maxf(worst, gone)
 	var keys := build_keys()
-	w("%s: belts of %.1f and %.1f m, worst %.1f m missing, %d buildings, list %d" % [tag, metres(60.0), metres(66.0), worst, keys.size(), str(keys).hash()])
+	w("%s: belts of %.1f and %.1f m, worst %.1f m missing, %d buildings, list %d" % [tag, metres(GUEST_ROW), metres(HOST_ROW), worst, keys.size(), str(keys).hash()])
 
 
 func splice() -> void:
-	var own := 60.0 if role == "guest" else 66.0
-	var theirs := 66.0 if role == "guest" else 60.0
+	var own := GUEST_ROW if role == "guest" else HOST_ROW
+	var theirs := HOST_ROW if role == "guest" else GUEST_ROW
 	lay(own, 6)
 	await sleep(3.0)
 	await meet("s1")
@@ -92,7 +94,7 @@ func _ready() -> void:
 	await sleep(3.0)
 	if OS.get_environment("MP_PART") == "splice":
 		await splice()
-		get_tree().quit()
+		quit()
 		return
 	if role == "guest":
 		lay(ROWS["cut"], 6)
@@ -130,4 +132,4 @@ func _ready() -> void:
 	count("25 s later")
 	await meet("end")
 	await sleep(0.5)
-	get_tree().quit()
+	quit()

@@ -1,4 +1,4 @@
-extends Node
+extends "res://mods/needle_party/mp_testlib.gd"
 # Issue #6: "the host could not magnet items while the member was standing nearby" (1.0.6,
 # 2026-12-08, over Steam). The magnet is the game's Forcetron (player.forcetron).
 # Two leads: (a) the host marks every item within KEEP_M (12 m) of another player as "on hold"
@@ -18,20 +18,7 @@ extends Node
 # Pass: every round pulls 6 of 6.
 # Out: MP_SYNC/mag_<role>.txt. Run as mods/needle_party/mp_selftest.gd with
 # MP_SELFTEST=host|guest and a separate APPDATA each (run_duo.bat).
-var mp: Node
-var o: FileAccess
-var dir := ""
-var role := ""
-const PORT := 7798
 const N := 6
-
-
-func w(s) -> void:
-	o.store_line("%d %s" % [Time.get_ticks_msec(), str(s)]); o.flush()
-
-
-func sleep(s: float) -> void:
-	await get_tree().create_timer(s, true, false, true).timeout
 
 
 func frames(n: int) -> void:
@@ -39,31 +26,12 @@ func frames(n: int) -> void:
 		await get_tree().physics_frame
 
 
-func world() -> Node:
-	return mp.world_sync.world if mp.world_sync != null else null
-
-
 func player() -> Node:
 	return mp.world_sync.player
 
 
-func props() -> Node:
-	return world().get("props")
-
-
 func psync() -> Node:
 	return mp.world_sync.props_sync
-
-
-func has_line(r: String, word: String) -> bool:
-	return FileAccess.get_file_as_string(dir + "/mag_" + r + ".txt").contains(word)
-
-
-func wait_for(r: String, word: String, limit: float) -> void:
-	var t := 0.0
-	while t < limit and not has_line(r, word):
-		await sleep(0.5)
-		t += 0.5
 
 
 func ground(at: Vector3) -> Vector3:
@@ -302,26 +270,8 @@ func copies_near(at: Vector3) -> Array:
 
 
 func _ready() -> void:
-	role = OS.get_environment("MP_SELFTEST")
-	dir = OS.get_environment("MP_SYNC")
-	o = FileAccess.open(dir + "/mag_" + role + ".txt", FileAccess.WRITE)
-	w("NEEDLE CREW %s magnet test, %s" % [mp.VERSION, role])
-	await sleep(6.0)
-	SaveManager.block_save = true
-	if role == "host":
-		mp.host(PORT)
-		await sleep(1.0)
-		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
-		Loading.enter_scene("res://scenes/main.tscn")
-	else:
-		await sleep(25.0)
-		mp.join("127.0.0.1", PORT)
-	var t := 0.0
-	while t < 240.0 and not (mp.world_sync != null and world() != null and props() != null \
-	and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
-		await sleep(1.0)
-		t += 1.0
-		SaveManager.block_save = true
+	log_name = "mag"
+	var t := await enter(7798, "ready", 100.0)
 	w("ready after %ss" % t)
 	await sleep(8.0)
 	w("%s base %s" % [role, base().snapped(Vector3.ONE * 0.01)])
@@ -393,4 +343,4 @@ func _ready() -> void:
 				w(item_line("guest_owned after (guest)", it, (player() as Node3D).global_position, 0.0))
 		await clear_items(mine)
 	await sleep(3.0)
-	get_tree().quit()
+	quit()

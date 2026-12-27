@@ -23,7 +23,7 @@ func _ready() -> void:
 		w("host has: " + pieces())
 		w("@end")
 		await sleep(1.0)
-		get_tree().quit()
+		quit()
 		return
 	await sleep(3.0)
 	var ws: Node = mp.world_sync
@@ -49,4 +49,4 @@ func _ready() -> void:
 	w("guest has: " + pieces())
 	w("@done")
 	await wait_for("host", "@end", 20.0)
-	get_tree().quit()
+	quit()

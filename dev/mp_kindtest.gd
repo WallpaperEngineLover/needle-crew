@@ -54,4 +54,4 @@ func _ready() -> void:
 	await sleep(16.0)
 	await save_keys("later")
 	await sleep(1.0)
-	get_tree().quit()
+	quit()

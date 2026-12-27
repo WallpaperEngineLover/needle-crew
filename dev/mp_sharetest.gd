@@ -194,17 +194,23 @@ func wait_at_belt(at: Vector3) -> void:
 func slide() -> void:
 	var ms: Node = mp.world_sync.machines_sync
 	ms._behind["test"] = 320.0
-	ms._add_sample("test", 0, 1000.0, Transform3D(), Transform3D())
-	ms._add_sample("test", 0, 2000.0, Transform3D(Basis(), Vector3(5.6, 0, 0)), Transform3D())
+	ms._add_sample("test", 0, 1000.0, 900.0, Transform3D(), Transform3D())
+	ms._add_sample("test", 0, 2000.0, 1000.0, Transform3D(Basis(), Vector3(5.6, 0, 0)), Transform3D())
 	var list: Array = ms._pbuf["test"][0]
 	w("slide: starts %d ms before the new pose" % int(2000.0 - float(list[list.size() - 2][0])))
 	ms._pbuf.erase("test")
 	ms._behind["test"] = 900.0
-	ms._add_sample("test", 0, 3000.0, Transform3D(), Transform3D())
-	ms._add_sample("test", 0, 3750.0, Transform3D(Basis(), Vector3(7, 0, 0)), Transform3D())
+	ms._add_sample("test", 0, 3000.0, 2900.0, Transform3D(), Transform3D())
+	ms._add_sample("test", 0, 3750.0, 3000.0, Transform3D(Basis(), Vector3(7, 0, 0)), Transform3D())
 	list = ms._pbuf["test"][0]
 	w("slide: after a short pause in order=%s" % range(1, list.size()).all(func(i): return float(list[i][0]) >= float(list[i - 1][0])))
 	ms._pbuf.erase("test")
+	ms._add_sample("test", 0, 5000.0, 4900.0, Transform3D(), Transform3D())
+	ms._add_sample("test", 0, 5500.0, 5400.0, Transform3D(Basis(), Vector3(1, 0, 0)), Transform3D())
+	list = ms._pbuf["test"][0]
+	w("slide: stood until %d ms before the new pose" % int(5500.0 - float(list[list.size() - 2][0])))
+	ms._pbuf.erase("test")
+	ms._behind.erase("test")
 
 
 class Load extends RefCounted:
@@ -265,4 +271,4 @@ func _ready() -> void:
 	await lost(Vector3(60, 0, 45))
 	w("end")
 	await sleep(2.0)
-	get_tree().quit()
+	quit()

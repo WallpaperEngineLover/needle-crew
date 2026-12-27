@@ -61,4 +61,4 @@ func _ready() -> void:
 		w("guest rounds over")
 		await wait_for("host", "end", 60.0)
 	await sleep(2.0)
-	get_tree().quit()
+	quit()

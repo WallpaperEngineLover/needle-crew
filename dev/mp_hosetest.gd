@@ -201,7 +201,7 @@ func rounds() -> void:
 	await look_at_point(mouth)
 	w("unload_target=%s" % vac().call("unload_target"))
 	await pump(6.0)
-	await sleep(5.0)
+	await settle(5.0)
 	state("%s stand done" % role)
 	await sleep(4.0)
 	await stand_at(feet + out * 5.0)
@@ -211,7 +211,7 @@ func rounds() -> void:
 	w("%s outlet up" % role)
 	await sleep(3.0)
 	await pump(10.0)
-	await sleep(5.0)
+	await settle(5.0)
 	state("%s floor done" % role)
 	await sleep(4.0)
 	await stand_at(feet)
@@ -222,7 +222,7 @@ func rounds() -> void:
 	w("%s hose up" % role)
 	await sleep(3.0)
 	await pump(10.0)
-	await sleep(6.0)
+	await settle(6.0)
 	state("%s hose done" % role)
 	await sleep(3.0)
 	# onto the stand's belt, then into a bucket: the outlet hands these over without loose hay
@@ -237,7 +237,7 @@ func rounds() -> void:
 			await sleep(1.0)
 			items("%s belt %d +%ds" % [role, i, k])
 		vac().call("set_pouring", false)
-		await sleep(12.0)
+		await settle(12.0)
 		state("%s belt %d done" % [role, i])
 	w("%s belt done" % role)
 	await sleep(3.0)
@@ -252,7 +252,7 @@ func rounds() -> void:
 	await load_vac()
 	await put_outlet(here + out * 1.8, (bucket as Node3D).global_position + Vector3(0, 0.2, 0))
 	await pump(10.0)
-	await sleep(5.0)
+	await settle(5.0)
 	state("%s bucket done" % role)
 	await sleep(4.0)
 	if role == "guest":
@@ -279,7 +279,7 @@ func into_theirs() -> void:
 	vac().call("debug_fill", 20)
 	await put_outlet(theirs.global_position + Vector3(1.2, 0, 1.0), theirs.global_position + Vector3(0, 0.2, 0))
 	await pump(8.0)
-	await sleep(6.0)
+	await settle(6.0)
 	state("guest theirs hose done")
 	await sleep(3.0)
 	if int(hose().get("state")) != 0:
@@ -301,7 +301,7 @@ func into_theirs() -> void:
 			was = now
 		await get_tree().physics_frame
 	vac().call("set_pouring", false)
-	await sleep(6.0)
+	await settle(6.0)
 	state("guest theirs vac done")
 	await sleep(4.0)
 
@@ -339,6 +339,7 @@ func watch(other: String) -> void:
 
 func _ready() -> void:
 	log_name = "hose"
+	var part := OS.get_environment("MP_PART")   # only what the host or the guest does, or both
 	var t := await enter(7796, "ready", 300.0)
 	while stand() == null:
 		await sleep(0.5)
@@ -349,18 +350,22 @@ func _ready() -> void:
 			await sleep(1.0)
 			t += 1.0
 		await sleep(6.0)
-		await rounds()
+		if part != "guest":
+			await rounds()
 		w("host rounds over")
-		# out of the guest's way
-		await stand_at(stand().global_position + Vector3(0, 0, 14))
-		await watch("guest")
+		if part != "host":
+			# out of the guest's way
+			await stand_at(stand().global_position + Vector3(0, 0, 14))
+			await watch("guest")
 		w("end")
 	else:
-		await watch("host")
+		if part != "guest":
+			await watch("host")
 		await wait_for("host", "host rounds over", 90.0)
 		await sleep(4.0)
-		await rounds()
+		if part != "host":
+			await rounds()
 		w("guest rounds over")
 		await wait_for("host", "end", 60.0)
 	await sleep(2.0)
-	get_tree().quit()
+	quit()

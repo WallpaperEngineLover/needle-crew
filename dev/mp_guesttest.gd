@@ -58,4 +58,4 @@ func _ready() -> void:
 		mp.leave()
 		await sleep(3.0)
 		w("after leaving: file has always_day %s, pause_in_menu %s" % [in_file("always_day"), in_file("pause_in_menu")])
-	get_tree().quit()
+	quit()

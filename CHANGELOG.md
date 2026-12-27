@@ -1,6 +1,36 @@
 # Changelog (NEEDLE CREW)
 
-## 1.0.11 (not released yet)
+## 1.0.12 (not released yet)
+Every player needs this version (protocol 34).
+- Fixed: a guest near a smelter saw its arms and burner stand still and the pour start over again and again. The game runs
+  the smelter on its factory core now, and a guest's copy read its clocks from there instead of the host's.
+- Fixed, the same cause: a guest's wrappers, pulpers, presses, fabricators and other machines on the factory core stood
+  still inside. Wrapped bales blinked, a pulper's door stuck and its splashing stopped for a good part of each cycle, and
+  signs were wrong ("OUTFEED BLOCKED" on a running pulper, "NOTHING TO WORK" on a working fabricator). The host now
+  says where each cycle is, and a guest near a machine is within a few hundredths of a second of it.
+- Fixed: a guest's silo and wrappers did not count how long nothing came in or out, so their signs were missing.
+- Fixed: on a guest the bales going into a biogas digester and the water sprayed on them were never shown, and a borehole
+  pump and a pulper's drum turned out of step and jumped whenever the power changed.
+- Fixed: on a direct connection (IP, not Steam) the host dropped a guest whose PC stood still for more than a few seconds
+  while loading the yard, and the guest then walked about in a yard where nothing moved. Both sides now wait.
+- Fixed: a guest rarely saw "FUEL RUNNING LOW", "NO WRAPPED BALES" and "NO FUEL DISCS" on generators, and a panel press
+  looked stopped while it took its bales in.
+- Fixed: what a silo, a wrapper or a paper machine holds stayed on a guest as it was when they joined. A paper machine with
+  slabs in it could show "NO PULP SLABS" there.
+- Fixed: a guest did not hear much of what the machines do: a wrapper's ring, a silo's motor, the start and the finished
+  part of presses, pulpers, wrappers, fabricators and the like, rakes, robotic arms, and a scanner that finds a needle.
+- Signs like "NO HAY" and "OUTFEED BLOCKED" come and go on a guest within about a tenth of a second of the host's. They
+  were up to a second off.
+- Machines near a guest are shown about 0.26 s behind the host instead of 0.4 on a good line, and on a bad one as far
+  back as the belts, so hay and machine stay together. Drones are shown about 0.6 s behind instead of 0.75.
+- Machines jump and stop much less for a guest over Steam (measured on a bad line, per 100 s of movement: jumps 21 -> 3,
+  stops 20 -> 10). The host looks at every machine near a guest ten times a second now, it was four to five times, in the
+  same time: at the parts that ever move, and at the others by turns. One machine's full refresh no longer holds up all
+  the others, and a pause of a machine no longer counts as a slow line.
+- Machine parts travel in a third of the space and in fewer messages, and of a silo's list only what left it and what
+  came: over Steam a guest gets about 110 KB/s instead of 130 to 150 in a yard with 560 buildings.
+
+## 1.0.11 (27 December 2026)
 Every player needs this version (protocol 29).
 - Fixed: **belt lines and pipes a guest built disappeared, and sometimes came back a minute later.** When
   one piece of a line was taken out or swapped (a splitter put into it is enough), every other PC took

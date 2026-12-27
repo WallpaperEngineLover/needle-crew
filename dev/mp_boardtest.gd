@@ -62,10 +62,10 @@ func near(got: Array, row: Array) -> bool:
 func door() -> void:
 	var b: Node = mp.world_sync.builds
 	if role == "host":
-		b.add_conveyor(Vector3(60, 1, 60), Vector3(68, 1, 60), b.new_line_id())
+		b.add_conveyor(Vector3(60, 1, 90), Vector3(68, 1, 90), b.new_line_id())
 	await sleep(3.0)
 	await meet("belt")
-	var belt: Node = b.conveyors.filter(func(c: Node) -> bool: return absf(c.a.z - 60.0) < 0.5)[0]
+	var belt: Node = b.conveyors.filter(func(c: Node) -> bool: return absf(c.a.z - 90.0) < 0.5)[0]
 	var key: String = mp.world_sync.belts_sync._key_of(belt)
 	var doors: Node = mp.world_sync.doors_sync
 	if role == "host":
@@ -81,6 +81,7 @@ func door() -> void:
 			var good: bool = on.is_empty() if s < 0.0 else on.size() == 1 and near(doors._entry(on[0].body, mp.world_sync.belts_sync), row)
 			w("door %.0f: %s, on the belt: %s" % [s, "ok" if good else "WRONG", on.map(func(r: Variant) -> Array: return doors._entry(r.body, mp.world_sync.belts_sync))])
 		await meet("door%d" % s)
+	doors.set_process(true)
 
 
 func _ready() -> void:
@@ -111,4 +112,4 @@ func _ready() -> void:
 	await check("wiped", [])
 	await door()
 	await sleep(1.0)
-	get_tree().quit()
+	quit()

@@ -1968,11 +1968,15 @@ func _freeze_client_machines() -> void:
 				continue
 			if runs and clock_stops and bool(clock.call("machine_on", n)):
 				clock.call("set_machine_on", n, false)
-			# the factory core runs machines outside the clock and _process
-			if n.has_method("core_hold"):
+			# the factory core runs machines outside the clock and _process. The excavator has no hold; a held
+			# smelter reads its clocks from the stopped core, so the host's would never show
+			var leaves: bool = n.has_method("cast_metal") or not n.has_method("core_hold")
+			if leaves and n.has_method("_core_leave") and _on_core(n):
+				n._core_leave()
+			elif n.has_method("core_hold"):
 				n.core_hold(true)
-			elif n.has_method("_core_leave") and _on_core(n):
-				n._core_leave()   # no hold on this one (the excavator)
+			if "low_fuel_minutes" in n:
+				_no_fuel_watch(n)
 			_close_mouths(n)
 			if n.has_meta("mp_stopped"):
 				continue
@@ -1983,6 +1987,14 @@ func _freeze_client_machines() -> void:
 			if n.process_mode == Node.PROCESS_MODE_DISABLED:
 				n.process_mode = Node.PROCESS_MODE_INHERIT
 			_still_animations(n)
+
+
+# Once a second the game works out how long a generator's fuel lasts, which a held one does not burn: it would wipe
+# the host's answer.
+func _no_fuel_watch(n: Node) -> void:
+	var core: Script = mp._game_class("FactoryCore")
+	if core != null and core.has_script_method("slow"):
+		core.call("slow", n, false)
 
 
 # A held machine still takes in what its mouth sees, so the guest's mouths see nothing: the host's

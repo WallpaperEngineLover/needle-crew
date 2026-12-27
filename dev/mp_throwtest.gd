@@ -57,4 +57,4 @@ func _ready() -> void:
 			if "_prop_" in k:
 				w("%s %s" % [k, mp.nb[k]])
 	await meet("end")
-	get_tree().quit()
+	quit()

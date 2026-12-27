@@ -67,6 +67,9 @@ func rounds(who: String) -> void:
 	if mine:
 		await put_outlet(floor_at, floor_at + Vector3(0, 0, -4), null)
 	await sleep(4.0)
+	# two heaps become one: the other side hears its new size up to a second after the second one is gone
+	await settle(8.0)
+	await sleep(1.5)
 	state(who + " floor", floor_at)
 	await meet(who + " floor done")
 	if mine:
@@ -175,4 +178,4 @@ func _ready() -> void:
 	await full_hatch()
 	w("end")
 	await sleep(2.0)
-	get_tree().quit()
+	quit()

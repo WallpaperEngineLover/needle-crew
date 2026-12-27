@@ -1,4 +1,4 @@
-extends Node
+extends "res://mods/needle_party/mp_testlib.gd"
 # A guest's pitchfork load onto a belt (owner's report 2026-12-07, 1.0.5 over Steam: the guest
 # forked hay onto a conveyor and each load sold for about one strand). Uses the game's own
 # Pitchfork: equip it, scoop() at the heap's flank, look at the middle of a belt, dump().
@@ -14,28 +14,11 @@ extends Node
 # piles beside the belt are the same on both sides.
 # Out: MP_SYNC/fork_<role>.txt. Run as mods/needle_party/mp_selftest.gd with
 # MP_SELFTEST=host|guest and a separate APPDATA each (run_duo.bat).
-var mp: Node
-var o: FileAccess
-var dir := ""
-var role := ""
-const PORT := 7797
-
-
-func w(s) -> void:
-	o.store_line("%d %s" % [Time.get_ticks_msec(), str(s)]); o.flush()
-
-
-func sleep(s: float) -> void:
-	await get_tree().create_timer(s, true, false, true).timeout
 
 
 func frames(n: int) -> void:
 	for i in n:
 		await get_tree().physics_frame
-
-
-func world() -> Node:
-	return mp.world_sync.world if mp.world_sync != null else null
 
 
 func stand() -> Node:
@@ -46,17 +29,6 @@ func stand() -> Node:
 
 func player() -> Node:
 	return mp.world_sync.player
-
-
-func has_line(r: String, word: String) -> bool:
-	return FileAccess.get_file_as_string(dir + "/fork_" + r + ".txt").contains(word)
-
-
-func wait_for(r: String, word: String, limit: float) -> void:
-	var t := 0.0
-	while t < limit and not has_line(r, word):
-		await sleep(1.0)
-		t += 1.0
 
 
 # wait_for, writing the stand belt's rows whenever they change
@@ -329,33 +301,15 @@ func one_round(tag: String) -> void:
 
 
 func _ready() -> void:
-	role = OS.get_environment("MP_SELFTEST")
+	log_name = "fork"
 	from_save = OS.get_environment("MP_FORK_SAVE") == "1"
-	dir = OS.get_environment("MP_SYNC")
-	o = FileAccess.open(dir + "/fork_" + role + ".txt", FileAccess.WRITE)
-	w("NEEDLE CREW %s fork test, %s" % [mp.VERSION, role])
-	await sleep(6.0)
-	SaveManager.block_save = true
-	if role == "host":
-		mp.host(PORT)
-		await sleep(1.0)
-		if from_save:
-			SaveManager.begin_load(1)
-		else:
-			SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
-		Loading.enter_scene("res://scenes/main.tscn")
-	else:
-		await sleep(25.0)
-		mp.join("127.0.0.1", PORT)
-	var t := 0.0
-	while t < 240.0 and not (mp.world_sync != null and stand() != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
-		await sleep(1.0)
-		t += 1.0
-		SaveManager.block_save = true
+	var t := await enter(7797, "ready", 100.0, 1 if from_save else 0)
+	while stand() == null:
+		await sleep(0.1)
 	w("ready after %ss" % t)
 	stand().connect("sold", _on_sold)
 	hook_watch()
-	await sleep(8.0)
+	await sleep(3.0)
 	find_heap()
 	await equip_fork()
 	if role == "host":
@@ -387,7 +341,7 @@ func _ready() -> void:
 		await state("host after (guest)")
 		w("host seen")
 	await sleep(3.0)
-	get_tree().quit()
+	quit()
 
 
 # ------------------------------------------------------------------ watch (test 5)

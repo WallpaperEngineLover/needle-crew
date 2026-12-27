@@ -105,4 +105,4 @@ func _ready() -> void:
 				w("after %s %d: %s" % [way, turn, seen()])
 		w("all done")
 	await sleep(2.0)
-	get_tree().quit()
+	quit()

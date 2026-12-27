@@ -108,7 +108,7 @@ func _ready() -> void:
 	w("end")
 	await wait_for("guest" if role == "host" else "host", "end", 40.0)
 	await sleep(1.0)
-	get_tree().quit()
+	quit()
 
 
 func feed() -> void:

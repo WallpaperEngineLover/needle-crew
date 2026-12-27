@@ -4,11 +4,11 @@
 # hand-off and every RPC. Per-world syncing lives in mp_world.gd.
 extends Node
 
-const VERSION := "1.0.11"  # NEEDLE CREW, based on NEEDLE PARTY 1.3.5; other versions are refused at the hello
+const VERSION := "1.0.12"  # NEEDLE CREW, based on NEEDLE PARTY 1.3.5; other versions are refused at the hello
 # Raise whenever what travels between PCs changes, also between test builds of one version.
 # Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
 # older guest's _rx_hello lands on another method and the version check never runs.
-const PROTOCOL := 29
+const PROTOCOL := 34
 const WIRE_VERSION := "crew-" + VERSION + "p%d" % PROTOCOL
 const CREDIT := "NEEDLE CREW, based on NEEDLE PARTY by Luna and Lolfa"
 const MAX_PEERS := 8  # players in a session, host included (Steam counts the same way)
@@ -533,6 +533,7 @@ func _start_world_sync(world: Node) -> void:
 		ui.notify(t("connected_yard"))
 		_check_game()
 		_rx_client_ready.rpc_id(1, _world_in)
+		_wait_less(1, Time.get_ticks_msec() - _load_began)
 
 
 # On quit Godot takes the tree down from the root's last child to the first. We must go before the
@@ -1027,7 +1028,7 @@ var _welcomed := false   # guest: the host has let us in
 
 # What is kept per connected player, by peer id.
 func _peer_tables() -> Array[Dictionary]:
-	return [pings, _way_out, way_ms, _behind_since, _loading_since, _world_no]
+	return [pings, _way_out, way_ms, _behind_since, _loading_since, _world_no, _patient]
 
 
 func _on_peer_disconnected(id: int) -> void:
@@ -1239,6 +1240,7 @@ func _rx_client_ready(world_no: int) -> void:
 	var id := multiplayer.get_remote_sender_id()
 	if world_no != int(_world_no.get(id, 0)):
 		return  # a newer one is on its way
+	_wait_less(id, Time.get_ticks_msec() - int(_loading_since.get(id, Time.get_ticks_msec())))
 	_loading_since.erase(id)
 	players[id]["state"] = "world" if in_world() else "lobby"
 	_rx_players.rpc(players)
@@ -1273,6 +1275,7 @@ func send_chat(text: String) -> void:
 # looks for the camera of a world that is already gone). A guest keeps the newer one until
 # the load is through. A load that takes longer than the limit counts as failed.
 const WORLD_LOAD_LIMIT_MS := 180000
+var _patient := {}   # peer id -> when _wait_long was last called for it (usec)
 var _loading_since := {}  # host: peer id -> when its world went out, until it says it is ready
 var _next_world := {}     # guest: came in during a load, entered after it
 var _load_began := 0
@@ -1308,6 +1311,27 @@ func _still_loading(id: int) -> bool:
 	return _loading_since.has(id) and Time.get_ticks_msec() - int(_loading_since[id]) < WORLD_LOAD_LIMIT_MS
 
 
+# A yard can take a PC so long to load that it answers nothing for half a minute. On a direct connection the other
+# side took it for gone after 5 to 30 s. (Steam answers by itself.)
+func _wait_long(id: int, on: bool) -> void:
+	_patient[id] = Time.get_ticks_usec()
+	var e := multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	if e == null or not id in multiplayer.get_peers():
+		return
+	if on:
+		e.get_peer(id).set_timeout(WORLD_LOAD_LIMIT_MS, WORLD_LOAD_LIMIT_MS, WORLD_LOAD_LIMIT_MS)
+	else:
+		e.get_peer(id).set_timeout(0, 0, 0)   # ENet's own
+
+
+# After a load: what got lost on the way meanwhile is sent again only after about as long as the PC stood still.
+func _wait_less(id: int, load_ms: int) -> void:
+	var turn: Variant = _patient.get(id)
+	await get_tree().create_timer(load_ms / 1000.0 + 10.0).timeout
+	if _patient.get(id) == turn:   # no other world has gone out since
+		_wait_long(id, false)
+
+
 func send_world(id: int) -> void:
 	if world_sync == null:
 		return
@@ -1322,6 +1346,7 @@ func send_world(id: int) -> void:
 		players[id]["state"] = "loading"
 	# no more poses come while it loads: no farmer standing frozen meanwhile
 	world_sync.remove_avatar(id)
+	_wait_long(id, true)
 	print("[MPMod] sending world to %d: %d KB (%d KB raw), %d chunks" % [id, packed.size() / 1024, raw_size / 1024, n])
 	_rx_world_begin.rpc_id(id, raw_size, packed.size(), n, int(_world_no[id]))
 	for i in n:
@@ -1394,6 +1419,8 @@ func _enter_mp_world(payload: Dictionary) -> void:
 	SaveManager.block_save = false
 	SaveManager.begin_load(0)
 	_mp_world_load = true
+	# not sooner: a host that is gone before its world is all here would leave us in a paused yard for as long
+	_wait_long(1, true)
 	_load_began = Time.get_ticks_msec()
 	phase = Phase.LOADING
 	ui.set_status(t("loading_world"))

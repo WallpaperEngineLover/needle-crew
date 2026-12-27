@@ -1,4 +1,4 @@
-extends Node
+extends "res://mods/needle_party/mp_testlib.gd"
 # Hay piles (HayTuft) between host and guest. Owner's report on 1.0.4 (2026-12-07): on the guest a
 # pile on the belt looked tiny, and hay the guest threw from a pitchfork never became a pile and
 # was gone. Straws that settle together become a pile (LiveStrandManager: clumps, _merge,
@@ -18,36 +18,8 @@ extends Node
 # picture of the spot from the same camera: MP_SYNC/pile_<role>.txt, pile_<role>_<round>.png.
 # Pass: the same piles with the same strands and size on both sides, nothing lost (sum of pile
 # strands + loose straws per spot equal on both sides and to what was dropped).
-# Run as mods/needle_party/mp_selftest.gd with MP_SELFTEST=host|guest and a separate APPDATA each.
-var mp: Node
-var o: FileAccess
-var dir := ""
-var role := ""
-const PORT := 7799
+# Run (with mp_testlib.gd beside it) as mods/needle_party/mp_selftest.gd with MP_SELFTEST=host|guest and a separate APPDATA each.
 const ROUNDS := ["host_drop", "guest_drop", "guest_onto_a", "host_onto_b", "guest_pour", "host_pour", "host_belt", "guest_belt"]
-
-
-func w(s) -> void:
-	o.store_line(str(s)); o.flush()
-
-
-func sleep(s: float) -> void:
-	await get_tree().create_timer(s, true, false, true).timeout
-
-
-func has_line(r: String, word: String) -> bool:
-	return FileAccess.get_file_as_string(dir + "/pile_" + r + ".txt").contains(word)
-
-
-func wait_for(r: String, word: String, limit: float) -> void:
-	var t := 0.0
-	while t < limit and not has_line(r, word):
-		await sleep(0.5)
-		t += 0.5
-
-
-func world() -> Node:
-	return mp.world_sync.world if mp.world_sync != null else null
 
 
 func stand() -> Node:
@@ -134,6 +106,8 @@ func belt_rows(tag: String) -> void:
 				int(it.get_meta("mp_id", 0)), int(it.get("strands")), it.call("ride_scale") if it.has_method("ride_scale") else "?",
 				(model as Node3D).global_basis.get_scale().snapped(Vector3.ONE * 0.001) if model is Node3D else "none",
 				it.has_meta("mp_copy"), ((it as Node3D).global_position - (s.call("belt_entry_point") as Vector3)).snapped(Vector3.ONE * 0.01)])
+	if DisplayServer.get_name() == "headless":
+		return
 	# a picture along the belt, from above
 	var s3 := s as Node3D
 	var was := get_viewport().get_camera_3d()
@@ -201,6 +175,8 @@ func report(tag: String) -> void:
 
 
 func shot(tag: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
 	var s := stand() as Node3D
 	var was := get_viewport().get_camera_3d()
 	var cam := Camera3D.new()
@@ -221,28 +197,13 @@ func shot(tag: String) -> void:
 
 
 func _ready() -> void:
-	role = OS.get_environment("MP_SELFTEST")
-	dir = OS.get_environment("MP_SYNC")
-	o = FileAccess.open(dir + "/pile_" + role + ".txt", FileAccess.WRITE)
-	w("NEEDLE CREW %s pile test, %s" % [mp.VERSION, role])
-	await sleep(6.0)
-	SaveManager.block_save = true
-	if role == "host":
-		mp.host(PORT)
-		await sleep(1.0)
-		SaveManager.begin_new_game(int(SaveManager.next_free_slot()), true, SaveManager.DEFAULT_MAP, "standard", false, false, false)
-		Loading.enter_scene("res://scenes/main.tscn")
-	else:
-		await sleep(25.0)
-		mp.join("127.0.0.1", PORT)
-	var t := 0.0
-	while t < 240.0 and not (mp.world_sync != null and stand() != null and (mp.is_host or mp.phase == mp.Phase.IN_WORLD)):
-		await sleep(1.0)
-		t += 1.0
-		SaveManager.block_save = true
+	log_name = "pile"
+	plain = true
+	var t := await enter(7799, "ready", 100.0)
+	while stand() == null:
+		await sleep(0.1)
 	w("ready after %ss" % t)
-	var other := "guest" if role == "host" else "host"
-	await sleep(8.0)
+	await sleep(3.0)
 	w("ready2")
 	await wait_for(other, "ready2", 240.0)
 	# both stand between the spots, 3 m off
@@ -272,10 +233,10 @@ func _ready() -> void:
 			w("reported %s" % r)
 			await wait_for(other, "reported %s" % r, 120.0)
 			continue
-		await sleep(12.0)
+		await settle(12.0)
 		await report(r)
 		w("reported %s" % r)
 		await wait_for(other, "reported %s" % r, 120.0)
 	w("done")
 	await sleep(3.0)
-	get_tree().quit()
+	quit()

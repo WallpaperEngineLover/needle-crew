@@ -255,7 +255,7 @@ func _ready() -> void:
 		SaveManager.block_save = true
 	w("in the yard after %.1f s" % t)
 	if mp.world_sync == null:
-		get_tree().quit()
+		quit()
 		return
 	if role == "host" and slot <= 0:
 		yard()
@@ -299,4 +299,4 @@ func _ready() -> void:
 	w("gone: %d of our own %d, %d buildings, list %d" % [gone, own.size(), keys.size(), str(keys).hash()])
 	await all_at("end", 30.0)
 	await sleep(1.0)
-	get_tree().quit()
+	quit()
