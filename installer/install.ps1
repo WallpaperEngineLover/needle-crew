@@ -11,9 +11,7 @@ param(
     [switch]$Uninstall,
     [string]$GameDir = "",
     [switch]$NoPause,
-    [switch]$Turbo,             # install_turbo.bat: also the optional belt core (Turbo)
-    [switch]$SkipRunningCheck,  # for testing on a copy of the game folder
-    [string]$SacTest = ""       # installer tests only: pretend Smart App Control is 0 / 1 / 2 / missing
+    [switch]$SkipRunningCheck   # for testing on a copy of the game folder
 )
 $ErrorActionPreference = "Stop"
 $ModName   = "needle_party"
@@ -27,7 +25,7 @@ try {
     $vm = Select-String -LiteralPath (Join-Path $Src "mp.gd") -Pattern 'const VERSION := "([^"]+)"' | Select-Object -First 1
     if ($vm) { $ModVersion = $vm.Matches[0].Groups[1].Value }
 } catch {}
-# (2026-11-15) Smart App Control / WDAC machines run this script in Constrained Language Mode: no
+# Smart App Control / WDAC machines run this script in Constrained Language Mode: no
 # .NET objects or methods. Every such step has a plain PowerShell fallback (see Read-Lines / Write-Text).
 $Utf8      = $null
 try { $Utf8 = New-Object System.Text.UTF8Encoding $false } catch { $Utf8 = $null }
@@ -46,9 +44,6 @@ function Write-Text([string]$path, [string]$text) {
     # so plain ASCII (override.cfg is ASCII; anything else becomes "?")
     Set-Content -LiteralPath $path -Value $text -Encoding ASCII -NoNewline
 }
-# the optional multiplayer belt core (our own drop-in for the game's belt library, see beltcore.ps1)
-$BeltCorePs = Join-Path $Here "beltcore.ps1"
-if (Test-Path $BeltCorePs) { . $BeltCorePs }
 
 function Say($msg, $color = "Gray") {
     # something to say in the middle of a step: it goes on its own line
@@ -151,17 +146,20 @@ function Find-Game {
     }
     $roots += "${env:ProgramFiles(x86)}\Steam"
     $libs = @()
+    # (Join-Path stops the script on a drive that is not there, an unplugged disk with a library on it)
     foreach ($r in ($roots | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $r)) { continue }
         $libs += $r
         $vdf = Join-Path $r "steamapps\libraryfolders.vdf"
         if (Test-Path $vdf) {
             # (no [regex]: Constrained Language Mode)
-            foreach ($vl in (Get-Content $vdf)) {
+            foreach ($vl in (Get-Content -LiteralPath $vdf -Encoding UTF8)) {
                 if ($vl -match '"path"\s+"([^"]+)"') { $libs += ($Matches[1] -replace "\\\\", "\") }
             }
         }
     }
     foreach ($lib in ($libs | Select-Object -Unique)) {
+        if (-not (Test-Path -LiteralPath $lib)) { continue }
         $acf = Join-Path $lib "steamapps\appmanifest_$AppId.acf"
         if (Test-Path $acf) {
             if ((Get-Content $acf -Raw) -match '"installdir"\s+"([^"]+)"') {
@@ -251,11 +249,9 @@ if (-not $Uninstall -and -not (Test-Path (Join-Path $Src "mp.gd"))) {
     Done 1
 }
 
-# belt core: uninstalling puts the game's own belt library back first (byte for byte)
-$beltStatus = ""
-if ($Uninstall -and (Get-Command Uninstall-BeltCore -ErrorAction SilentlyContinue)) {
-    try { $beltStatus = Uninstall-BeltCore $game } catch { $beltStatus = "failed: $($_.Exception.Message)" }
-}
+# the zip unpacked straight into the game folder: the mod is in its place already, nothing to move or copy
+$target  = Join-Path $mods $ModName
+$inPlace = -not $Uninstall -and (Test-Path $target) -and ((Get-Item $target).FullName -eq (Get-Item $Src).FullName)
 
 New-Item -ItemType Directory -Force $backup | Out-Null
 if (Test-Path $cfg) { Copy-Item $cfg (Join-Path $backup "override.cfg") }
@@ -269,6 +265,7 @@ try {
     if (Test-Path $mods) {
         foreach ($d in Get-ChildItem $mods -Directory) {
             $isOurs = $d.Name -eq $ModName
+            if ($isOurs -and $inPlace) { continue }
             if ($isOurs -or (Test-OldMpMod $d)) {
                 $dest = Join-Path $backup ("mods\" + $d.Name)
                 New-Item -ItemType Directory -Force (Split-Path -Parent $dest) | Out-Null
@@ -305,7 +302,7 @@ try {
     $auto.lines = $keep
 
     # script call stacks, so a log says which script an error or a crash came from.
-    # Measured three times each with and without: no lag to see. Uninstalling takes it out.
+    # Uninstalling takes it out.
     $debug = Get-Section $sections "debug"
     $dk = @()
     foreach ($l in $debug.lines) { if ($l.Trim() -notmatch '^settings/gdscript/always_track_call_stacks\s*=') { $dk += $l } }
@@ -322,7 +319,7 @@ try {
 
     Step $(if ($Uninstall) { "Finishing" } else { "Copying NEEDLE CREW" })
     # 3. copy the mod
-    if (-not $Uninstall) {
+    if (-not $Uninstall -and -not $inPlace) {
         New-Item -ItemType Directory -Force $mods | Out-Null
         Copy-Item $Src (Join-Path $mods $ModName) -Recurse -Force
     }
@@ -330,48 +327,19 @@ try {
     Say ""
     Say "Something went wrong: $($_.Exception.Message)" "Red"
     Say "Putting everything back the way it was..." "Yellow"
-    if (-not $Uninstall) { Remove-Item (Join-Path $mods $ModName) -Recurse -Force -ErrorAction SilentlyContinue }
+    if (-not $Uninstall -and -not $inPlace) { Remove-Item (Join-Path $mods $ModName) -Recurse -Force -ErrorAction SilentlyContinue }
     for ($k = $moved.Count - 1; $k -ge 0; $k--) {
         try { Move-Item $moved[$k][1] $moved[$k][0] -Force } catch { Say "  could not restore $($moved[$k][0])" "Red" }
     }
     $bcfg = Join-Path $backup "override.cfg"
-    if (Test-Path $bcfg) { Copy-Item $bcfg $cfg -Force }
+    if (Test-Path $bcfg) { Copy-Item $bcfg $cfg -Force } elseif (Test-Path $cfg) { Remove-Item $cfg -Force }
     Say "Nothing was changed. Backup folder: $backup" "Yellow"
     Done 1
 }
 
-# belt core (2026-11-15, round 5). install.bat: smooth belts from the mod's scripts only, no binary
-# anywhere; a belt core of ours from a test build goes out (the game's own file back, checked).
-# install_turbo.bat (-Turbo): also the optional belt core ("Turbo": guests replay the host's belts
-# exactly), only over the game build it was made for, never with Smart App Control on or in evaluation,
-# the original back if an antivirus takes it away. Without Turbo the mod folder keeps no binary file.
+# no binary stays in the mod folder (test builds had some)
 if (-not $Uninstall) {
-    $shimFile = Join-Path $mods "$ModName/native/np_beltcore.dll"
-    if ($Turbo -and (Get-Command Install-BeltCore -ErrorAction SilentlyContinue)) {
-        try { $beltStatus = Install-BeltCore $game $shimFile $SacTest } catch { $beltStatus = "failed: $($_.Exception.Message)" }
-    } elseif (Get-Command Remove-OldBeltCore -ErrorAction SilentlyContinue) {
-        try { $beltStatus = Remove-OldBeltCore $game } catch { $beltStatus = "failed: $($_.Exception.Message) - use Steam 'Verify integrity of game files'" }
-    }
-    if ($beltStatus -notin @("installed", "updated", "already")) {
-        Remove-Item -LiteralPath (Join-Path $mods "$ModName/native") -Recurse -Force -ErrorAction SilentlyContinue
-    }
-}
-if ($beltStatus -ne "" -or $Turbo) {
-    $line = switch -Wildcard ($beltStatus) {
-        "installed" { "Turbo on: belt core installed" }
-        "updated" { "Turbo on: belt core updated" }
-        "already" { "Turbo on: belt core in place" }
-        "skipped: Smart*" { "Turbo not possible here: Smart App Control is on - normal smooth mode stays" }
-        "blocked*" { "Turbo blocked by antivirus: the game's own file is back - normal smooth mode stays" }
-        "skipped: this game build*" { "Turbo not possible: this game version is not supported yet - normal smooth mode stays" }
-        "restored" { "original belt file back (checked byte for byte)" }
-        "nothing to do" { "" }
-        "" { "" }
-        default { "$beltStatus" }
-    }
-    if ($line -ne "") {
-        Say "  $line" $(if ($beltStatus -like "failed*" -or $beltStatus -like "blocked*" -or $beltStatus -like "skipped*") { "Yellow" } else { "DarkGray" })
-    }
+    Remove-Item -LiteralPath (Join-Path $mods "$ModName/native") -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 if ($Uninstall) {

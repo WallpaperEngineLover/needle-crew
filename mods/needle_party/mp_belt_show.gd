@@ -1,37 +1,18 @@
 extends Node
 
-# The guest's own drawing of the host's belt rows ("script replay" drawer, 2026-11-15, test).
+# The guest's own drawing of the host's belt rows. The guest's belt core steps its belts by itself, so
+# the rows the player sees come from the row table (mp_belt_replay.gd, filled by mp_belts):
+#   - every fed belt of the table within R_IN of the player is taken out of the game's belt drawer
+#     (unwatch) and given back (watch) beyond R_OUT, when it is no longer fed, on set_active(false) and
+#     at the end. A rebuild can give a run back to the game's drawer: looked at again every CHECK_MS.
+#   - our own MultiMeshes with the game's meshes, asked from its drawer: one per item kind, level of
+#     detail, shadow on/off and mesh part. A row has the same slot in all parts of its group. Per frame
+#     only belts in view that move or changed are worked on, and each changed part is sent once.
+# Game classes are found by name and every method is checked first. Something missing, or script errors in
+# our frame, sets `fault`: everything is given back and nothing is drawn.
 #
-# Without our native belt core the guest's own belt core keeps stepping its belts, so the rows the
-# player sees come from the row table (mp_belt_replay.gd, filled by mp_belts from the host's step
-# words). Here they are drawn:
-#   - every belt of the table that is fed (a host word came) and whose shape is read, within R_IN of
-#     the player (x/z), is taken out of the game's belt drawer (the batch class's unwatch, which
-#     covers both of the game's drawers) and given back (watch) beyond R_OUT, when it is no longer
-#     fed, on set_active(false) and when the mod exits. Every CHECK_MS the hidden runs are checked
-#     again: a rebuild can give a run back to the game's drawer, it is taken out again.
-#   - our own MultiMeshes, one per item kind, level of detail, shadow on/off and mesh part, with the
-#     game's own meshes and materials asked from its drawer at runtime (nothing of the game's is
-#     kept in the mod). Every row has a fixed slot (same slot in all parts of its group). Per frame
-#     only the belts in the camera's view are worked on, a belt whose rows all stand and did not
-#     change is skipped, a straight belt's row writes only its 3 origin numbers per part (the basis
-#     is written when the row is seated), and each changed part is sent once (multimesh_set_buffer).
-#   - level of detail and shadow per belt by its distance to the camera, as the game's drawer does.
-#   - dev_mirror(): the same hide and draw path fed from this PC's own belt core (the rows as the
-#     game's drawer places them), to compare our drawing with the game's on a solo host.
-# Game classes are found by name at runtime and every method is checked first (the demo build
-# lacks some): something missing sets `fault` (one short reason), everything is given back and
-# nothing is drawn. Script errors in our frame (frames begun but not finished) do the same.
-#
-# The frame's data (2026-11-15, second pass, for the cost): every hidden belt has an index (bi) and
-# every row of ours an id (ri); what the frame loop reads lives in flat arrays of this node indexed
-# by them (the belt's flags, step clock, shape, row list; the row's spot numbers, last s, segment,
-# group and slot), so the loop reads no fields of other objects and does no Dictionary lookups.
-# A belt's rows are taken from the table only when the table changed it (its Rec.ver when there is
-# one, else the old check of list, clock and spots); a belt whose rows stand costs one read a frame.
-# The list of belts in view is made again only when the camera moved or turned more than VIS_PAD
-# covers (it is made with that much more room). Headless (no game drawer at all): groups without
-# meshes, so the rows are still worked out and drawn_rows() has every hidden belt's rows.
+# What the frame loop reads lives in flat arrays by belt index (bi) and row id (ri), so that it reads no
+# fields of other objects. Headless: groups without meshes, the rows are still worked out.
 
 const R_IN := 40.0
 const R_OUT := 45.0
@@ -41,10 +22,8 @@ const VIS_PAD := 2.0          # m: more room in the view list; it is kept while 
 const VIS_MOVE := 0.25        # m of camera move (the rest of VIS_PAD is for turning)
 const COST_N := 600
 const ERR_MAX := 3            # our frames that did not finish before it is a fault
-const INITIAL := 64
-const BATCH_API := ["watch", "unwatch", "pool_wanted"]
-const MIRROR_API := ["first", "count", "seq_of", "row_group", "rel_of", "s_of", "speed_of", "row_room",
-	"draw_into", "lead_seconds", "record"]
+const INITIAL := 64           # slots of a new group
+const BATCH_API := ["watch", "unwatch"]
 # per belt flags (_bfl)
 const F_STILL := 1            # rows stand and are written: nothing to do until the rec changes
 const F_SEEN := 2             # in view in the last drawn frame
@@ -53,8 +32,7 @@ const F_DOWN := 8             # has a next belt (rows past the end go on its pat
 const F_FAST := 16            # the rec's spot arrays matched its rows when taken (s worked out here)
 const F_TAKE := 32            # take the rec's rows at the next frame it is in view
 const F_FAR := 64             # FAR_M or more from the camera: worked on every other frame
-const NEAR_M := 13.0          # m (x/z) from the player: belts this near are worked on every frame, in view or
-                              # not (their shadows; the metrics' zone r_pos 10 m around a spot 3.5 m away)
+const NEAR_M := 13.0          # m (x/z) from the player: worked on every frame, in view or not (shadows)
 const FAR_M := 30.0           # m from the camera: a row's step of two frames there is far below a pixel
 const F_MID := 128            # MID_M or more from the camera
 const MID_M := 16.0           # ... worked on every other frame only at MID_DT (180 fps and more), and its
@@ -71,8 +49,6 @@ class Group:
 	var gi := 0                  # index in _order (and in the flat group arrays)
 	var key := 0
 	var kind := 0
-	var lvl := 0
-	var sh := false
 	var parts: Array = []        # [{mesh, local (part local, no rest/scale), shape: bool, idx: part in its level}]
 	var np := 0
 	var mms: Array[MultiMesh] = []
@@ -84,7 +60,7 @@ class Group:
 	var owner := PackedInt32Array()   # slot -> row id
 
 
-# A hidden belt: what the slow paths (check round, row list changes, mirror) need. The frame loop
+# A hidden belt: what the slow paths (check round, row list changes) need. The frame loop
 # reads the flat arrays at `bi`.
 class Belt:
 	var bi := -1
@@ -110,24 +86,10 @@ class Belt:
 	var basis0 := Basis()
 	var seq_last := PackedInt32Array()
 	var trs := PackedInt32Array()   # row ids in transit past the end (rec.tr)
-	# the old change check (a table without Rec.ver): clock and a copy of the spots when taken
-	var t0 := NAN
-	var until := NAN
-	var et := NAN
-	var s0_snap := PackedFloat32Array()
-	# mirror: the rows its fill put in the rec
-	var direct := false
-	var same := false
-	var seq_now := PackedInt32Array()
-	var s0a := PackedFloat32Array()
-	var va := PackedFloat32Array()
-	var rma := PackedFloat32Array()
-	var e0a := PackedFloat32Array()
 
 
 # The hidden belts in 16 m cells (x/z): the view test per cell first, per belt only on a cell's edge.
 class Cell:
-	var key := Vector2i.ZERO
 	var mid := Vector3.ZERO
 	var rad := 0.0
 	var lo := Vector3.ZERO       # box of its belts with room for what is on them (our MultiMeshes' bounds)
@@ -142,20 +104,16 @@ var active := false
 var fault := ""
 var table: Node = null
 var bs: Node = null
-var mirror := false
 
 var _batch: Variant = null       # game classes (scripts), found by name
 var _pool: Variant = null
 var _shadow: Variant = null
-var _path_cls: Variant = null
 var _cfg: Node = null
 var _size_gain := 0.0
 var _hold := 1.0
 var _cargo_r := 0.45
 var _far_cut := 0.6
 var _ease_ms := 80.0
-var _r_in := R_IN
-var _r_out := R_OUT
 var _headless := false
 
 var _belts := {}                 # path instance id -> Belt (hidden)
@@ -180,11 +138,7 @@ var _scan_recs: Dictionary = {}
 var _p0 := Vector3.ZERO
 var _round := 0
 var _gate := 0.0                 # the shadow distance, read once a check round
-var _wd_b: Variant = null        # the game drawers' run lists, read once a check round
-var _wd_p: Variant = null
-var _ver_known := false
-var _has_ver := false            # the table's Rec has `ver` (bumped on any change of its rows)
-var _has_geo := false            # ... and `geo_at` (when its shape was read)
+var _wd: Array = []              # the game drawers' run lists, read once a check round
 
 # per belt, by bi
 var _bcap := 0
@@ -257,39 +211,18 @@ var _eye := Vector3.ZERO
 var _range_m := 0.0
 var _box := AABB()
 
-var _mtab: Node = null           # mirror: a private row table of this PC's own core rows
-var _mst := PackedFloat64Array()
-var _mrec := {}                  # mirror: path id -> {seq: [kind, strands, side, lift]}
 var _cost := PackedInt32Array()
 var _cost_i := 0
-var _mcost := PackedInt32Array()
-var _split: Array[Vector3i] = []   # per frame: us in the check round, in the frame loop, in the uploads (dev)
-const PF_N := 7
-var _pf := PackedInt32Array()      # per frame (dev): takes, belts worked on, rows written, full poses, us in takes, belts visited
-var _c_take := 0
-var _c_rows := 0
-var _c_full := 0
-var _c_tus := 0
-var _c_vis := 0
 var _runs_started := 0
 var _runs_done := 0
-var fast_s := true               # rows' s worked out here (false: the table's _row_s per row)
 var rewatched := 0               # hidden runs the game took back (and we took out again)
-var rows_drawn := 0
 var rows_written := 0
-var belts_drawn := 0
 var takes := 0                   # belts whose rows were taken from the table again (count)
-var frame_us := 0                # when this frame's rows were worked out (ticks us; the metrics stamp drawn rows with it)
-var frame_now := 0.0             # ... and for which display ms (the table's clock)
+var frame_now := 0.0             # the display ms (the table's clock) this frame's rows were worked out for
 var _fpar := 0                   # frame parity: which half of the far belts is worked on
 var _dt := 1.0                   # this frame's delta (s)
-var _par_last := -1              # the parity of far belts skipped in the last frame (-1 none)
-var _tier_last := 0              # ... and which (F_FAR, F_MID)
-var _c_defer := 0                # dev: table changes left for a later frame (budget) this frame
 const FAR_DT := 0.0105           # far belts at half rate only while frames are shorter (about 95 fps and more)
-var use_chg := true              # the frame loop from the table's changed_take() (false: ver read on every belt in view)
-var _has_chg := false            # the table has changed_take()
-var _chg_on := false             # changed_take() is what the frame loop works from (F_CHG flags are up to date)
+var _chg_on := false             # the F_CHG flags are up to date
 var _act := PackedInt32Array()   # belts in view to visit this frame (moving, F_TAKE or F_CHG), _nact of them
 var _nact := 0
 var _bact := PackedByteArray()   # per belt: in _act
@@ -299,10 +232,6 @@ var _act_ok := false             # _act made from _vis since it last changed
 func _ready() -> void:
 	process_priority = 1001   # after the game's belt drawers (100) and mp_belt_draw.gd (1000)
 	_cost.resize(COST_N)
-	_mcost.resize(COST_N)
-	_split.resize(COST_N)
-	_pf.resize(COST_N * PF_N)
-	_mst.resize(10)
 	_headless = DisplayServer.get_name() == "headless"
 
 
@@ -328,14 +257,9 @@ func set_active(on: bool, tab: Node) -> void:
 		return
 	table = tab
 	bs = tab.get("bs") if tab != null else null
-	_has_chg = tab != null and tab.has_method("changed_take")
 	_chg_on = false
 	_act_ok = false
-	var em: Variant = tab.get("EASE_MS") if tab != null else null
-	_ease_ms = float(em) if em is float or em is int else 80.0
-	mirror = false
-	_r_in = R_IN
-	_r_out = R_OUT
+	_ease_ms = tab.EASE_MS if tab != null else 80.0
 	active = tab != null
 	_active_at = Time.get_ticks_msec()
 	_runs_started = 0
@@ -346,10 +270,8 @@ func is_hidden(path: Node) -> bool:
 	return active and path != null and _belts.has(path.get_instance_id())
 
 
-# For the metrics: our rows as drawn this frame [[belt key, seq, kind, world spot, s], ...]. A belt out of
-# the camera's view (not in our list; never one within NEAR_M of the player) is not worked on: its
-# rows are the table's at this frame's display ms (frame_now), which is where they are drawn the
-# frame it comes into view (taken and worked out before it is drawn); those entries end in "u".
+# For the tests: our rows as drawn this frame [[belt key, seq, kind, world spot, s], ...]. The rows of a belt
+# out of view are not worked on: they come from the table for this frame's display ms and end in "u".
 func drawn_rows(center: Vector3, radius: float) -> Array:
 	var out: Array = []
 	var c2 := Vector2(center.x, center.z)
@@ -358,43 +280,33 @@ func drawn_rows(center: Vector3, radius: float) -> Array:
 		if b == null or b.rec == null:
 			continue
 		var r: Variant = b.rec
-		var key := String(r.get("key"))
+		var key := String(r.key)
 		if (_bfl[bi] & F_SEEN) == 0:
-			if mirror or table == null or not is_instance_valid(table):
+			if table == null or not is_instance_valid(table):
 				continue
-			var seq: PackedInt32Array = r.seq
-			var kinds: PackedInt32Array = r.kind
-			for i in seq.size():
-				var su := float(table._row_s(r, i, frame_now))
-				var au := _spot(r, su, 0.0, 0.0)
-				if Vector2(au.x, au.z).distance_to(c2) <= radius:
-					out.append([key, seq[i], kinds[i], au, su, "u"])
+			for i in r.seq.size():
+				var s: float = table._row_s(r, i, frame_now)
+				var at := _spot(r, s)
+				if Vector2(at.x, at.z).distance_to(c2) <= radius:
+					out.append([key, r.seq[i], r.kind[i], at, s, "u"])
 			for e in r.tr:
-				var su2 := float(table._tr_s(e, frame_now))
-				var au2 := _spot(r, su2, 0.0, 0.0)
-				if Vector2(au2.x, au2.z).distance_to(c2) <= radius:
-					out.append([key, int(e[0]), int(e[1]), au2, su2, "u"])
+				var s: float = table._tr_s(e, frame_now)
+				var at := _spot(r, s)
+				if Vector2(at.x, at.z).distance_to(c2) <= radius:
+					out.append([key, int(e[0]), int(e[1]), at, s, "u"])
 			continue
-		for ri in _brids[bi]:
+		for ri in _brids[bi] + b.trs:
 			if _rg[ri] < 0 or is_nan(_rs[ri]):
 				continue
-			var at := _spot(r, _rs[ri], 0.0, 0.0)
+			var at := _spot(r, _rs[ri])
 			if Vector2(at.x, at.z).distance_to(c2) <= radius:
 				out.append([key, _rseq[ri], _rkind[ri], at, _rs[ri]])
-		for ri in b.trs:
-			if _rg[ri] < 0 or is_nan(_rs[ri]):
-				continue
-			var at2 := _spot(r, _rs[ri], 0.0, 0.0)
-			if Vector2(at2.x, at2.z).distance_to(c2) <= radius:
-				out.append([key, _rseq[ri], _rkind[ri], at2, _rs[ri]])
 	return out
 
 
 func stats() -> Dictionary:
 	var c := _cost.slice(0, mini(_cost_i, COST_N))
 	c.sort()
-	var m := _mcost.slice(0, mini(_cost_i, COST_N))
-	m.sort()
 	var slots := 0
 	for g in _order:
 		slots += g.n
@@ -404,15 +316,12 @@ func stats() -> Dictionary:
 		nd += _bnr[_vis[j]]
 		if (_bfl[_vis[j]] & F_FAR) != 0:
 			nf += 1
-	rows_drawn = nd
-	belts_drawn = _nvis
-	return {"active": active, "mirror": mirror, "fault": fault, "belts_hidden": _belts.size(),
-		"belts_drawn": belts_drawn, "rows_drawn": rows_drawn, "rows_written": rows_written, "slots": slots,
+	return {"active": active, "fault": fault, "belts_hidden": _belts.size(),
+		"belts_drawn": _nvis, "rows_drawn": nd, "rows_written": rows_written, "slots": slots,
 		"groups": _order.size(), "rewatched": rewatched, "bad_kinds": _kd_why.duplicate(), "frames": _cost_i,
-		"drawer": ("pool" if bool(_batch.call("pool_wanted")) else "batch") if _batch != null else "",
-		"headless": _headless, "has_ver": _has_ver, "takes": takes, "belts_far": nf, "chg_on": _chg_on, "belts_act": _nact,
-		"ms_p50": _pct(c, 0.5), "ms_p99": _pct(c, 0.99), "ms_max": _pct(c, 1.0),
-		"mirror_src_ms_p50": _pct(m, 0.5), "mirror_src_ms_p99": _pct(m, 0.99)}
+		"drawer": _drawer_name(),
+		"headless": _headless, "takes": takes, "belts_far": nf, "chg_on": _chg_on, "belts_act": _nact,
+		"ms_p50": _pct(c, 0.5), "ms_p99": _pct(c, 0.99), "ms_max": _pct(c, 1.0)}
 
 
 func _pct(c: PackedInt32Array, q: float) -> float:
@@ -429,7 +338,7 @@ func _process(_d: float) -> void:
 		return
 	if not active:
 		return
-	if not mirror and (table == null or not is_instance_valid(table)):
+	if table == null or not is_instance_valid(table):
 		_release_all()
 		return
 	if _runs_started - _runs_done >= ERR_MAX:
@@ -439,27 +348,13 @@ func _process(_d: float) -> void:
 	_runs_started += 1
 	_dt = _d
 	var now_ms := Time.get_ticks_msec()
-	var msrc := _check(now_ms)
+	_check(now_ms)
 	if not active or fault != "":
 		return
-	var t1 := Time.get_ticks_usec()
-	var sp := _frame_draw()
+	_frame_draw()
 	_runs_done += 1
-	var t2 := Time.get_ticks_usec()
-	msrc += sp.x
-	var us := t2 - t0 - msrc
-	var k := _cost_i % COST_N
-	_cost[k] = us
-	_mcost[k] = msrc
-	_split[k] = Vector3i(t1 - t0, t2 - t1 - sp.x - sp.y, sp.y)
-	var kp := k * PF_N
-	_pf[kp] = _c_take
-	_pf[kp + 1] = _c_rows
-	_pf[kp + 2] = rows_written
-	_pf[kp + 3] = _c_full
-	_pf[kp + 4] = _c_tus
-	_pf[kp + 5] = _c_vis
-	_pf[kp + 6] = _c_defer
+	var us := Time.get_ticks_usec() - t0
+	_cost[_cost_i % COST_N] = us
 	_cost_i += 1
 	if mp != null and is_instance_valid(mp) and mp.has_method("perf"):
 		mp.perf("belt_show", us)
@@ -467,15 +362,13 @@ func _process(_d: float) -> void:
 
 # Which belts are ours (hide / give back), their level of detail and shadow; runs the game took back.
 # One round every CHECK_MS, at most CHECK_BUDGET_US of it a frame (no hitch with hundreds of belts near).
-# Returns the mirror source's time (us) spent here.
-func _check(now_ms: int) -> int:
-	var msrc := 0
+func _check(now_ms: int) -> void:
 	if _scan_i < 0:
 		if now_ms - _check_at < CHECK_MS:
-			return 0
+			return
 		var me := _player()
 		if me == null:
-			return 0
+			return
 		_check_at = now_ms
 		_p0 = me.global_position
 		if not _cam():
@@ -486,10 +379,7 @@ func _check(now_ms: int) -> int:
 			_vis_ok = false
 		_round += 1
 		_round_prep()
-		var t0 := Time.get_ticks_usec()
-		_scan_recs = _source_recs(_p0)
-		if mirror:
-			msrc += Time.get_ticks_usec() - t0
+		_scan_recs = table._recs
 		_scan = _scan_recs.keys()
 		_scanv = _scan_recs.values()
 		_scan_i = 0
@@ -510,7 +400,7 @@ func _check(now_ms: int) -> int:
 		if b == null:
 			# not ours: the distance first (most of the table is far)
 			var mid0: Vector3 = r.mid
-			if maxf(Vector2(mid0.x, mid0.z).distance_to(c2) - float(r.rad), 0.0) > _r_in:
+			if maxf(Vector2(mid0.x, mid0.z).distance_to(c2) - float(r.rad), 0.0) > R_IN:
 				continue
 			if not bool(r.fed) or not bool(r.ok):
 				continue
@@ -523,9 +413,8 @@ func _check(now_ms: int) -> int:
 			if run == null or not is_instance_valid(run):
 				continue
 			b = _belt_new(pid, path, r)
-			if _has_ver and not mirror:
-				b.kver = int(r.ver)
-				b.kok = true
+			b.kver = r.ver
+			b.kok = true
 			_hide(b, run)
 			_bmark[b.bi] = _round
 			continue
@@ -544,17 +433,13 @@ func _check(now_ms: int) -> int:
 			_bfl[b.bi] &= ~F_STILL
 			_wake(b.bi)
 		_cull_data(b)
-		if maxf(Vector2(b.mid.x, b.mid.z).distance_to(c2) - b.rad, 0.0) > _r_out:
+		if maxf(Vector2(b.mid.x, b.mid.z).distance_to(c2) - b.rad, 0.0) > R_OUT:
 			continue
-		if _has_ver and not mirror:
-			var v := int(r.ver)
-			if not b.kok or v != b.kver:
-				if not _can_draw(r):
-					continue
-				b.kver = v
-				b.kok = true
-		elif not _can_draw(r):
-			continue
+		if not b.kok or r.ver != b.kver:
+			if not _can_draw(r):
+				continue
+			b.kver = r.ver
+			b.kok = true
 		var run2: Variant = b.path.get("run")
 		if run2 != b.run:
 			# the belt was built again: a new run (the old one is gone)
@@ -562,14 +447,14 @@ func _check(now_ms: int) -> int:
 			if run2 == null or not is_instance_valid(run2):
 				continue
 			_hide(b, run2)
-		elif _watched_fast(run2):
+		elif _watched(run2, _wd):
 			rewatched += 1
 			_hide(b, run2)
 		else:
 			_judge(b)
 		_bmark[b.bi] = _round
 	if _scan_i < _scan.size():
-		return msrc
+		return
 	_scan_i = -1
 	_scan = []
 	_scanv = []
@@ -584,29 +469,16 @@ func _check(now_ms: int) -> int:
 	if not _drawn_ok and not _kd_why.is_empty() and Time.get_ticks_msec() - _active_at > 5000:
 		var k0: Variant = _kd_why.keys()[0]
 		_set_fault("no picture (kind %s: %s)" % [k0, _kd_why[k0]])
-	return msrc
 
 
 # what a check round reads once, not per belt
 func _round_prep() -> void:
 	var gv: Variant = _cfg.get("yard_shadow_distance") if _cfg != null else null
 	_gate = float(gv) if gv is float or gv is int else 0.0
-	_wd_b = null
-	_wd_p = null
-	var inst: Variant = _batch.get("instance") if _batch != null else null
-	if inst != null and is_instance_valid(inst):
-		var d: Variant = inst.get("_by_run")
-		if d is Dictionary:
-			_wd_b = d
-	if _pool != null:
-		var pi: Variant = _pool.get("instance")
-		if pi != null and is_instance_valid(pi):
-			var d2: Variant = pi.get("_by_run")
-			if d2 is Dictionary:
-				_wd_p = d2
+	_wd = _run_lists()
 	# the farthest point of a hidden belt from the player: how far the camera may turn before the
 	# view list's VIS_PAD no longer covers it
-	var far := _r_out + 30.0
+	var far := R_OUT + 30.0
 	for c in _cells:
 		if c.dirty:
 			_cell_fix(c)
@@ -614,14 +486,12 @@ func _round_prep() -> void:
 	_vis_turn = (VIS_PAD - VIS_MOVE) / far
 
 
-# the rec's shape, copied here when it was read again (rec.geo_at; no geo_at: every round)
+# the rec's shape, copied here when it was read again (rec.geo_at)
 func _cull_data(b: Belt) -> void:
 	var r: Variant = b.rec
-	if _has_geo:
-		var ga: Variant = r.geo_at
-		if b.geo != null and ga == b.geo:
-			return
-		b.geo = ga
+	if b.geo != null and r.geo_at == b.geo:
+		return
+	b.geo = r.geo_at
 	var bi := b.bi
 	var m: Vector3 = r.mid
 	var rd := float(r.rad)
@@ -636,7 +506,7 @@ func _cull_data(b: Belt) -> void:
 	b.jab = (line[line.size() - 1] - b.ja) if line.size() > 1 else Vector3.ZERO
 	var fl := _bfl[bi]
 	fl = (fl | F_STRAIGHT) if straight else (fl & ~F_STRAIGHT)
-	fl = (fl | F_DOWN) if (int(r.down_id) != 0 and not mirror) else (fl & ~F_DOWN)
+	fl = (fl | F_DOWN) if int(r.down_id) != 0 else (fl & ~F_DOWN)
 	_blen[bi] = float(r.length)
 	_bl0[bi] = b.ja
 	_bbz[bi] = b0.z
@@ -703,7 +573,7 @@ func _bounds() -> void:
 
 
 func _hide(b: Belt, run: Object) -> void:
-	b.was_watched = _watched(run) or b.was_watched
+	b.was_watched = _watched(run, _run_lists()) or b.was_watched
 	b.run = run
 	_batch.call("unwatch", run)
 	_bfl[b.bi] &= ~F_STILL
@@ -722,26 +592,36 @@ func _show(b: Belt) -> void:
 		mp.belt_draw.forget_path(b.path)
 
 
-func _watched(run: Object) -> bool:
-	var inst: Variant = _batch.get("instance")
-	if inst != null and is_instance_valid(inst):
-		var d: Variant = inst.get("_by_run")
-		if d is Dictionary and (d as Dictionary).has(run):
+func _drawer_name() -> String:
+	if _batch == null:
+		return ""
+	if not (_batch as Script).has_script_method("pool_wanted"):
+		return "native"
+	return "pool" if bool(_batch.call("pool_wanted")) else "batch"
+
+
+func _watched(run: Object, lists: Array) -> bool:
+	for d in lists:
+		if d.has(run):
 			return true
-	if _pool != null:
-		var pi: Variant = _pool.get("instance")
-		if pi != null and is_instance_valid(pi):
-			var d2: Variant = pi.get("_by_run")
-			if d2 is Dictionary and (d2 as Dictionary).has(run):
-				return true
 	return false
 
 
-# the same with the run lists read at the round's start
-func _watched_fast(run: Object) -> bool:
-	if _wd_b != null and (_wd_b as Dictionary).has(run):
-		return true
-	return _wd_p != null and (_wd_p as Dictionary).has(run)
+# the runs the game's drawers draw (the batch's list is _frame_runs in newer game builds)
+func _run_lists() -> Array:
+	var out: Array = []
+	var inst: Variant = _batch.get("instance")
+	if is_instance_valid(inst):
+		var d: Variant = inst.get("_by_run")
+		if not (d is Dictionary):
+			d = inst.get("_frame_runs")
+		if d is Dictionary:
+			out.append(d)
+	if _pool != null:
+		var pi: Variant = _pool.get("instance")
+		if is_instance_valid(pi) and pi.get("_by_run") is Dictionary:
+			out.append(pi.get("_by_run"))
+	return out
 
 
 # level of detail per kind and shadow on/off by the distance from the camera to the belt's line
@@ -771,11 +651,11 @@ func _judge(b: Belt) -> void:
 		_bfl[b.bi] &= ~F_STILL
 		_bfl[b.bi] |= F_TAKE   # worked on the next frame even if far (the reseated rows are written then)
 		_wake(b.bi)
-	if b.d > FAR_M and not mirror:
+	if b.d > FAR_M:
 		_bfl[b.bi] |= F_FAR
 	else:
 		_bfl[b.bi] &= ~F_FAR
-	if b.d > MID_M and not mirror:
+	if b.d > MID_M:
 		_bfl[b.bi] |= F_MID
 	else:
 		_bfl[b.bi] &= ~F_MID
@@ -797,131 +677,57 @@ func _lvl_for(kind: int, d: float) -> int:
 	return maxi(n - 1, 0)
 
 
-# Returns Vector2i(the mirror source's time, the upload time) in us.
-func _frame_draw() -> Vector2i:
+func _frame_draw() -> void:
 	var cam_ok := _cam()
-	var msrc := 0
 	var now := 0.0
-	var tab: Variant = _mtab if mirror else table
-	if tab == null or not is_instance_valid(tab):
-		return Vector2i.ZERO
-	frame_us = Time.get_ticks_usec()
-	if mirror:
-		now = float(frame_us) / 1000.0
-	elif bs != null and is_instance_valid(bs) and bs.has_method("_sw_disp"):
-		now = float(bs.call("_sw_disp"))
+	if bs != null and is_instance_valid(bs) and bs.has_method("_sw_disp"):
+		now = bs._sw_disp()
 	frame_now = now
 	if not _vis_ok or cam_ok != _vis_cam:
 		_vis_make(cam_ok)
 	var nw := 0
-	var has_ver := _has_ver and not mirror
-	# far belts every other frame, only at a high frame rate (a two-frame step there stays below a pixel)
-	# (and MID_M+ belts too at MID_DT)
+	# at a high frame rate belts FAR_M away (at a very high one MID_M) are worked on every other frame
 	var par := _fpar if _dt < FAR_DT else -1
 	var tier := F_FAR if _dt >= MID_DT else F_FAR | F_MID
-	_par_last = par
-	_tier_last = tier
 	_fpar ^= 1
-	var take0 := takes
 	var budget := TAKE_BUDGET
-	_c_rows = 0
-	_c_full = 0
-	_c_tus = 0
-	_c_vis = _nvis
-	_c_defer = 0
-	var use := has_ver and use_chg and _has_chg
-	if use != _chg_on:
-		_chg_on = use
+	_chg_intake(not _chg_on)   # the first time from every belt's ver
+	if not _chg_on:
+		_chg_on = true
 		_act_ok = false
-		if use:
-			_chg_intake(true)   # flags from every belt's ver once (changes while off were not listed)
-	elif use:
-		_chg_intake(false)
-	if use:
-		# only the belts in view that move, are to be taken or changed (still ones leave the list)
-		if not _act_ok:
-			_act_make()
-		var wi := 0
-		var j := 0
-		while j < _nact:
-			var bi := _act[j]
-			j += 1
-			var fl := _bfl[bi]
-			var skip := (fl & F_TAKE) == 0 and (fl & tier) != 0 and (bi & 1) == par
-			var draw := true
-			if (fl & F_TAKE) != 0:
+	# only the belts in view that move, are to be taken or changed (still ones leave the list)
+	if not _act_ok:
+		_act_make()
+	var wi := 0
+	var j := 0
+	while j < _nact:
+		var bi := _act[j]
+		j += 1
+		var fl := _bfl[bi]
+		var skip := (fl & F_TAKE) == 0 and (fl & tier) != 0 and (bi & 1) == par
+		var draw := true
+		if (fl & F_TAKE) != 0:
+			fl = _take(bi, fl)
+		elif (fl & F_CHG) != 0:
+			# at once when near or when its rows moved (a row is never on two belts or on none), else when its
+			# rows' carry ends soon or within the frame's budget; else it waits, carried on as taken
+			if (fl & (F_MID | F_FAR)) == 0 or _rows_moved(bi):
 				fl = _take(bi, fl)
-			elif (fl & F_CHG) != 0:
-				# as the ver scan below: at once when near or its rows moved, else on budget / urgent
-				if (fl & (F_MID | F_FAR)) == 0 or _rows_moved(bi):
-					fl = _take(bi, fl)
-				elif not skip and (budget > 0 or now + TAKE_URGENT_MS >= _buntil[bi]):
-					budget -= 1
-					fl = _take(bi, fl)
-				else:
-					_c_defer += 1
-					draw = not skip and (fl & F_STILL) == 0
+			elif not skip and (budget > 0 or now + TAKE_URGENT_MS >= _buntil[bi]):
+				budget -= 1
+				fl = _take(bi, fl)
 			else:
 				draw = not skip and (fl & F_STILL) == 0
-			if draw:
-				nw += _rows(bi, fl, now, tab)
-				_c_rows += 1
-			if (_bfl[bi] & (F_STILL | F_TAKE | F_CHG)) == F_STILL:
-				_bact[bi] = 0
-			else:
-				_act[wi] = bi
-				wi += 1
-		_c_vis = j
-		_nact = wi
-	else:
-		for j in _nvis:
-			var bi := _vis[j]
-			var fl := _bfl[bi]
-			# far (and at MID_DT mid) belts: their rows every other frame (half of them each frame)
-			var skip := (fl & F_TAKE) == 0 and (fl & tier) != 0 and (bi & 1) == par
-			if has_ver:
-				if (fl & F_TAKE) != 0:
-					fl = _take(bi, fl)
-				elif int(_brec[bi].ver) != _bver[bi]:
-					# the table changed it: at once when near or when its rows moved (a row is never on
-					# two belts or on none), else when its rows' carry ends soon or within the frame's
-					# budget, not on its skipped frames; else it waits (rows carried on as taken, a frame or two)
-					if (fl & (F_MID | F_FAR)) == 0 or _rows_moved(bi):
-						fl = _take(bi, fl)
-					elif not skip and (budget > 0 or now + TAKE_URGENT_MS >= _buntil[bi]):
-						budget -= 1
-						fl = _take(bi, fl)
-					else:
-						_c_defer += 1
-						if skip or (fl & F_STILL) != 0:
-							continue
-				elif skip or (fl & F_STILL) != 0:
-					continue
-			elif skip:
-				continue
-			elif mirror:
-				var b: Belt = _bobj[bi]
-				var ms0 := Time.get_ticks_usec()
-				_mirror_fill(b, now)
-				msrc += Time.get_ticks_usec() - ms0
-				if b.same and (fl & F_TAKE) == 0:
-					if (fl & F_STILL) != 0:
-						continue   # mirror: rows as last frame and none can move
-					_bt0[bi] = b.t0
-					_buntil[bi] = b.until
-					_bet[bi] = b.et
-				else:
-					fl = _take(bi, fl)
-			elif (fl & F_TAKE) != 0:
-				fl = _take(bi, fl)
-			elif _changed_old(bi):
-				fl = _take(bi, fl)
-			elif (fl & F_STILL) != 0:
-				continue
-			nw += _rows(bi, fl, now, tab)
-			_c_rows += 1
-	_c_take = takes - take0
-	var tu := Time.get_ticks_usec()
+		else:
+			draw = not skip and (fl & F_STILL) == 0
+		if draw:
+			nw += _rows(bi, fl, now)
+		if (_bfl[bi] & (F_STILL | F_TAKE | F_CHG)) == F_STILL:
+			_bact[bi] = 0
+		else:
+			_act[wi] = bi
+			wi += 1
+	_nact = wi
 	for g in _order:
 		if g.n != g.shown:
 			for mm in g.mms:
@@ -933,7 +739,6 @@ func _frame_draw() -> Vector2i:
 			for p in g.np:
 				RenderingServer.multimesh_set_buffer(g.mms[p].get_rid(), _buf.slice(g.off[p], g.off[p] + span))
 	rows_written = nw
-	return Vector2i(msrc, Time.get_ticks_usec() - tu)
 
 
 # The belts in view (the frustum's side planes with VIEW_SLACK + VIS_PAD room), by cells; made
@@ -1038,7 +843,6 @@ func _cell_move(b: Belt) -> void:
 	var c: Cell = _cellmap.get(k)
 	if c == null:
 		c = Cell.new()
-		c.key = k
 		_cellmap[k] = c
 		_cells.append(c)
 	c.bis.append(b.bi)
@@ -1148,33 +952,15 @@ func _rows_moved(bi: int) -> bool:
 	return seq != _bobj[bi].seq_last or (r.tr as Array).size() != _btrn[bi]
 
 
-# a table without Rec.ver: its list, step clock, spots or transit rows changed since we took them
-func _changed_old(bi: int) -> bool:
-	var b: Belt = _bobj[bi]
-	var r: Variant = _brec[bi]
-	var trn := (r.tr as Array).size()
-	if trn != _btrn[bi]:
-		return true
-	var seq: PackedInt32Array = r.seq
-	if seq != b.seq_last:
-		return true
-	if float(r.t0) != b.t0:
-		return true
-	var s0r: PackedFloat32Array = r.s0
-	return s0r != b.s0_snap
-
-
 # The rec's rows into ours: the list (rows in the same order), the step clock, every row's spot numbers.
 func _take(bi: int, fl: int) -> int:
 	takes += 1
-	var tk := Time.get_ticks_usec()
 	var b: Belt = _bobj[bi]
 	var r: Variant = _brec[bi]
 	var seq: PackedInt32Array = r.seq
 	if seq != b.seq_last:
 		_sync_rows(b, r, seq)
-	var t0: float = r.t0
-	_bt0[bi] = t0
+	_bt0[bi] = r.t0
 	_buntil[bi] = float(r.until)
 	_bet[bi] = float(r.et)
 	var s0a: PackedFloat32Array = r.s0
@@ -1184,35 +970,26 @@ func _take(bi: int, fl: int) -> int:
 	var rids: PackedInt32Array = _brids[bi]
 	var n := rids.size()
 	fl &= ~(F_STILL | F_TAKE | F_FAST | F_CHG)
-	if fast_s and s0a.size() == n and va.size() == n and rma.size() == n and e0a.size() == n:
+	if s0a.size() == n and va.size() == n and rma.size() == n and e0a.size() == n:
 		fl |= F_FAST
 		_bs0[bi] = s0a
 		_bva[bi] = va
 		_brma[bi] = rma
 		_be0a[bi] = e0a
-	if mirror:
-		_btrn[bi] = 0
-	else:
-		_btrn[bi] = (r.tr as Array).size()
-		if _has_ver:
-			_bver[bi] = int(r.ver)
-		else:
-			b.t0 = t0
-			b.s0_snap = s0a.duplicate()   # a copy: the table can change its array in place
+	_btrn[bi] = r.tr.size()
+	_bver[bi] = r.ver
 	_bfl[bi] = fl
-	_c_tus += Time.get_ticks_usec() - tk
 	return fl
 
 
 # This belt's rows into our buffer (the rows' spots as taken, carried on to `now`); returns the rows written.
-func _rows(bi: int, fl: int, now: float, tab: Variant) -> int:
+func _rows(bi: int, fl: int, now: float) -> int:
 	var rids: PackedInt32Array = _brids[bi]
 	var n := rids.size()
 	var t0 := _bt0[bi]
 	var until := _buntil[bi]
 	var et := _bet[bi]
-	# the table's row spot (its _row_s / _drawn) worked out here per belt once, per row a few steps
-	# (fast_s; dev_s_check compares it with the table's own answer)
+	# the table's row spot (its _row_s) worked out here: per belt once, per row a few steps
 	var lead := maxf((minf(now, until) - t0) * 0.001, 0.0)
 	var ep := (now - et) / _ease_ms
 	var ef := 0.0
@@ -1252,11 +1029,11 @@ func _rows(bi: int, fl: int, now: float, tab: Variant) -> int:
 				if ef != 0.0:
 					s += e0a[i] * ef
 			else:
-				s = tab._row_s(_brec[bi], i, now)
+				s = table._row_s(_brec[bi], i, now)
 			if s == _rs[ri]:
 				continue
 			if s > length and down:
-				_put_full(ri, tab._xf(_brec[bi], s, _rside[ri], _rlift[ri]))
+				_put_full(ri, table._xf(_brec[bi], s, _rside[ri], _rlift[ri]))
 				_rs[ri] = s
 				_rk[ri] = -2
 				w += 1
@@ -1301,11 +1078,11 @@ func _rows(bi: int, fl: int, now: float, tab: Variant) -> int:
 				if ef != 0.0:
 					s += e0a[i] * ef
 			else:
-				s = tab._row_s(_brec[bi], i, now)
+				s = table._row_s(_brec[bi], i, now)
 			if s == _rs[ri]:
 				continue
 			if s > length and down:
-				_put_full(ri, tab._xf(_brec[bi], s, _rside[ri], _rlift[ri]))
+				_put_full(ri, table._xf(_brec[bi], s, _rside[ri], _rlift[ri]))
 				_rs[ri] = s
 				_rk[ri] = -2
 				w += 1
@@ -1341,14 +1118,14 @@ func _rows(bi: int, fl: int, now: float, tab: Variant) -> int:
 	# rows in transit past the end (few): the table's pose (on the next belt's path)
 	var trn := _btrn[bi]
 	if trn > 0 or _bntr[bi] > 0:
-		w += _transit_rows(_bobj[bi], tab, _brec[bi], now)
+		w += _transit_rows(_bobj[bi], _brec[bi], now)
 	# still: no row can move on (all at their room or not moving, no glide) or the step is over
 	if trn == 0 and now >= et + _ease_ms and (now >= until or not go_on):
 		_bfl[bi] |= F_STILL
 	return w
 
 
-func _transit_rows(b: Belt, tab: Variant, r: Variant, now: float) -> int:
+func _transit_rows(b: Belt, r: Variant, now: float) -> int:
 	var tr: Array = r.tr
 	var keep := PackedInt32Array()
 	var w := 0
@@ -1365,9 +1142,9 @@ func _transit_rows(b: Belt, tab: Variant, r: Variant, now: float) -> int:
 			ri = _row_new(q, int(e[1]), int(e[2]), float(e[3]), float(e[4]))
 			_seat(b, ri)
 		keep.append(ri)
-		var s: float = tab._tr_s(e, now)
+		var s: float = table._tr_s(e, now)
 		if s != _rs[ri] and _rg[ri] >= 0:
-			_put_full(ri, tab._xf(r, s, _rside[ri], _rlift[ri]))
+			_put_full(ri, table._xf(r, s, _rside[ri], _rlift[ri]))
 			_rs[ri] = s
 			_rk[ri] = -2
 			w += 1
@@ -1470,10 +1247,6 @@ func _unseat_all(b: Belt) -> void:
 # ------------------------------------------------------------------ belts and rows (flat arrays)
 
 func _belt_new(pid: int, path: Node, r: Variant) -> Belt:
-	if not _ver_known:
-		_ver_known = true
-		_has_ver = "ver" in r
-		_has_geo = "geo_at" in r
 	var bi := -1
 	if _nbfree > 0:
 		_nbfree -= 1
@@ -1721,7 +1494,6 @@ func _put_basis(x: int, m: Basis) -> void:
 
 
 func _put_full(ri: int, xf: Transform3D) -> void:
-	_c_full += 1
 	var gi := _rg[ri]
 	var j := _rslot[ri] * 12
 	var gb := gi * _mp
@@ -1736,12 +1508,11 @@ func _put_full(ri: int, xf: Transform3D) -> void:
 	_gdirty[gi] = 1
 
 
-# the row's spot on its own belt (side/lift applied, no rest/scale), as our fast path places it
-func _spot(r: Variant, s: float, side: float, lift: float) -> Vector3:
-	if not mirror and s > float(r.length) and int(r.down_id) != 0 and table != null:
-		return (table._xf(r, s, side, lift) as Transform3D).origin
-	var tab: Variant = _mtab if mirror else table
-	return (tab._xf_on(r, s, side, lift) as Transform3D).origin
+# the row's spot in the middle of its belt, as the fast path places it
+func _spot(r: Variant, s: float) -> Vector3:
+	if s > r.length and r.down_id != 0:
+		return table._xf(r, s, 0.0, 0.0).origin
+	return table._xf_on(r, s, 0.0, 0.0).origin
 
 
 # ------------------------------------------------------------------ groups (game meshes)
@@ -1843,8 +1614,6 @@ func _group(kind: int, lvl: int, sh: bool) -> Group:
 	g = Group.new()
 	g.key = key
 	g.kind = kind
-	g.lvl = lvl
-	g.sh = sh
 	for p in level.size():
 		var part: Variant = level[p]
 		if not (part is Dictionary) or not (part.get("mesh") is Mesh):
@@ -1929,13 +1698,8 @@ func _grow(g: Group) -> void:
 		_gdirty[x.gi] = 1
 
 
-# (1.0.5) A hay pile (kind TUFT) is not one model scaled by its strands: the game's drawer has three
-# pile sizes and a shadow as parts of the kind (tuft_parts), and poses_for(kd, strands) shows the
-# one that fits at its size and the others at scale 0. Scaled like a wad (cube root of strands / 50
-# x 0.42: 0.39 for 40 strands, all three sizes on top of each other), every pile on a guest's belt
-# was drawn at about 40 % of the host's (2026-12-07, owner's report, mp_piletest belt rounds).
-# The game's picture of a pile part is rest x poses_for[part] (mp_drawprobe: equal for every part
-# at 10, 40 and 120 strands), so that is used here. Any other kind as before.
+# A hay pile is not one model scaled by its strands: the kind has three pile sizes and a shadow as parts,
+# and the game's poses_for() shows the one that fits and the others at scale 0.
 func _tuft_locals(g: Group, kd: Array, strands: int) -> Variant:
 	var obj: Variant = kd[7]
 	if not (obj is Object) or int(_num((obj as Object).get("tuft_parts"), 0.0)) <= 0:
@@ -2067,9 +1831,6 @@ func _free_flat() -> void:
 	_bact = PackedByteArray()
 	_act_ok = false
 	_chg_on = false
-	_ver_known = false
-	_has_ver = false
-	_has_geo = false
 
 
 # ------------------------------------------------------------------ helpers
@@ -2078,9 +1839,7 @@ func _release_all() -> void:
 	for pid in _belts:
 		_show(_belts[pid])
 	_belts.clear()
-	rows_drawn = 0
 	rows_written = 0
-	belts_drawn = 0
 	_scan_i = -1
 	_scan = []
 	_scanv = []
@@ -2090,11 +1849,6 @@ func _release_all() -> void:
 	active = false
 	table = null
 	bs = null
-	mirror = false
-	if _mtab != null and is_instance_valid(_mtab):
-		_mtab.free()
-	_mtab = null
-	_mrec.clear()
 
 
 func _set_fault(why: String) -> void:
@@ -2108,7 +1862,7 @@ func _set_fault(why: String) -> void:
 
 # the game classes this needs, by name; "" or the reason
 func _resolve() -> String:
-	_batch = _cls("BeltRunBatch")
+	_batch = mp._game_class("BeltRunBatch")
 	if _batch == null:
 		return "no BeltRunBatch"
 	for m in BATCH_API:
@@ -2116,11 +1870,10 @@ func _resolve() -> String:
 			return "BeltRunBatch.%s missing" % m
 	if not (_batch as Script).has_script_method("picture_of"):
 		return "BeltRunBatch.picture_of missing"
-	_pool = _cls("BeltRecordPool")
-	_shadow = _cls("CargoShadow")
-	_path_cls = _cls("BeltPath")
+	_pool = mp._game_class("BeltRecordPool")
+	_shadow = mp._game_class("CargoShadow")
 	_cfg = get_node_or_null("/root/Cfg")
-	var sl: Variant = _cls("ShadowLod")
+	var sl: Variant = mp._game_class("ShadowLod")
 	var cm: Dictionary = (sl as Script).get_script_constant_map() if sl != null else {}
 	_size_gain = float(cm.get("SIZE_GAIN", 0.0))
 	_hold = float(cm.get("HOLD", 1.0))
@@ -2128,14 +1881,6 @@ func _resolve() -> String:
 	_cargo_r = float(bm.get("CARGO_RADIUS", 0.45))
 	_far_cut = float(bm.get("FAR_CUT", 0.6))
 	return ""
-
-
-func _cls(name: String) -> Variant:
-	for c in ProjectSettings.get_global_class_list():
-		if c is Dictionary and String(c.get("class", "")) == name:
-			var s: Variant = load(String(c.get("path", "")))
-			return s if s is Script else null
-	return null
 
 
 func _player() -> Node3D:
@@ -2170,477 +1915,3 @@ func _cam() -> bool:
 				or vp.get_visible_rect().size != _vis_size:
 			_vis_ok = false
 	return true
-
-
-# ------------------------------------------------------------------ source (table or mirror)
-
-func _source_recs(p0: Vector3) -> Dictionary:
-	if not mirror:
-		var d: Variant = table.get("_recs") if table != null and is_instance_valid(table) else null
-		return d if d is Dictionary else {}
-	# mirror: this PC's own belts near the player, their shape read by a private row table
-	var live: Variant = _path_cls.get("_live") if _path_cls != null else null
-	if not (live is Array):
-		return {}
-	for p in live:
-		if p == null or not is_instance_valid(p) or not (p as Node).is_inside_tree():
-			continue
-		var mid: Variant = p.get("_mid")
-		var m3: Vector3 = mid if mid is Vector3 else (p as Node3D).global_position
-		if Vector2(m3.x - p0.x, m3.z - p0.z).length() > _r_out + 30.0:
-			continue
-		var run: Variant = p.get("run")
-		if run == null or not is_instance_valid(run) or not _has_all(run, MIRROR_API):
-			continue
-		var r: Variant = _mtab.call("_rec_for", p)
-		if r != null:
-			r.fed = true
-	return _mtab.get("_recs")
-
-
-func _has_all(o: Object, names: Array) -> bool:
-	for m in names:
-		if not o.has_method(m):
-			return false
-	return true
-
-
-# mirror: the belt's core rows as the game's drawer places them this frame, in the table's form
-# (s0, v, room from one step clock), so the draw path is the same as for the host's rows
-func _mirror_fill(b: Belt, now: float) -> void:
-	var r: Variant = b.rec
-	var run: Variant = b.run
-	if run == null or not is_instance_valid(run):
-		return
-	var cnt := int(run.count())
-	var f := int(run.first())
-	var known: Dictionary = _mrec.get(b.pid, {})
-	_mrec[b.pid] = known
-	var seq := PackedInt32Array()
-	var kind := PackedInt32Array()
-	var strands := PackedInt32Array()
-	var side := PackedFloat32Array()
-	var lift := PackedFloat32Array()
-	var s0 := PackedFloat32Array()
-	var v := PackedFloat32Array()
-	var room := PackedFloat32Array()
-	var e0 := PackedFloat32Array()
-	if cnt > 0:
-		run.draw_into(_mst)
-		var frac := Engine.get_physics_interpolation_fraction()
-		var pinned: Variant = _batch.get("pinned_frac")
-		if pinned is float and float(pinned) >= 0.0:
-			frac = float(pinned)
-		var dt := float(run.lead_seconds(frac, Engine.get_physics_frames()))
-		r.t0 = now - dt * 1000.0
-		r.until = now + 1000000.0
-		r.et = 0.0
-		for i in range(f, f + cnt):
-			var q := int(run.seq_of(i))
-			var info: Variant = known.get(q)
-			if info == null:
-				var rec: Variant = run.record(i)
-				info = [int(rec.get("kind", 0)), int(rec.get("strands", 0)), float(rec.get("side", 0.0)), float(rec.get("lift", 0.0))] \
-					if rec is Dictionary else [0, 0, 0.0, 0.0]
-				known[q] = info
-			var g := int(run.row_group(i))
-			seq.append(q)
-			kind.append(int(info[0]))
-			strands.append(int(info[1]))
-			side.append(float(info[2]))
-			lift.append(float(info[3]))
-			e0.append(0.0)
-			if g == 0:
-				s0.append(_mst[3] + float(run.rel_of(i)))
-				v.append(_mst[4])
-				room.append(_mst[5])
-			elif g == 1:
-				s0.append(_mst[0] + float(run.rel_of(i)))
-				v.append(_mst[1])
-				room.append(_mst[2])
-			else:
-				s0.append(float(run.s_of(i)))
-				v.append(float(run.speed_of(i)))
-				room.append(float(run.row_room(i)))
-	if known.size() > cnt * 4 + 64:
-		known.clear()
-	r.seq = seq
-	r.kind = kind
-	r.strands = strands
-	r.side = side
-	r.lift = lift
-	r.s0 = s0
-	r.v = v
-	r.room = room
-	r.e0 = e0
-	var same := b.direct and seq == b.seq_now and s0 == b.s0a and v == b.va and room == b.rma
-	b.direct = true
-	b.seq_now = seq
-	b.s0a = s0
-	b.va = v
-	b.rma = room
-	b.e0a = e0
-	b.t0 = r.t0
-	b.until = r.until
-	b.et = r.et
-	b.same = same
-	if not same:
-		_bfl[b.bi] &= ~F_STILL
-
-
-# ------------------------------------------------------------------ dev tools (mirror test)
-
-# dev: draw this PC's own core rows near the player (radius m) with our drawer instead of the game's
-func dev_mirror(on: bool, radius: float = R_IN) -> Dictionary:
-	_release_all()
-	if not on:
-		return stats()
-	if fault != "":
-		return stats()
-	var why := _resolve()
-	if why != "":
-		_set_fault(why)
-		_release_all()
-		return stats()
-	if _path_cls == null:
-		_set_fault("no BeltPath")
-		_release_all()
-		return stats()
-	_mtab = load(get_script().resource_path.get_base_dir() + "/mp_belt_replay.gd").new()
-	_ease_ms = 80.0
-	mirror = true
-	_active_at = Time.get_ticks_msec()
-	_r_in = radius
-	_r_out = radius + (R_OUT - R_IN)
-	active = true
-	_runs_started = 0
-	_runs_done = 0
-	_cost_i = 0
-	_check_at = -100000
-	return stats()
-
-
-# dev: the cost ring from now on (a measuring block)
-func dev_cost_reset() -> void:
-	_cost_i = 0
-	takes = 0
-
-
-# dev: our drawn spot of each row of the hidden belts in view against the game's own pose for it
-# (run.pose_at), and our buffer against the pose we meant; max in mm, split straight / bent / seam
-func dev_pose_check() -> Dictionary:
-	var out := {"rows": 0, "straight_mm": 0.0, "bent_mm": 0.0, "seam_mm": 0.0, "seam_rows": 0, "bent_rows": 0,
-		"basis_diff": 0.0, "basis_rest_diff": 0.0, "buf_mm": 0.0, "no_pose_at": 0}
-	var tab: Variant = _mtab if mirror else table
-	if tab == null:
-		return out
-	for bi in _bn:
-		var b: Belt = _bobj[bi]
-		if b == null or (_bfl[bi] & F_SEEN) == 0 or b.run == null or not is_instance_valid(b.run):
-			continue
-		var r: Variant = b.rec
-		var straight := bool(r.straight)
-		var length := float(r.length)
-		for ri in _brids[bi]:
-			var gi := _rg[ri]
-			if gi < 0 or is_nan(_rs[ri]):
-				continue
-			var s := _rs[ri]
-			var side := float(_rside[ri])
-			var lift := float(_rlift[ri])
-			var mine: Transform3D = tab._xf_on(r, s, side, lift) if _rk[ri] != -2 else tab._xf(r, s, side, lift)
-			# our buffer, part 0, against the pose we meant
-			if _gnp[gi] > 0:
-				var x := _goff[gi * _mp] + _rslot[ri] * 12
-				var bo := Vector3(_buf[x + 3], _buf[x + 7], _buf[x + 11])
-				var want := mine * ((_rlocs[ri] as Array)[0] as Transform3D)
-				out["buf_mm"] = maxf(float(out["buf_mm"]), bo.distance_to(want.origin) * 1000.0)
-			if not b.run.has_method("pose_at"):
-				out["no_pose_at"] = int(out["no_pose_at"]) + 1
-				continue
-			var gp: Variant = b.run.pose_at(s, side, lift)
-			if not (gp is Transform3D):
-				out["no_pose_at"] = int(out["no_pose_at"]) + 1
-				continue
-			var gt: Transform3D = gp
-			var mm := gt.origin.distance_to(mine.origin) * 1000.0
-			out["rows"] = int(out["rows"]) + 1
-			var bd := 0.0
-			var bdr := 0.0
-			var kd := _kd(_rkind[ri])
-			var rest: Basis = kd[4] if not kd.is_empty() else Basis.IDENTITY
-			for c in 3:
-				bd = maxf(bd, (gt.basis[c] - mine.basis[c]).length())
-				bdr = maxf(bdr, ((gt.basis * rest)[c] - (mine.basis * rest)[c]).length())
-			out["basis_diff"] = maxf(float(out["basis_diff"]), bd)
-			out["basis_rest_diff"] = maxf(float(out["basis_rest_diff"]), bdr)
-			if s < 0.0:
-				# before the start (a row handed in with an overshoot back): carried back along the first segment
-				var gs: Variant = b.run.pose_at(0.0, side, lift)
-				out["before_rows"] = int(out.get("before_rows", 0)) + 1
-				if gs is Transform3D:
-					var gs3: Transform3D = gs
-					var back := gs3.origin + gs3.basis.z.normalized() * s
-					out["before_vs_carry_mm"] = maxf(float(out.get("before_vs_carry_mm", 0.0)), back.distance_to(mine.origin) * 1000.0)
-			elif s > length:
-				# past the end: the game's drawer carries the row on along its own belt; pose_at may stop at the end
-				var ge: Variant = b.run.pose_at(length, side, lift)
-				var clamped := ge is Transform3D and (ge as Transform3D).origin.distance_to(gt.origin) < 1e-5
-				out["past_rows"] = int(out.get("past_rows", 0)) + 1
-				out["past_mm"] = maxf(float(out.get("past_mm", 0.0)), mm)
-				if clamped:
-					out["past_pose_at_clamped"] = int(out.get("past_pose_at_clamped", 0)) + 1
-				# our spot against the straight carry-on of the game's own end pose (its basis z)
-				if ge is Transform3D:
-					var ge3: Transform3D = ge
-					var carry := ge3.origin + ge3.basis.z.normalized() * (s - length)
-					out["past_vs_carry_mm"] = maxf(float(out.get("past_vs_carry_mm", 0.0)), carry.distance_to(mine.origin) * 1000.0)
-			elif length - s < 0.6:
-				out["seam_mm"] = maxf(float(out["seam_mm"]), mm)
-				out["seam_rows"] = int(out["seam_rows"]) + 1
-				if mm > 1.0 and (out.get("seam_bad", []) as Array).size() < 4:
-					var cl: PackedFloat64Array = r.cum
-					var g0: Variant = b.run.pose_at(s - 0.3, side, lift)
-					var step := (gt.origin.distance_to((g0 as Transform3D).origin)) if g0 is Transform3D else -1.0
-					var bad: Array = out.get("seam_bad", [])
-					bad.append([snappedf(s, 0.001), snappedf(length, 0.001), snappedf(cl[cl.size() - 1], 0.001), straight,
-						snappedf(mm, 0.1), snappedf(step, 0.001), _rk[ri], snappedf(side, 0.01), snappedf(lift, 0.01)])
-					out["seam_bad"] = bad
-				out["seam_over_1mm"] = int(out.get("seam_over_1mm", 0)) + (1 if mm > 1.0 else 0)
-			elif straight:
-				out["straight_mm"] = maxf(float(out["straight_mm"]), mm)
-			else:
-				out["bent_mm"] = maxf(float(out["bent_mm"]), mm)
-				out["bent_rows"] = int(out["bent_rows"]) + 1
-	return out
-
-
-# dev: our draw path's s of each row (run again now) against the table's own _row_s at the same now
-func dev_s_check() -> Dictionary:
-	var tab: Variant = _mtab if mirror else table
-	if tab == null:
-		return {}
-	var now := float(Time.get_ticks_usec()) / 1000.0 if mirror else float(bs.call("_sw_disp"))
-	var worst := 0.0
-	var n := 0
-	for bi in _bn:
-		var b: Belt = _bobj[bi]
-		if b == null or (_bfl[bi] & F_SEEN) == 0:
-			continue
-		var fl := _take(bi, _bfl[bi])
-		var rids: PackedInt32Array = _brids[bi]
-		for ri in rids:
-			_rs[ri] = NAN
-		_rows(bi, fl, now, tab)
-		for i in mini(rids.size(), (b.rec.seq as PackedInt32Array).size()):
-			var ri := rids[i]
-			if _rg[ri] < 0 or is_nan(_rs[ri]):
-				continue
-			worst = maxf(worst, absf(float(tab._row_s(b.rec, i, now)) - _rs[ri]))
-			n += 1
-	return {"rows": n, "max_m": worst}
-
-
-# dev (metrics, called after our _process in the same frame): the s we drew this frame against the
-# table's own answer at the same display ms (frame_now), for the belts in view within radius (x/z);
-# nothing taken or written here. bad = rows more than 1 mm off.
-func dev_now_check(center: Vector3, radius: float) -> Dictionary:
-	if mirror or table == null or not is_instance_valid(table):
-		return {}
-	var c2 := Vector2(center.x, center.z)
-	var now := frame_now
-	var n := 0
-	var bad := 0
-	var worst := 0.0
-	var ex: Array = []
-	for bi in _bn:
-		var b: Belt = _bobj[bi]
-		if b == null or (_bfl[bi] & F_SEEN) == 0 or b.rec == null:
-			continue
-		if _par_last >= 0 and (_bfl[bi] & _tier_last) != 0 and (bi & 1) == _par_last:
-			continue   # a far belt not worked on this frame (its rows are last frame's)
-		if _has_ver and int(b.rec.ver) != _bver[bi]:
-			continue   # a MID_M+ belt whose table change waits for a later frame (budget)
-		var r: Variant = b.rec
-		if Vector2(_bmid[bi].x, _bmid[bi].z).distance_to(c2) > radius + _brad[bi]:
-			continue
-		var seq: PackedInt32Array = r.seq
-		var rids: PackedInt32Array = _brids[bi]
-		for i in mini(rids.size(), seq.size()):
-			var ri := rids[i]
-			if _rg[ri] < 0 or is_nan(_rs[ri]):
-				continue
-			var d := absf(float(table._row_s(r, i, now)) - _rs[ri])
-			if _rseq[ri] != seq[i]:
-				d = INF
-			n += 1
-			if d > 0.001:
-				bad += 1
-				if ex.size() < 1:
-					ex.append([String(r.key).left(20), _rseq[ri], snappedf(minf(d, 99.0), 0.0001), (_bfl[bi] & F_STILL) != 0,
-						int(r.ver) != _bver[bi], snappedf(now - float(r.until), 0.1)])
-			worst = maxf(worst, minf(d, 99.0))
-		var tr: Array = r.tr
-		for ri in b.trs:
-			if _rg[ri] < 0 or is_nan(_rs[ri]):
-				continue
-			for e in tr:
-				if int(e[0]) == _rseq[ri]:
-					var d2 := absf(float(table._tr_s(e, now)) - _rs[ri])
-					n += 1
-					if d2 > 0.001:
-						bad += 1
-						if ex.size() < 1:
-							ex.append([String(r.key).left(20), _rseq[ri], snappedf(minf(d2, 99.0), 0.0001), "tr"])
-					worst = maxf(worst, minf(d2, 99.0))
-					break
-	return {"rows": n, "bad": bad, "max_mm": snappedf(worst * 1000.0, 0.01), "ex": ex}
-
-
-# dev: where our frame's time goes (median over the ring): check round, frame loop, uploads (us);
-# "slow"/"mid": the frames' counters (_pf) averaged over the slowest 2% and the middle 10% by total cost
-func dev_split() -> Dictionary:
-	var a := PackedInt32Array()
-	var b := PackedInt32Array()
-	var c := PackedInt32Array()
-	var nf := mini(_cost_i, COST_N)
-	var order: Array = []
-	for i in nf:
-		a.append(_split[i].x)
-		b.append(_split[i].y)
-		c.append(_split[i].z)
-		order.append([_cost[i], i])
-	order.sort()
-	var avg := func(lo: int, hi: int) -> Array:
-		var s := []
-		s.resize(PF_N + 3)
-		s.fill(0.0)
-		var m := maxi(hi - lo, 1)
-		for x in range(lo, hi):
-			var i: int = order[x][1]
-			for f in PF_N:
-				s[f] += float(_pf[i * PF_N + f]) / m
-			s[PF_N] += float(_split[i].x) / m
-			s[PF_N + 1] += float(_split[i].y) / m
-			s[PF_N + 2] += float(_split[i].z) / m
-		for f in s.size():
-			s[f] = snappedf(s[f], 0.1)
-		return s
-	var pf_keys := ["takes", "belts_worked", "rows_written", "full_poses", "take_us", "belts_visited", "deferred", "check_us", "loop_us", "upload_us"]
-	var slow: Array = avg.call(int(nf * 0.98), nf) if nf > 0 else []
-	var mid: Array = avg.call(int(nf * 0.45), int(nf * 0.55)) if nf > 0 else []
-	a.sort()
-	b.sort()
-	c.sort()
-	return {"check_p50": _pct(a, 0.5), "loop_p50": _pct(b, 0.5), "upload_p50": _pct(c, 0.5),
-		"check_p99": _pct(a, 0.99), "loop_p99": _pct(b, 0.99), "upload_p99": _pct(c, 0.99),
-		"check_max": _pct(a, 1.0), "loop_max": _pct(b, 1.0), "nvis": _nvis, "cells": _cells.size(),
-		"keys": pf_keys, "slow": slow, "mid": mid}
-
-
-# dev: per hidden belt in view, our rows against the core's row count and whether the game still has the run
-func dev_count_check() -> Dictionary:
-	var belts := 0
-	var core := 0
-	var ours := 0
-	var game_has := 0
-	for bi in _bn:
-		var b: Belt = _bobj[bi]
-		if b == null or b.run == null or not is_instance_valid(b.run):
-			continue
-		if _watched(b.run):
-			game_has += 1
-		if (_bfl[bi] & F_SEEN) == 0:
-			continue
-		belts += 1
-		core += int(b.run.count()) if b.run.has_method("count") else 0
-		for ri in _brids[bi]:
-			if _rg[ri] >= 0:
-				ours += 1
-	return {"belts_seen": belts, "core_rows": core, "our_rows": ours, "game_still_has": game_has}
-
-
-# dev: every fed + shaped belt of the source within radius (x/z) of the player: hidden by us, and
-# its rows (rec) against our seated rows; for the headless coverage check
-func dev_cover(radius: float) -> Dictionary:
-	var me := _player()
-	if me == null:
-		return {}
-	var c2 := Vector2(me.global_position.x, me.global_position.z)
-	var recs := _source_recs(me.global_position) if active else {}
-	var fed := 0
-	var hidden := 0
-	var not_hidden: Array = []
-	var rec_rows := 0
-	var our_rows := 0
-	var seen := 0
-	for pid in recs:
-		var r: Variant = recs[pid]
-		if r == null or not bool(r.fed) or not bool(r.ok):
-			continue
-		var mid: Vector3 = r.mid
-		if maxf(Vector2(mid.x, mid.z).distance_to(c2) - float(r.rad), 0.0) > radius:
-			continue
-		fed += 1
-		var b: Belt = _belts.get(pid)
-		if b == null:
-			if not_hidden.size() < 6:
-				not_hidden.append([String(r.key).left(24), Array(r.kind).slice(0, 4)])
-			continue
-		hidden += 1
-		if (_bfl[b.bi] & F_SEEN) != 0:
-			seen += 1
-		rec_rows += (r.seq as PackedInt32Array).size()
-		for ri in _brids[b.bi]:
-			if _rg[ri] >= 0 and not is_nan(_rs[ri]):
-				our_rows += 1
-	return {"fed": fed, "hidden": hidden, "seen": seen, "rec_rows": rec_rows, "our_rows": our_rows,
-		"drawn_rows": drawn_rows(me.global_position, radius).size(), "not_hidden": not_hidden, "bad_kinds": _kd_why.duplicate(), "headless": _headless}
-
-
-# dev: seqs that come twice in drawn_rows() and in the table's sample() around the player (radius m)
-func dev_dupes(radius: float) -> Dictionary:
-	var me := _player()
-	if me == null:
-		return {}
-	var c := me.global_position
-	var out := {}
-	var srcs := {"drawn": drawn_rows(c, radius)}
-	if table != null and is_instance_valid(table) and table.has_method("sample"):
-		srcs["table"] = table.call("sample", c, radius)
-	for name in srcs:
-		var seen := {}
-		var dup := 0
-		var ex: Array = []
-		for e in srcs[name]:
-			var q := int(e[1])
-			if seen.has(q):
-				dup += 1
-				if ex.size() < 3:
-					ex.append([q, seen[q], String(e[0]), snappedf(float(e[4]), 0.01)])
-			else:
-				seen[q] = [String(e[0]), snappedf(float(e[4]), 0.01)]
-		out[name] = {"rows": (srcs[name] as Array).size(), "dup": dup, "ex": ex}
-	return out
-
-
-# dev: hidden belts in view whose rows here are not the rec's rows now
-func dev_stale() -> Dictionary:
-	var n := 0
-	var ex: Array = []
-	var recs: Variant = table.get("_recs") if table != null else null
-	for bi in _bn:
-		var b: Belt = _bobj[bi]
-		if b == null or (_bfl[bi] & F_SEEN) == 0:
-			continue
-		var seq: PackedInt32Array = b.rec.seq
-		var mine := PackedInt32Array()
-		for ri in _brids[bi]:
-			mine.append(_rseq[ri])
-		var same_rec: bool = recs is Dictionary and (recs as Dictionary).get(b.pid) == b.rec
-		if mine != seq or not same_rec:
-			n += 1
-			if ex.size() < 4:
-				ex.append([String(b.rec.key).left(24), Array(mine), Array(seq), same_rec, (_bfl[bi] & F_STILL) != 0,
-					b.direct, b.seq_last == seq])
-	return {"stale": n, "ex": ex}

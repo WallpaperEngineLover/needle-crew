@@ -19,7 +19,7 @@ const TOOL_LENGTH := 1.2
 # tool models come in all sorts of units, so each gets a real length (m)
 const TOOL_LENGTHS := {1: 1.1, 2: 1.35, 3: 1.3, 4: 0.65, 5: 0.55, 6: 1.0}
 const EYE := 1.66
-# hand-placed tool poses, see _load_poses. made with dev/tool_poser.gd
+# hand-placed tool poses, see _load_poses
 const POSE_FILE := "tool_poses.cfg"
 
 # farmer from Quaternius' Ultimate Modular Men Pack (CC0), see models/CREDITS.txt
@@ -44,8 +44,7 @@ const BARROW_SCALE := 0.688
 const BARROW_YAW := -PI * 0.5
 const BARROW_SECTION := "wheelbarrow"  # in tool_poses.cfg
 # where it sits from the avatar's feet (same axes as the avatar: -Z ahead),
-# nose down on its wheel and the handles up at hand height. the poser saves
-# its own over this
+# nose down on its wheel and the handles up at hand height
 const BARROW_POS := Vector3(0.0, 0.203, -0.902)
 const BARROW_ROT := Vector3(-18.7, 0.0, 0.0)
 # handle grips in the barrow's own space, used when the model can't be read
@@ -53,18 +52,14 @@ const BARROW_GRIPS := [Vector3(-0.315, 0.562, 0.763), Vector3(0.315, 0.562, 0.76
 const BARROW_AXLE := Vector3(0.0, 0.166, -0.605)
 const BARROW_LEAN := 0.3
 
-var _target_pos := Vector3.ZERO
-var _target_yaw := 0.0
 var _target_pitch := 0.0
 var _crouch := 0.0
 var _moving := 0.0
 var _tool := -1
-var flip_tool := false  # turn the held tool 180 degrees (for new models)
 var _has_target := false
 var _walk := 0.0
 var _pitch := 0.0
 var _crouch_now := 0.0
-var crouch_drop := CROUCH_DROP  # var so dev/avatar_calib.gd can tune it live
 
 var _body: Node3D
 var _head: Node3D
@@ -346,7 +341,7 @@ func _aim_bone_local(b: int, want: Vector3) -> void:
 func _crouch_legs(amount: float, right: Vector3) -> void:
 	var to_skel := _skel.global_basis.inverse()
 	if _b_body >= 0:
-		var drop := to_skel * (Vector3.DOWN * crouch_drop * amount)
+		var drop := to_skel * (Vector3.DOWN * CROUCH_DROP * amount)
 		var parent := _skel.get_bone_parent(_b_body)
 		if parent >= 0:
 			drop = _skel.get_bone_global_pose(parent).basis.inverse() * drop
@@ -415,54 +410,28 @@ func _build_figure() -> void:
 	var boots := StandardMaterial3D.new()
 	boots.albedo_color = _color.darkened(0.55)
 
-	var torso := _mesh(CapsuleMesh.new(), skin)
-	(torso.mesh as CapsuleMesh).radius = 0.27
-	(torso.mesh as CapsuleMesh).height = 0.95
-	torso.position.y = 1.05
-	_body.add_child(torso)
+	_part(_body, _capsule(0.27, 0.95), skin, Vector3(0.0, 1.05, 0.0))
 	for side in [-1.0, 1.0]:
-		var leg := _mesh(CapsuleMesh.new(), boots)
-		(leg.mesh as CapsuleMesh).radius = 0.11
-		(leg.mesh as CapsuleMesh).height = 0.72
-		leg.position = Vector3(0.12 * side, 0.36, 0.0)
+		var leg := _part(_body, _capsule(0.11, 0.72), boots, Vector3(0.12 * side, 0.36, 0.0))
 		leg.name = "LegL" if side < 0 else "LegR"
-		_body.add_child(leg)
 
 	_head = Node3D.new()
 	_head.position.y = EYE - 0.08
 	_body.add_child(_head)
-	var skull := _mesh(SphereMesh.new(), skin)
-	(skull.mesh as SphereMesh).radius = 0.2
-	(skull.mesh as SphereMesh).height = 0.4
-	_head.add_child(skull)
-	var visor := _mesh(BoxMesh.new(), dark)
-	(visor.mesh as BoxMesh).size = Vector3(0.3, 0.1, 0.12)
-	visor.position = Vector3(0, 0.03, -0.15)
-	_head.add_child(visor)
+	_part(_head, _ball(0.2), skin, Vector3.ZERO)
+	var visor := BoxMesh.new()
+	visor.size = Vector3(0.3, 0.1, 0.12)
+	_part(_head, visor, dark, Vector3(0, 0.03, -0.15))
 
 	# left arm hangs by the side
-	var left_arm := _mesh(CapsuleMesh.new(), skin)
-	(left_arm.mesh as CapsuleMesh).radius = 0.085
-	(left_arm.mesh as CapsuleMesh).height = 0.62
-	left_arm.position = Vector3(-0.33, 1.05, 0.0)
-	left_arm.rotation.z = 0.12
-	_body.add_child(left_arm)
+	_part(_body, _capsule(0.085, 0.62), skin, Vector3(-0.33, 1.05, 0.0)).rotation.z = 0.12
 
 	# the right arm pivots with the look pitch, so the tool points where they aim
 	_hand = Node3D.new()
 	_hand.position = Vector3(0.33, 1.35, 0.0)
 	_body.add_child(_hand)
-	var right_arm := _mesh(CapsuleMesh.new(), skin)
-	(right_arm.mesh as CapsuleMesh).radius = 0.085
-	(right_arm.mesh as CapsuleMesh).height = 0.62
-	right_arm.position = Vector3(0.0, 0.0, -0.26)
-	right_arm.rotation.x = PI / 2.0
-	_hand.add_child(right_arm)
-	var fist := _mesh(SphereMesh.new(), skin)
-	(fist.mesh as SphereMesh).radius = 0.085
-	(fist.mesh as SphereMesh).height = 0.17
-	fist.position = Vector3(0.0, 0.0, -0.52)
-	_hand.add_child(fist)
+	_part(_hand, _capsule(0.085, 0.62), skin, Vector3(0.0, 0.0, -0.26)).rotation.x = PI / 2.0
+	_part(_hand, _ball(0.085), skin, Vector3(0.0, 0.0, -0.52))
 
 
 func _animate_figure(delta: float, k: float) -> void:
@@ -482,19 +451,32 @@ func _animate_figure(delta: float, k: float) -> void:
 		r.rotation.x = -swing
 
 
-func _mesh(m: Mesh, mat: Material) -> MeshInstance3D:
+func _capsule(radius: float, height: float) -> CapsuleMesh:
+	var m := CapsuleMesh.new()
+	m.radius = radius
+	m.height = height
+	return m
+
+
+func _ball(radius: float) -> SphereMesh:
+	var m := SphereMesh.new()
+	m.radius = radius
+	m.height = radius * 2.0
+	return m
+
+
+func _part(on: Node3D, m: Mesh, mat: Material, at: Vector3) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = m
 	mi.material_override = mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	mi.position = at
+	on.add_child(mi)
 	return mi
 
 
 # ---------------------------------------------------------------- pose
 
 func set_target(pos: Vector3, yaw: float, pitch: float, tool: int, crouch: float, moving: float) -> void:
-	_target_pos = pos
-	_target_yaw = yaw
 	_target_pitch = pitch
 	_crouch = crouch
 	_moving = moving
@@ -509,12 +491,10 @@ func set_target(pos: Vector3, yaw: float, pitch: float, tool: int, crouch: float
 
 
 # ---------------------------------------------------------------- snapshot interpolation
-# Chasing the newest pose made a farmer speed up and slow down with every
-# uneven packet. Instead every pose carries the sender's clock, and we play the
-# farmer back INTERP_MS in the past, between the two poses around that moment:
-# even motion whatever the network does. A pose that comes late or out of order
-# is dropped; after a gap we carry on along the last motion for up to
-# EXTRAP_MS, then hold.
+# Every pose carries the sender's clock, and we play the farmer back INTERP_MS
+# in the past, between the two poses around that moment: even motion whatever
+# the network does. A pose that comes late or out of order is dropped; after a
+# gap we carry on along the last motion for up to EXTRAP_MS, then hold.
 const INTERP_MS := 100.0
 const EXTRAP_MS := 150.0
 const SNAP_KEEP := 24
@@ -546,22 +526,22 @@ func _sample(t: float) -> Variant:
 	var n := _snaps.size()
 	if n == 0:
 		return null
-	if n == 1 or t <= float(_snaps[0][0]):
+	if n == 1 or t <= _snaps[0][0]:
 		return [_snaps[0][1], _snaps[0][2], _snaps[0][3]]
 	for i in range(n - 1, 0, -1):
 		var a: Array = _snaps[i - 1]
 		var b: Array = _snaps[i]
-		if t >= float(a[0]):
-			var span := maxf(1.0, float(b[0]) - float(a[0]))
-			var f := (t - float(a[0])) / span
+		if t >= a[0]:
+			var span := maxf(1.0, b[0] - a[0])
+			var f: float = (t - a[0]) / span
 			if f > 1.0:
 				# past the newest pose: carry on its motion for a moment
 				f = minf(f, 1.0 + EXTRAP_MS / span)
-			var pos: Vector3 = (a[1] as Vector3).lerp(b[1], f)
-			if (b[1] as Vector3).distance_to(a[1]) > 6.0:
+			var pos: Vector3 = a[1].lerp(b[1], f)
+			if b[1].distance_to(a[1]) > 6.0:
 				pos = b[1]  # a teleport (respawn), not a walk
-			return [pos, lerp_angle(float(a[2]), float(b[2]), clampf(f, 0.0, 1.0)),
-				lerpf(float(a[3]), float(b[3]), clampf(f, 0.0, 1.0))]
+			f = minf(f, 1.0)
+			return [pos, lerp_angle(a[2], b[2], f), lerpf(a[3], b[3], f)]
 	return [_snaps[0][1], _snaps[0][2], _snaps[0][3]]
 
 
@@ -572,26 +552,18 @@ func _process(delta: float) -> void:
 	if not _has_target:
 		return
 	var k := 1.0 - exp(-14.0 * delta)
-	var s: Variant = _sample(float(Time.get_ticks_msec()) - INTERP_MS) if not _snaps.is_empty() else null
+	var s: Variant = _sample(Time.get_ticks_msec() - INTERP_MS)
 	if s != null:
 		global_position = s[0]
-		rotation.y = float(s[1])
-		_pitch = float(s[2])
-	else:
-		# an older peer without timestamps: the old chase
-		if global_position.distance_to(_target_pos) > 6.0:
-			global_position = _target_pos
-		else:
-			global_position = global_position.lerp(_target_pos, k)
-		rotation.y = lerp_angle(rotation.y, _target_yaw, k)
-		_pitch = lerpf(_pitch, _target_pitch, k)
+		rotation.y = s[1]
+		_pitch = s[2]
 	_crouch_now = lerpf(_crouch_now, _crouch, k)
 	if _tool_node != null:
 		# both hands are on the wheelbarrow
 		_tool_node.visible = not _pushing()
 	if _skel != null:
 		_animate_farmer(delta)
-		_label.position.y = EYE + 0.55 - crouch_drop * _crouch_now
+		_label.position.y = EYE + 0.55 - CROUCH_DROP * _crouch_now
 	else:
 		_body.scale.y = 1.0 - 0.3 * _crouch_now
 		_animate_figure(delta, k)
@@ -661,14 +633,11 @@ func _set_tool_model(tool: int) -> void:
 		var s := length / longest
 		mount.scale = Vector3.ONE * s
 		mount.position = -box.get_center() * s
-		# Which way the tool points along its long axis. The default puts the
-		# working end (blade, fork, nozzle) away from the hand; flip_tool turns
-		# it 180 degrees, which is handy when trying out new tool models.
-		var turn := -1.0 if flip_tool else 1.0
+		# the working end (blade, fork, nozzle) away from the hand
 		if box.size.y >= box.size.x and box.size.y >= box.size.z:
-			holder.rotation.x = turn * PI / 2.0  # long axis up -> forward
+			holder.rotation.x = PI / 2.0  # long axis up -> forward
 		elif box.size.x >= box.size.z:
-			holder.rotation.y = -turn * PI / 2.0
+			holder.rotation.y = -PI / 2.0
 	if _skel != null:
 		# held a quarter of the way down
 		holder.position = Vector3(0.0, 0.0, -length * 0.25)
@@ -687,10 +656,6 @@ func _pose_tool(holder: Node3D, mount: Node3D, box: AABB, longest: float, pose: 
 	var s: float = pose.length / longest
 	# built from scratch, this runs every frame while crouching
 	mount.transform = Transform3D(Basis.from_scale(Vector3.ONE * s), -box.get_center() * s)
-	if flip_tool:
-		# end over end, around an axis across the tool
-		var across := Vector3.RIGHT if box.size.x < maxf(box.size.y, box.size.z) else Vector3.UP
-		mount.transform = Transform3D(Basis(across, PI), Vector3.ZERO) * mount.transform
 	holder.position = pose.pos
 	holder.rotation_degrees = pose.rot
 
@@ -742,7 +707,8 @@ static func _load_poses(dir: String) -> Dictionary:
 		if ok and pos.is_finite() and rot.is_finite() and length > 0.01 and length < 10.0:
 			var pose := {"pos": pos, "rot": rot, "length": float(length)}
 			# optional crouch pose, missing keys use the standing ones
-			if cfg.has_section_key(sec, "pos_crouch") or cfg.has_section_key(sec, "rot_crouch") 					or cfg.has_section_key(sec, "length_crouch"):
+			if cfg.has_section_key(sec, "pos_crouch") or cfg.has_section_key(sec, "rot_crouch") \
+					or cfg.has_section_key(sec, "length_crouch"):
 				var pc: Variant = cfg.get_value(sec, "pos_crouch", pos)
 				var rc: Variant = cfg.get_value(sec, "rot_crouch", rot)
 				var lc: Variant = cfg.get_value(sec, "length_crouch", length)
@@ -760,20 +726,6 @@ func tool_pose(tool: int) -> Dictionary:
 	return _load_poses(get_script().resource_path.get_base_dir()).get(tool, {})
 
 
-# live editing from dev/tool_poser.gd. an empty pose goes back to automatic
-func set_tool_pose(tool: int, pose: Dictionary) -> void:
-	var poses := _load_poses(get_script().resource_path.get_base_dir())
-	if pose.is_empty():
-		poses.erase(tool)
-	else:
-		poses[tool] = {"pos": pose.pos, "rot": pose.rot, "length": float(pose.length)}
-		if pose.has("crouch"):
-			var cr: Dictionary = pose.crouch
-			poses[tool].crouch = {"pos": cr.pos, "rot": cr.rot, "length": float(cr.length)}
-	if tool == _tool:
-		_set_tool_model(tool)
-
-
 # ---------------------------------------------------------------- wheelbarrow
 
 # the wheelbarrow copy they're pushing (mp_props hands it over), null when
@@ -785,7 +737,7 @@ func push_item(item: Node3D) -> void:
 
 
 func _pushing() -> bool:
-	return _barrow != null and is_instance_valid(_barrow) and _barrow.is_inside_tree()
+	return is_instance_valid(_barrow) and _barrow.is_inside_tree()
 
 
 # barrow upgrades make the item bigger, the game scales its model by this
@@ -827,11 +779,8 @@ func _place_barrow() -> void:
 #   grip_l=Vector3(...)          # optional, handle grips in the barrow's own
 #   grip_r=Vector3(...)          # space. found on the model when missing
 #   pos_crouch / rot_crouch      # optional crouch pose, else it just tips back
-# filled=false gives just what was saved
-func barrow_pose(filled := true) -> Dictionary:
+func barrow_pose() -> Dictionary:
 	var p: Dictionary = _load_poses(get_script().resource_path.get_base_dir()).get(BARROW_SECTION, {}).duplicate()
-	if not filled:
-		return p
 	if not p.has("pos"):
 		p.pos = BARROW_POS
 		p.rot = BARROW_ROT
@@ -840,16 +789,6 @@ func barrow_pose(filled := true) -> Dictionary:
 		p.grip_l = g[0]
 		p.grip_r = g[1]
 	return p
-
-
-# live editing from dev/tool_poser.gd, an empty pose goes back to the default
-func set_barrow_pose(pose: Dictionary) -> void:
-	var poses := _load_poses(get_script().resource_path.get_base_dir())
-	if pose.is_empty():
-		poses.erase(BARROW_SECTION)
-	else:
-		poses[BARROW_SECTION] = pose.duplicate()
-	_barrow_pose = barrow_pose()
 
 
 static func _read_barrow(cfg: ConfigFile) -> Dictionary:
@@ -864,7 +803,8 @@ static func _read_barrow(cfg: ConfigFile) -> Dictionary:
 		elif v != null:
 			return {}
 	# pos and rot go together, and so do the grips
-	if out.has("pos") != out.has("rot") or out.has("grip_l") != out.has("grip_r") 			or out.has("pos_crouch") != out.has("rot_crouch"):
+	if out.has("pos") != out.has("rot") or out.has("grip_l") != out.has("grip_r") \
+			or out.has("pos_crouch") != out.has("rot_crouch"):
 		return {}
 	return out
 
@@ -926,22 +866,13 @@ static func barrow_grips() -> Array:
 
 func _aabb(n: Node, xf: Transform3D) -> AABB:
 	var out := AABB()
-	var first := true
-	var here := xf
-	if n is Node3D:
-		here = xf * (n as Node3D).transform
+	var here := xf * (n as Node3D).transform if n is Node3D else xf
 	if n is VisualInstance3D:
-		var b := here * (n as VisualInstance3D).get_aabb()
-		out = b
-		first = false
+		out = here * (n as VisualInstance3D).get_aabb()
 	for c in n.get_children():
 		var cb := _aabb(c, here)
 		if cb.size != Vector3.ZERO:
-			if first:
-				out = cb
-				first = false
-			else:
-				out = out.merge(cb)
+			out = out.merge(cb) if out.size != Vector3.ZERO else cb
 	return out
 
 
@@ -950,40 +881,34 @@ func _aabb(n: Node, xf: Transform3D) -> AABB:
 # What the player is holding in their bare hands: a number of straws, and a
 # needle by type (-1 for none). The straws themselves are parked here by
 # mp_strands, which owns the straw pool; the needle is a mesh of our own.
-var _straws_held := 0
 var _needle_mi: MeshInstance3D
 
 
 func set_hands(straws: int, needle_type: int) -> void:
-	_straws_held = clampi(straws, 0, 15)
 	_show_needle(needle_type)
-	_show_clump(_straws_held)
-
-
-func straws_held() -> int:
-	return _straws_held
+	_show_clump(straws)
 
 
 # where a held thing sits, in world space
 func hand_xform() -> Transform3D:
-	if _hand != null and is_instance_valid(_hand):
-		return _hand.global_transform
-	return global_transform
+	return _holds().global_transform
+
+
+# the hand, or the farmer itself when it has none
+func _holds() -> Node3D:
+	return _hand if is_instance_valid(_hand) else self
 
 
 func _show_needle(type: int) -> void:
 	if type < 0:
-		if _needle_mi != null and is_instance_valid(_needle_mi):
+		if is_instance_valid(_needle_mi):
 			_needle_mi.queue_free()
 		_needle_mi = null
 		return
-	if _needle_mi == null or not is_instance_valid(_needle_mi):
+	if not is_instance_valid(_needle_mi):
 		_needle_mi = MeshInstance3D.new()
 		_needle_mi.name = "HeldNeedle"
-		if _hand != null and is_instance_valid(_hand):
-			_hand.add_child(_needle_mi)
-		else:
-			add_child(_needle_mi)
+		_holds().add_child(_needle_mi)
 	if int(_needle_mi.get_meta("type", -99)) == type:
 		return
 	_needle_mi.set_meta("type", type)
@@ -1010,10 +935,10 @@ var _clump: Node3D
 
 func _show_clump(straws: int) -> void:
 	if straws < CLUMP_AT:
-		if _clump != null and is_instance_valid(_clump):
+		if is_instance_valid(_clump):
 			_clump.visible = false
 		return
-	if _clump == null or not is_instance_valid(_clump):
+	if not is_instance_valid(_clump):
 		var made: Variant = ItemDb.make(CLUMP_ITEM)
 		if made == null:
 			return
@@ -1022,10 +947,7 @@ func _show_clump(straws: int) -> void:
 		var yard := get_parent()
 		if yard != null and "live" in _clump:
 			_clump.set("live", yard.get("live"))
-		if _hand != null and is_instance_valid(_hand):
-			_hand.add_child(_clump)
-		else:
-			add_child(_clump)
+		_holds().add_child(_clump)
 		# after add_child, never before: the item puts itself on the prop layer
 		# in its own _ready, and a solid wad hanging off a hand would eat other
 		# players' aim and could even be picked up
