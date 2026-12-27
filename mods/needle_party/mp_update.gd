@@ -14,7 +14,6 @@ const MIN_FILES := 10
 
 var mp: Node
 var state := State.IDLE
-var why := ""        # why it failed, for the log
 var _http: HTTPRequest = null
 var _tag := ""
 var _digest := ""
@@ -28,7 +27,6 @@ func start(url: String, tag: String, digest: String) -> void:
 		return
 	_tag = tag
 	_digest = digest
-	why = ""
 	state = State.DOWNLOADING
 	if _http == null:
 		_http = HTTPRequest.new()
@@ -61,7 +59,6 @@ func _on_downloaded(result: int, code: int, _headers: PackedStringArray, _body: 
 
 func _failed(text: String) -> void:
 	state = State.FAILED
-	why = text
 	print("[MPMod] update failed: %s" % text)
 	mp.ui.refresh()
 
@@ -79,14 +76,14 @@ func install(zip_path: String, tag: String, digest: String) -> String:
 	if not DirAccess.dir_exists_absolute(live):
 		zip.close()
 		return "the mod folder was not found"
-	var found := PackedStringArray()
+	var found := {}  # name in the zip -> its path with forward slashes
 	var right_version := false
 	for inner in zip.get_files():
 		# zips made on Windows can have either slash
 		var path := str(inner).replace("\\", "/")
 		if not path.begins_with(MOD_PATH) or path.ends_with("/") or path.contains(".."):
 			continue
-		found.append(inner)
+		found[inner] = path
 		if path == MOD_PATH + "mp.gd":
 			right_version = zip.read_file(inner).get_string_from_utf8().contains('const VERSION := "%s"' % tag)
 	if found.size() < MIN_FILES or not right_version:
@@ -94,13 +91,10 @@ func install(zip_path: String, tag: String, digest: String) -> String:
 		return "the download is not version %s of this mod" % tag
 	_remove_tree(fresh)
 	for inner in found:
-		var path := str(inner).replace("\\", "/")
-		var target := fresh + "/" + path.trim_prefix(MOD_PATH)
-		if DirAccess.make_dir_recursive_absolute(target.get_base_dir()) != OK:
-			zip.close()
-			_remove_tree(fresh)
-			return "this folder cannot be written"
-		var out := FileAccess.open(target, FileAccess.WRITE)
+		var target: String = fresh + "/" + found[inner].trim_prefix(MOD_PATH)
+		var out: FileAccess = null
+		if DirAccess.make_dir_recursive_absolute(target.get_base_dir()) == OK:
+			out = FileAccess.open(target, FileAccess.WRITE)
 		if out == null:
 			zip.close()
 			_remove_tree(fresh)

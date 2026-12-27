@@ -16,18 +16,20 @@ var o: FileAccess
 var dir := ""
 var role := ""
 const PORT := 7798
-const ROUND_S := 40.0
-const SETTLE_S := 6.0
+const ROUND_S := 30.0
+const SETTLE_S := 14.0
 const RADIUS := 12.0
 const SPOTS := [Vector3(1, 2, -28), Vector3(12, 2, -41), Vector3(37, 2, -33), Vector3(7, 6, -45)]
 
-# [tag, {belts_sync var: value}, max_fps]
+# [tag, {belts_sync var: value}, max_fps]; NET = the line of the 9 December session (late95 ~345 ms)
+const NET := [60, 900, 380]
 const ROUNDS := [
-	["fixed", {}, 0],
-	["fixed_40fps", {}, 40],
-	["guest_slack_old_40fps", {"st_slack": 0.04}, 40],
+	["before_40fps", {"st_glide": false}, 40],
+	["glide_40fps", {}, 40],
+	["glide_40fps_bad_line", {"st_net": NET}, 40],
+	["glide_full_fps", {}, 0],
 ]
-const DEFAULTS := {"st_ins_now": false, "st_ins_step": false, "st_defer": 0, "st_pick_off": 0.06, "st_slack": 0.15}
+const DEFAULTS := {"st_glide": true, "st_net": [], "st_ins_now": false, "st_ins_step": false, "st_defer": 0, "st_pick_off": 0.06, "st_slack": 0.15}
 
 
 func w(s) -> void:
@@ -117,7 +119,133 @@ func counters() -> Dictionary:
 		"buf": float(st.get("buffer_ms", 0.0))}
 
 
+# What an eye sees, the same sum on both sides: a row that goes, stands 15 to 250 ms and goes on ("stop"), and a
+# frame it moves at more than 2.5 x its usual speed and 3 cm or more ("leap"). Per 100 seconds of a moving row.
+var _g := {}
+var _g_stops := 0
+var _g_leaps := 0
+var _g_big := 0.0
+var _g_s := 0.0
+var _g_places := {}   # leaps of over 25 cm: from -> to, how often
+var _g_same := 0      # ... of those on one and the same belt (the rest: over a joint)
+
+func _go_reset() -> void:
+	_g = {}
+	_g_stops = 0
+	_g_leaps = 0
+	_g_big = 0.0
+	_g_s = 0.0
+	_g_places = {}
+	_g_same = 0
+
+# cur: row number -> [place in the world, belt]: followed over the joints too
+func _go_frame(cur: Dictionary, dt: float) -> void:
+	var out := {}
+	for k in cur:
+		var e: Array = _g.get(k, [])
+		if e.is_empty():
+			out[k] = [cur[k][0], 0.0, -1.0, cur[k][1]]   # spot, usual speed, how long it stands (-1: has not gone yet)
+			continue
+		var d := (cur[k][0] as Vector3).distance_to(e[0])
+		var v := d / maxf(dt, 0.001)
+		var usual := float(e[1])
+		var st := float(e[2])
+		if v > 0.08:
+			if st > 0.015 and st < 0.25:
+				_g_stops += 1
+			# quicker than the belt itself can carry it (a row leaving a queue is much quicker than it was: no leap)
+			if d > 0.03 and v > 1.5 * _top_of(str(cur[k][1])):
+				_g_leaps += 1
+				if d > 0.25:
+					var from: Vector3 = e[0]
+					var pl := "%s -> %s" % [from.snapped(Vector3.ONE * 0.5), (cur[k][0] as Vector3).snapped(Vector3.ONE * 0.5)]
+					_g_places[pl] = int(_g_places.get(pl, 0)) + 1
+					_g_same += 1 if str(e[3]) == str(cur[k][1]) else 0
+				_g_big = maxf(_g_big, d)
+			usual = v if usual <= 0.0 else usual + (minf(v, usual * 2.0) - usual) * 0.05
+			st = 0.0
+			_g_s += dt
+		elif st >= 0.0:
+			st += dt
+		out[k] = [cur[k][0], usual, st, cur[k][1]]
+	_g = out
+
+# the speed a belt runs at: the quickest row on it (or on any, 4.4 m/s at least) seen so far
+var _tops := {}
+var _tops_at := -10000
+
+func _top_of(key: String) -> float:
+	var now := Time.get_ticks_msec()
+	if now - _tops_at > 1000:
+		_tops_at = now
+		for p in BeltPath._live:
+			if not is_instance_valid(p) or not p.is_inside_tree():
+				continue
+			var top := 0.0
+			var f := int(p.run.first())
+			for i in range(f, f + int(p.run.count())):
+				top = maxf(top, float(p.run.speed_of(i)))
+			for kk in [bs().call("_key_of", p), str(p.get_instance_id())]:
+				_tops[kk] = maxf(float(_tops.get(kk, 0.0)), top)
+	var t := float(_tops.get(key, 0.0))
+	return t if t > 0.0 else 4.4
+
+func _go_line(tag: String) -> void:
+	var m := maxf(_g_s, 1.0) / 100.0
+	w("EYE %s: stops=%.1f leaps=%.1f per 100 s of a moving row, biggest leap %.0f cm (%.0f s of moving rows)" % [tag, _g_stops / m, _g_leaps / m, _g_big * 100.0, _g_s])
+	var pls := _g_places.keys()
+	pls.sort_custom(func(a, b): return _g_places[a] > _g_places[b])
+	var sum := 0
+	for pl in pls:
+		sum += int(_g_places[pl])
+	w("  leaps over 25 cm: %d (%d on one belt, the rest over a joint)" % [sum, _g_same])
+	for pl in pls.slice(0, 12):
+		w("    %d x %s" % [_g_places[pl], pl])
+
+
+# the host's own rows near `center`, as the game draws them
+func host_rows(center: Vector3) -> Dictionary:
+	var out := {}
+	mp.factory_join()
+	for p in BeltPath._live:
+		if not is_instance_valid(p) or not p.is_inside_tree() or not (p.get("_mid") is Vector3):
+			continue
+		var mid: Vector3 = p.get("_mid")
+		if Vector2(mid.x - center.x, mid.z - center.z).length() > RADIUS:
+			continue
+		var run: Variant = p.run
+		var n := int(run.count())
+		if n == 0:
+			continue
+		var f := int(run.first())
+		var ln: PackedVector3Array = run.line()
+		var a := ln[0]
+		var ab := (ln[ln.size() - 1] - a) / maxf(float(run.length()), 0.01)
+		for k in n:
+			# where the game's own drawer has it (mp_flowtest)
+			var q := int(run.seq_of(f + k))
+			var got: Variant = ClassDB.class_call_static("BeltFrameDraw", "debug_drawn", run, q)
+			if got == null or got.size() < 2 or float(got[1]) < 0.0:
+				continue
+			out[q] = [a + ab * float(got[0]), p.get_instance_id()]
+	return out
+
+func host_eye() -> void:
+	_go_reset()
+	var t0 := Time.get_ticks_usec()
+	var last := t0
+	while Time.get_ticks_usec() - t0 < int(ROUND_S * 1e6):
+		await get_tree().process_frame
+		var now := Time.get_ticks_usec()
+		_go_frame(host_rows(Vector3(12, 2, -41)), (now - last) / 1e6)
+		last = now
+	_go_line("host_itself")
+
+
 func measure(tag: String) -> void:
+	_go_reset()
+	if _tab != null and is_instance_valid(_tab):
+		(_tab.get("snap_log") as Array).clear()
 	var c0 := counters()
 	_why_reset()
 	var center := player().global_position
@@ -134,10 +262,13 @@ func measure(tag: String) -> void:
 			break
 		var now := Time.get_ticks_usec()
 		worst_frame = maxi(worst_frame, now - last)
+		var was_us := last
 		last = now
 		frames += 1
 		var cur := {}
+		var eye := {}
 		for r in drawn(center):
+			eye[int(r[1])] = [r[3], str(r[0])]
 			var k := "%s|%d" % [str(r[0]), int(r[1])]
 			var s := float(r[4])
 			cur[k] = s
@@ -146,6 +277,7 @@ func measure(tag: String) -> void:
 				var a0: PackedFloat32Array = steps.get(k, PackedFloat32Array())
 				a0.append(s - float(prev[k]))
 				steps[k] = a0
+		_go_frame(eye, (now - was_us) / 1e6)
 		prev = cur
 		_why_frame(center)
 	var secs := (Time.get_ticks_usec() - t0) / 1e6
@@ -178,6 +310,13 @@ func measure(tag: String) -> void:
 	var es: int = c1["eased"] - c0["eased"]
 	var sn: int = c1["snapped"] - c0["snapped"]
 	_why_line(tag)
+	_go_line(tag)
+	if _tab != null and is_instance_valid(_tab):
+		var sl: Array = _tab.get("snap_log")
+		for i in mini(sl.size(), 400):
+			if i % maxi(sl.size() / 6, 1) == 0:
+				w("  SNAP %s" % sl[i])
+		w("  SNAPS noted: %d, queue %d, gap told %d" % [sl.size(), (bs().get("_sw_queue") as Array).size(), int((bs().get("_motion") as RefCounted).get("_gap"))])
 	w("ROUND %s: fps=%.0f worst_frame_ms=%.0f rows=%d frames=%d stood=%.1f%% jump=%.1f%% back=%.2f%% | reput_near=%d behind=%d over20cm=%d mean_cm=%.1f snapped=%.1f%% blinks=%d late95=%.0f buf=%.0f" % [
 		tag, frames / secs, worst_frame / 1000.0, n_rows, n, 100.0 * stood / maxi(n, 1), 100.0 * jump / maxi(n, 1),
 		100.0 * back / maxi(n, 1), dn, c1["behind"] - c0["behind"], c1["far"] - c0["far"],
@@ -277,6 +416,25 @@ func _ready() -> void:
 		SaveManager.block_save = true
 	w("ready after %ss" % t)
 	if role == "host":
+		var tg := 0.0
+		while tg < 400.0 and not has_line("guest", "standing at"):
+			await sleep(1.0)
+			tg += 1.0
+		# (measuring the host at the same time as the guest slows the host down: after the guest's rounds)
+		var lv := [0, 0, 0, 0]
+		var kb := PackedFloat32Array()
+		var fp := PackedFloat32Array()
+		while tg < 900.0 and not has_line("guest", "rounds over"):
+			await sleep(1.0)
+			tg += 1.0
+			if not alive():
+				break
+			var hb: Dictionary = bs().call("replay_stats")
+			lv[clampi(int(hb.get("st_level", 0)), 0, 3)] += 1
+			kb.append(float(hb.get("st_rate_kbs", 0.0)))
+			fp.append(Engine.get_frames_per_second())
+		w("host stream: kB/s p50/p90=%.0f/%.0f, seconds at level 0..3: %s, fps p50/p10=%.0f/%.0f" % [_pct_of(kb, 0.5), _pct_of(kb, 0.9), str(lv), _pct_of(fp, 0.5), _pct_of(fp, 0.1)])
+		await host_eye()
 		await wait_for_guest()
 		get_tree().quit()
 		return
@@ -292,6 +450,7 @@ func _ready() -> void:
 		await sleep(3.0)
 		get_tree().quit()
 		return
+	w("drawer: %s" % str(mp.belt_show.call("stats")).left(400))
 	w("replay_on=%s script=%s (waited %ss)" % [b.get("replay_on"), b.get("_sw_script"), tw])
 	if not bool(b.get("replay_on")):
 		w("guest done (replay never came on)")
@@ -318,6 +477,11 @@ func _ready() -> void:
 		for k in DEFAULTS:
 			b.set(k, DEFAULTS[k])
 	Engine.max_fps = 0
+	w("rounds over")
+	var th := 0.0
+	while th < 60.0 and not has_line("host", "EYE host"):
+		await sleep(1.0)
+		th += 1.0
 	w("guest done")
 	await sleep(3.0)
 	get_tree().quit()
@@ -327,7 +491,7 @@ func wait_for_guest() -> void:
 	var t := 0.0
 	var had := false
 	var alone := 0.0
-	while t < 600.0 and not has_line("guest", "guest done"):
+	while t < 700.0 and not has_line("guest", "guest done"):
 		await sleep(2.0)
 		t += 2.0
 		if not mp.multiplayer.get_peers().is_empty():

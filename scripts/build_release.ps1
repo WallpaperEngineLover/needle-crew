@@ -14,21 +14,12 @@ if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force "$stage\mods", "$stage\installer" | Out-Null
 
 Copy-Item (Join-Path $root "mods\needle_party") "$stage\mods\needle_party" -Recurse
-# dev hooks only load files that are not shipped; make sure none slipped in
-Get-ChildItem "$stage\mods\needle_party" -Filter "mp_probe*.gd" | Remove-Item
-Get-ChildItem "$stage\mods\needle_party" -Filter "mp_selftest*.gd" | Remove-Item
-# no binary ever ships (2026-11-16, owner: no DLL, Smart App Control blocks unsigned ones):
-# the dev belt core in mods\needle_party\native stays out, and any other library too
+# never in a release: the test scripts, the log reporter with its webhook address, and binaries (Smart App
+# Control blocks unsigned ones)
 if (Test-Path "$stage\mods\needle_party\native") { Remove-Item "$stage\mods\needle_party\native" -Recurse -Force }
-Get-ChildItem "$stage\mods\needle_party" -Recurse -Include "*.dll", "*.so", "*.dylib", "*.exe", "*.np-orig" | Remove-Item -Force
-# the test build's log reporter and its webhook address never go in a release
-Get-ChildItem "$stage\mods\needle_party" -Filter "mp_report*.gd" | Remove-Item
-Get-ChildItem "$stage\mods\needle_party" -Filter "report.cfg" | Remove-Item
-# the test tool's remote control never goes in a release either
-Get-ChildItem "$stage\mods\needle_party" -Filter "mp_control*.gd" | Remove-Item
-Get-ChildItem "$stage\mods\needle_party" -Filter "ctl.cfg" | Remove-Item
-# NEEDLE CREW sends no logs: no rig.dat, no mp_logs.gd, ever.
-Get-ChildItem "$stage\mods\needle_party" -Recurse -Include "rig.dat", "mp_logs*.gd" | Remove-Item -Force
+$never = "mp_probe*.gd", "mp_selftest*.gd", "mp_report*.gd", "mp_control*.gd", "mp_logs*.gd", "report.cfg", "ctl.cfg", "rig.dat",
+    "*.dll", "*.so", "*.dylib", "*.exe", "*.np-orig"
+Get-ChildItem "$stage\mods\needle_party" -Recurse -Include $never | Remove-Item -Force
 Copy-Item (Join-Path $root "installer\install.ps1") "$stage\installer\"
 Copy-Item (Join-Path $root "install.bat"), (Join-Path $root "uninstall.bat") $stage
 Copy-Item (Join-Path $root "LICENSE") "$stage\LICENSE.txt"

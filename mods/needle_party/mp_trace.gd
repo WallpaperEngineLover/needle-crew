@@ -2,21 +2,16 @@ extends Node
 
 # What the mod was doing, written as it happens.
 #
-# Some guests crash over Steam and the game dies without a word: the crash log
-# stops and says nothing about what came in last. This keeps a small file next
-# to the game's crash logs with every message the mod receives and when the
-# heavier jobs (adding buildings, belts, loading the world) start and end, so
-# after a crash its last lines say what was being handled.
+# The game can crash without a word on what came in last. This small file next to its crash logs has
+# every message the mod receives, and when the heavier jobs (adding buildings, belts, loading the
+# world) start and end. Each line is flushed as it is written, so it survives the game dying. On
+# start the previous run's file is kept as mp_trace.prev.log.
 #
-# It holds no chat or names, only which message arrived, from which peer and how
-# big it was. It stays on the player's PC unless anonymous logs are on (mp_logs.gd). The ones that come in many times
-# a second (moves, poses, belt and machine updates) are only counted, and the
-# counts go on the once a second tick line: one line each filled 4 MB in about
-# 18 minutes and the start of a session was gone by the time anyone looked. Each line is flushed as it is
-# written, so it survives the game dying. On start the previous run's file is
-# kept as mp_trace.prev.log, since after a crash the game gets opened again.
+# It holds no chat or names and stays on the player's PC. Messages that come many times a second are
+# only counted, and the counts go on the tick line: a line each would fill the file in minutes.
 
-var PATH := "user://mp_trace_%s.log" % OS.get_environment("MP_SELFTEST") if OS.get_environment("MP_SELFTEST") != "" else "user://mp_trace.log"  # dev: one file per test copy
+# dev: one file per test copy
+var PATH := "user://mp_trace_%s.log" % OS.get_environment("MP_SELFTEST") if OS.get_environment("MP_SELFTEST") != "" else "user://mp_trace.log"
 var PREV := PATH.get_basename() + ".prev.log"
 var OLD := PATH.get_basename() + ".old.log"  # this run, before the size limit
 const MAX_BYTES := 4 << 20
@@ -34,10 +29,10 @@ var _counts := {}    # message -> how many since the last tick
 
 func start(version: String) -> void:
 	var dir := DirAccess.open("user://")
-	if dir != null and dir.file_exists(PATH.get_file()):
-		dir.rename(PATH.get_file(), PREV.get_file())
-	if dir != null and dir.file_exists(EV_PATH.get_file()):
-		dir.rename(EV_PATH.get_file(), EV_PREV.get_file())
+	if dir != null:
+		for pair in [[PATH, PREV], [EV_PATH, EV_PREV]]:
+			if dir.file_exists(pair[0].get_file()):
+				dir.rename(pair[0].get_file(), pair[1].get_file())
 	_open()
 	_ev_open()
 	note("start mod %s, engine %s, %s" % [version, Engine.get_version_info().get("string", "?"),
@@ -56,8 +51,7 @@ func note(text: String) -> void:
 	_f.flush()
 	_dirty = true
 	if _f.get_length() > MAX_BYTES:
-		# start over rather than grow for ever, and keep the last stretch: the whole
-		# start of a session was gone by the time anyone looked
+		# start over rather than grow for ever, and keep the last stretch
 		_f.close()
 		var dir := DirAccess.open("user://")
 		if dir != null:
@@ -92,10 +86,8 @@ func _process(delta: float) -> void:
 	got += _counter_text()
 	_flush_repeat()
 	_flush_err_counts()
-	var tick := "tick fps=%d frame_ms=%.1f nodes=%d%s" % [_frames, 1000.0 * _t / maxf(1.0, _frames),
-		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)), got]
-	note(tick)
-	_ring_add(_ring_tick, _ring_tick_t, tick, 64)
+	note("tick fps=%d frame_ms=%.1f nodes=%d%s" % [_frames, 1000.0 * _t / maxf(1.0, _frames),
+		int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)), got])
 	_t = 0.0
 	_frames = 0
 	_clock_tick()
@@ -114,12 +106,9 @@ func _exit_tree() -> void:
 		_ev = null
 
 
-# ---------------------------------------------------------------- log v2 (dev/logs_upgrade.md)
-# What made this week's fixes possible, from real sessions: one timeline for host and guest
-# (clock lines), what happened to each item (items_events), the belt counters on the tick
-# line, the last 30 s of belt words / item events / ticks in memory for the bug key, and
-# every error with what had just happened. Events only, never positions per frame; repeats
-# collapse to one line and a count; one item cannot fill the file.
+# ---------------------------------------------------------------- more on the log
+# Events only, never positions per frame; repeats collapse to one line and a count, and one item
+# cannot fill the file.
 
 var mp: Node = null   # set by mp.gd
 
@@ -146,14 +135,14 @@ func host_ping(host_ms: int, host_session: String) -> void:
 
 
 func _clock_line() -> void:
-	if mp == null or not is_instance_valid(mp) or not bool(mp.call("active")):
+	if not mp.active():
 		return
-	if bool(mp.get("is_host")):
+	if mp.is_host:
 		var now := Time.get_ticks_msec()
 		clock("host", 1, now, now, 0)
 	elif not _clock_pair.is_empty():
 		var me := multiplayer.get_unique_id()
-		clock("guest", me, int(_clock_pair[0]), int(_clock_pair[1]), int((mp.get("pings") as Dictionary).get(me, 0)))
+		clock("guest", me, int(_clock_pair[0]), int(_clock_pair[1]), int(mp.pings.get(me, 0)))
 
 
 func _clock_tick() -> void:
@@ -172,7 +161,7 @@ var _bumps := {}           # name -> count since the last tick
 
 func add_counters(src: Object, names: Dictionary) -> void:
 	# a new session's sync nodes replace the last one's
-	_sources = _sources.filter(func(s: Array) -> bool: return s[0] != null and is_instance_valid(s[0]))
+	_sources = _sources.filter(func(s: Array) -> bool: return is_instance_valid(s[0]))
 	_sources.append([src, names])
 
 
@@ -184,14 +173,14 @@ func _counter_text() -> String:
 	var out := ""
 	for s in _sources:
 		var src: Variant = s[0]
-		if src == null or not is_instance_valid(src):
+		if not is_instance_valid(src):
 			continue
 		var names: Dictionary = s[1]
 		for nm in names:
-			var v: Variant = (src as Object).get(names[nm])
+			var v: Variant = src.get(names[nm])
 			if v == null:
 				continue
-			var key := "%d#%s" % [(src as Object).get_instance_id(), nm]
+			var key := "%d#%s" % [src.get_instance_id(), nm]
 			var d := int(v) - int(_seen.get(key, 0))
 			_seen[key] = int(v)
 			if d != 0:
@@ -202,68 +191,15 @@ func _counter_text() -> String:
 	return out
 
 
-# --- rings: the last RING_MS of belt words, item events and ticks, for the bug key
-const RING_MS := 30000
-# plain Arrays: they are shared by reference, a packed array handed to _ring_add is a copy
-var _ring_belt: Array = []
-var _ring_belt_t: Array = []
-var _ring_item: Array = []
-var _ring_item_t: Array = []
-var _ring_tick: Array = []
-var _ring_tick_t: Array = []
 var _last_items: Array = []   # the last 3 item events, for error lines
 var _last_belts: Array = []   # the last 3 belt words
 
-# (1.2.21) A ring may run RING_SLACK lines over its cap, or RING_SLACK_MS past its window,
-# before it is trimmed, all in one slice. Before, a full ring was sliced on every append:
-# both arrays (10 000 belt words) copied to drop one line, 0.33 ms a line. With 675 belts
-# near a player that was 220 ms for one belt send, and the host stalled 60-90 ms twice a
-# second (bug report "[lag] 111", big belt yard).
-const RING_SLACK := 512
-const RING_SLACK_MS := 2000
-
-func _ring_add(lines: Array, times: Array, text: String, cap: int) -> void:
-	var now := Time.get_ticks_msec()
-	lines.append(text)
-	times.append(now)
-	var n := times.size()
-	if n <= cap + RING_SLACK and now - int(times[0]) <= RING_MS + RING_SLACK_MS:
-		return
-	# drop what is older than the window, or over the cap: from the front, in one slice
-	var cut := 0
-	while cut < n and (now - int(times[cut]) > RING_MS or n - cut > cap):
-		cut += 1
-	if cut > 0:
-		lines.assign(lines.slice(cut))
-		times.assign(times.slice(cut))
-
-
-# Everything the rings hold, one timeline: "<ms> <line>", oldest first.
-func ring_text() -> String:
-	var now := Time.get_ticks_msec()
-	var rows: Array = []
-	for pair in [[_ring_tick, _ring_tick_t], [_ring_item, _ring_item_t], [_ring_belt, _ring_belt_t]]:
-		var lines: Array = pair[0]
-		var times: Array = pair[1]
-		for i in lines.size():
-			if now - int(times[i]) <= RING_MS:
-				rows.append([times[i], lines[i]])
-	rows.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
-	var out := PackedStringArray(["schema=2 ts=%d window_ms=%d" % [now, RING_MS]])
-	for r in rows:
-		out.append("%d %s" % [r[0], r[1]])
-	return "\n".join(out)
-
-
 # A belt word: "beltw belt=b1a2b3 rows=.. seq0=.. seq1=.. phase=.. stride=.. lag_ms=..".
-# Into the ring always; into the trace only when it says something is off (notable),
-# once per belt per BELTW_QUIET_MS.
-const BELT_RING_CAP := 10000   # ~30 s of words in a busy yard (about 200 a second here)
+# Into the trace only when it says something is off (notable), once per belt per BELTW_QUIET_MS.
 const BELTW_QUIET_MS := 5000
 var _beltw_at := {}
 
 func beltw(belt: String, text: String, notable: bool) -> void:
-	_ring_add(_ring_belt, _ring_belt_t, text, BELT_RING_CAP)
 	_last_belts.append(text)
 	if _last_belts.size() > 3:
 		_last_belts.pop_front()
@@ -279,7 +215,6 @@ var EV_PATH := PATH.get_basename().replace("mp_trace", "mp_items_events") + ".lo
 var EV_PREV := EV_PATH.get_basename() + ".prev.log"
 var EV_OLD := EV_PATH.get_basename() + ".old.log"
 const EV_MAX_BYTES := 1 << 20
-const ITEM_RING_CAP := 3000
 const PER_ITEM_MAX := 24   # lines per item; its delete always gets in
 var _ev: FileAccess = null
 var _per_item := {}
@@ -302,7 +237,6 @@ func item(id: String, text: String, last := false) -> void:
 		_per_item[id] = n
 		if _per_item.size() > 4096:
 			_per_item.clear()
-	_ring_add(_ring_item, _ring_item_t, text, ITEM_RING_CAP)
 	_last_items.append(text)
 	if _last_items.size() > 3:
 		_last_items.pop_front()
@@ -356,7 +290,7 @@ func _queue_err(text: String) -> void:
 	_err_m.unlock()
 
 
-# (2026-11-15) errors (not warnings) per script file, for health watches (mp_belt_draw.gd): from any thread
+# errors (not warnings) per script file, for health watches (mp_belt_draw.gd): from any thread
 var _err_files := {}
 
 func _count_err(file: String, error_type: int) -> void:
@@ -384,9 +318,8 @@ func _drain_errs() -> void:
 	_err_m.unlock()
 	var now := Time.get_ticks_msec()
 	for e in q:
-		# one line per error, with what had just happened; the same error again within
-		# ERR_QUIET_MS is only counted (the context differs every time, so it is keyed by
-		# the error alone), and the count goes out with the next tick
+		# the same error again within ERR_QUIET_MS is only counted, whatever happened before it,
+		# and the count goes out with the next tick
 		var seen: Variant = _err_seen.get(e)
 		if seen != null and now - int(seen[0]) < ERR_QUIET_MS:
 			seen[1] = int(seen[1]) + 1
