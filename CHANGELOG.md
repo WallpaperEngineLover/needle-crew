@@ -1,6 +1,6 @@
 # Changelog (NEEDLE CREW)
 
-## 1.0.11 (not released yet)
+## 1.0.11 (27 December 2026)
 Every player needs this version (protocol 29).
 - Fixed: **belt lines and pipes a guest built disappeared, and sometimes came back a minute later.** When
   one piece of a line was taken out or swapped (a splitter put into it is enough), every other PC took
