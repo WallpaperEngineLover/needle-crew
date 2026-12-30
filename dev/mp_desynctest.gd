@@ -228,7 +228,7 @@ func anew() -> void:
 		await meet("anew go " + who)
 		if role != who:
 			var row: Dictionary = pulper_at(at).to_dict()
-			mp._rx_builds.rpc([row], [row])
+			mp.send_builds(0, [row], [row])
 		await sleep(4.0)
 		await meet("anew did " + who)
 		w("anew: %s, built anew here=%s: %s" % [who, pulper_at(at).get_instance_id() != id, about(at)])
@@ -237,7 +237,7 @@ func anew() -> void:
 	else:
 		await sleep(0.1)
 		var row: Dictionary = pulper_at(at).to_dict()
-		mp._rx_builds.rpc([row], [row])
+		mp.send_builds(0, [row], [row])
 	await sleep(4.0)
 	await meet("anew edited")
 	w("anew: painted while the other one built: " + about(at))
@@ -278,7 +278,7 @@ func order() -> void:
 		await sleep(1.0)
 		var turned: Dictionary = row.duplicate(true)
 		turned["yaw"] = 1.5
-		mp._rx_builds.rpc_id(1, [turned], [row])
+		mp.send_builds(1, [turned], [row])
 	await sleep(3.0)
 	await meet("order turned")
 	if role == "host":
@@ -288,7 +288,7 @@ func order() -> void:
 	if role == "guest":
 		var row: Dictionary = pulper_at(at).to_dict()
 		row["yaw"] = 1.5
-		mp._rx_builds.rpc_id(1, [], [row])
+		mp.send_builds(1, [], [row])
 	await sleep(3.0)
 	if role == "host":
 		w("order: taken down=%s, lost_index %d" % [pulper_at(at) == null, GameState.lost_index])

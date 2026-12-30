@@ -6,7 +6,7 @@ extends Node3D
 
 # the game's own msgids, so the label reads like the rest of its UI
 const TOOL_NAMES := ["Hand", "Spade", "Pitchfork", "Broom", "Toy Shovel",
-	"Metal Detector", "Yard Vac", "Lighter", "BUILD"]
+	"Metal Detector", "Yard Vac", "Lighter", "Forcetron", "BUILD"]
 const TOOL_MODELS := {
 	1: "res://assets/downloaded/models/rusted_spade_01/rusted_spade_01_1k.gltf",
 	2: "res://assets/models/pitchfork.glb",
@@ -536,7 +536,7 @@ func _sample(t: float) -> Variant:
 			var f: float = (t - a[0]) / span
 			if f > 1.0:
 				# past the newest pose: carry on its motion for a moment
-				f = minf(f, 1.0 + EXTRAP_MS / span)
+				f = minf(f, 1.0 + minf(EXTRAP_MS / span, 3.0))   # two poses of one moment say nothing about speed
 			var pos: Vector3 = a[1].lerp(b[1], f)
 			if b[1].distance_to(a[1]) > 6.0:
 				pos = b[1]  # a teleport (respawn), not a walk
@@ -571,11 +571,23 @@ func _process(delta: float) -> void:
 			_place_barrow()
 	var tool_txt: String = TOOL_NAMES[_tool] if _tool >= 0 and _tool < TOOL_NAMES.size() else ""
 	# no tool in the tag while both hands are on the barrow
+	_label.visible = Cfg.get("no_hud") != true
+	var bubble := get_node_or_null("MPEmote") as Node3D
+	if bubble != null:
+		bubble.visible = _label.visible
 	_label.text = _name if tool_txt == "" or _tool == 0 or _pushing() else "%s\n[%s]" % [_name, tr(tool_txt)]
 
 
 func _follow_player(delta: float) -> void:
 	visible = _skel != null and is_instance_valid(_player) and _mp.active()
+	# newer builds of the game show the player legs and a shadow of their own
+	var legs: Variant = _player.get_node_or_null("Body") if visible else null
+	if legs != null and "legs" in legs and not legs.legs.is_empty():
+		visible = false
+	# from outside (photo mode, the throw sliders, a deadly fall) the game shows a farmer of its own
+	var eye: Variant = _player.get("camera") if visible else null
+	if eye is Camera3D and get_viewport().get_camera_3d() != eye:
+		visible = false
 	if not visible:
 		return
 	var col: Color = _mp.player_color(multiplayer.get_unique_id())

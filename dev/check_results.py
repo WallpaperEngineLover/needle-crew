@@ -84,7 +84,7 @@ def bucket(d, bad):
 def vachay(d, bad):
     for t in both(d, "vachay"):
         for who in ("host", "guest"):
-            need(who + " floor", re.search(who + r" floor: .*tufts=100 ", t), bad)
+            need(who + " floor", who + " total: 100" in t, bad)
             need(who + " bucket", re.search(who + r' bucket: .*"bucket": 100', t), bad)
             need(who + " heap", re.search(who + r" heap: .*tufts=70 ", t), bad)
         need("full hatch", re.search(r"stored 8400 of 8400, 0 on the ground", t), bad)
@@ -123,6 +123,18 @@ def stand(d, bad):
 def fork(d, bad):
     for t in both(d, "fork"):
         need("to the end", re.search(r"host after", t), bad)
+    # what a guest forks onto the belt is sold, on the belt, beside it or back in the pile afterwards: nothing is lost
+    for who in ("guest_near", "guest_far"):
+        def there(when):
+            part = "".join(re.findall(r"guest %s %s: .*\n?" % (who, when), t))
+            sold, lies = re.search(r"hay_sold=([\d.]+)", part), re.search(r"active=(\d+) .*tufts=\[(.*?)\]", part)
+            rows = re.search(r"stand belt rows=\d+ strands=(\d+)", part)
+            if not (sold and lies and rows):
+                return None
+            back = re.search(r"returned=(\d+)", part)
+            return float(sold[1]) + (int(back[1]) if back else 0) + int(lies[1]) + int(rows[1]) + sum(int(x) for x in re.findall(r"\d+", lies[2]))
+        load, a, b = re.search(r"guest %s: load (\d+)" % who, t), there("before"), there("after")
+        need("%s: load %s, there before %s, after %s" % (who, load and load[1], a, b), load and a is not None and b is not None and abs(b - a - int(load[1])) <= 1, bad)
 
 def pile(d, bad):
     h, g = (re.findall(r"(\w+) spot (\d): piles=(\d+) pile_strands=(\d+) loose=(\d+) \S+ total=(\d+)", t) for t in both(d, "pile"))
@@ -145,6 +157,9 @@ def desync(d, bad):
         need("hay", "0 missing here, 0 more than 0.3 m off" in t, bad)
         need("settled", re.search(r"settled: (\d+) buildings here, \1 there, 0 of theirs missing", t), bad)
     need("same again", "same again=true" in "".join(both(d, "desync")), bad)
+    for t in both(d, "desync"):
+        need("a turned machine keeps its clock and needles", re.search(r"turned on its spot: .*clock 0\.50, .*needles \[\[\d+, 1\]\]", t), bad)
+
 
 def resync(d, bad):
     need("5 worlds, 60 poles", re.search(r"pile: phase IN_WORLD, 5 worlds so far, 60 poles", text(d, "resync", "guest")), bad)

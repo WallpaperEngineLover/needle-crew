@@ -738,7 +738,11 @@ func _build_servers(v: VBoxContainer) -> void:
 	_servers_you_text.custom_minimum_size = Vector2(576, 0)
 	_servers_you.add_child(_servers_you_text)
 	var you_row := _hbox(10)
-	_servers_invite = _button(mp.t("invite_friends"), func() -> void: mp.steam.invite_overlay())
+	_servers_invite = _button(mp.t("invite_friends"), func() -> void:
+		# our own list: the overlay often never hooks this game
+		show_page(false)
+		if not _friends_box.visible:
+			_toggle_friends())
 	you_row.add_child(_servers_invite)
 	you_row.add_child(_danger(_button(mp.t("disconnect"), func() -> void: mp.leave(mp.t("session_closed")))))
 	_servers_you.add_child(you_row)
@@ -831,6 +835,9 @@ func _refresh_servers() -> void:
 
 
 func _ask_servers() -> void:
+	if not mp.steam_ready():
+		_servers_state.text = mp.t("steam_unavailable")
+		return
 	_servers_state.text = mp.t_or("servers_looking", "Looking for servers...")
 	mp.steam.find_lobbies()
 
@@ -955,12 +962,18 @@ func _join_server(id: int) -> void:
 
 
 # In a game: say what it is and what comes next, instead of the form to make another.
+var _servers_you_on := false
+
 func _update_servers_you(on: bool) -> void:
 	_servers_you.visible = on
 	_servers_host_box.visible = not on
 	_servers_invite.disabled = not (on and mp.over_steam)
 	if not on:
+		if _servers_you_on:
+			_draw_servers()   # the JOIN buttons come back
+		_servers_you_on = false
 		return
+	_servers_you_on = true
 	if mp.is_host:
 		_servers_you_text.text = mp.t_or("servers_you_playing", "Your server is online. Players can join now.") if mp.in_world() \
 			else mp.t_or("servers_you_load", "Your server is online. Next: close this and click NEW GAME or LOAD GAME. Players can join once your world is up.")
@@ -1162,6 +1175,10 @@ func _build_wait() -> void:
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
+		if _chat_box.visible and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT] and not _chat_box.get_global_rect().has_point(event.position):   # back to the yard
+			_close_chat()
+			get_viewport().set_input_as_handled()
+			return
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			_note_click()
 		_click_to_front()
@@ -1192,7 +1209,7 @@ func _input(event: InputEvent) -> void:
 	elif k == KEY_ESCAPE and _root.visible:
 		close_panel()
 		get_viewport().set_input_as_handled()
-	elif (k == KEY_ENTER or k == KEY_KP_ENTER) and mp.active() and mp.in_world() and not _root.visible \
+	elif (k == KEY_ENTER or k == KEY_KP_ENTER) and mp.active() and mp.in_world() and not _root.visible and _may_chat() \
 	and not (get_viewport().gui_get_focus_owner() is LineEdit or get_viewport().gui_get_focus_owner() is TextEdit):
 		_open_chat()
 		get_viewport().set_input_as_handled()
@@ -1226,6 +1243,7 @@ func _toggle_debug_menu() -> void:
 			InputMap.add_action("debug_menu")
 		dm = cls.new()
 		dm.name = "DebugMenu"
+		dm.set_meta("mp_debug_menu", true)
 		dm.player = w.get("player")
 		dm.world = w
 		dm.props = w.get("props")
@@ -1282,12 +1300,19 @@ func _world_player() -> Node:
 func _release_mouse() -> void:
 	var p := _world_player()
 	# a second panel opening over the first must not forget it was captured
-	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED or (p != null and p.has_method("is_mouse_captured") and p.is_mouse_captured()):
 		_mouse_was_captured = true
 	if p != null and p.has_method("capture_mouse"):
 		p.capture_mouse(false)
 	else:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+# The world it works on is going. It is a child of ours, not of that world.
+func drop_debug_menu() -> void:
+	for c in get_children():
+		if c.has_meta("mp_debug_menu"):
+			c.queue_free()
 
 
 func close_debug_menu() -> void:
@@ -1338,9 +1363,34 @@ func close_panel() -> void:
 	_update_wait()  # the card stands in for the panel once it is closed
 
 
+# Over a window of the game Enter is that window's, and it would hear what is typed as well.
+func _may_chat() -> bool:
+	var p := _world_player()
+	return p == null or not p.has_method("is_mouse_captured") or p.is_mouse_captured() or _crane_drive() != null
+
+
+# The crane the player sits in, null when there is none. It reads the keys itself, the mouse free or not.
+func _crane_drive() -> Node:
+	var world: Variant = mp.world_sync.world if mp.world_sync != null else null
+	var drive: Variant = world.get("crane_drive") if is_instance_valid(world) else null
+	return drive if is_instance_valid(drive) and drive.has_method("is_active") and drive.is_active() else null
+
+
+# So does photo mode.
+func _photo_mode() -> Node:
+	var p := _world_player()
+	var photo: Variant = p.get("photo") if p != null else null
+	return photo if is_instance_valid(photo) and photo.has_method("is_open") and photo.is_open() else null
+
+
+var _waits: Array = []   # what stands still while the chat is open
+
 func _open_chat() -> void:
 	_chat_box.visible = true
 	_chat_edit.text = ""
+	_waits = [_crane_drive(), _photo_mode()].filter(func(n: Variant) -> bool: return n != null)
+	for n in _waits:
+		n.set_process(false)
 	_release_mouse()
 	_chat_edit.grab_focus.call_deferred()
 
@@ -1348,6 +1398,10 @@ func _open_chat() -> void:
 func _close_chat() -> void:
 	_chat_edit.release_focus()
 	_chat_box.visible = false
+	for n in _waits:
+		if is_instance_valid(n) and n.is_open():
+			n.set_process(true)
+	_waits = []
 	_restore_mouse()
 
 
@@ -1566,6 +1620,8 @@ func _push_feed(c: Control) -> void:
 # fade in, hold, fade out: nothing is ever overwritten in place
 func _feed_life(c: Control, fade_in: bool) -> void:
 	_kill_life(c)
+	if _bare:
+		return
 	var t := create_tween()
 	c.set_meta("tw", t)
 	if fade_in:
@@ -1925,7 +1981,7 @@ func _note_click() -> void:
 	if p == null:
 		return
 	var carry: Variant = p.get("carry")
-	if carry == null or not carry.has_method("_record_under_crosshair"):
+	if carry == null or not carry.has_method("_record_under_crosshair") or not carry.is_inside_tree():
 		return
 	var under: Dictionary = carry.call("_record_under_crosshair")
 	var rec: Dictionary = under.get("record", {})
@@ -1937,8 +1993,22 @@ func _note_click() -> void:
 	mp.trace.note("click result: held=%s" % (held.item_id if is_instance_valid(held) else "-"))
 
 
+var _bare := false   # the game shows no HUD: photo mode, or its key for that
+
 func _process_inner(delta: float) -> void:
 	_tab_tick(delta)
+	if (mp.in_world() and Cfg.get("no_hud") == true) != _bare:   # (the game leaves it on for the menu)
+		_bare = not _bare
+		_feed.visible = not _bare
+		for c in _feed.get_children():   # what was said meanwhile is there to read afterwards
+			if _bare:
+				_kill_life(c)
+			else:
+				_feed_life(c, false)
+		_update_wait()
+	var typing := _world_player() if _chat_box.visible else null
+	if _chat_box.visible and (not mp.active() or (typing != null and typing.has_method("is_mouse_captured") and typing.is_mouse_captured())):
+		_close_chat()   # (the game has taken the mouse back: the keys are the farmer's again)
 	if Engine.get_process_frames() % 30 == 0 and _smooth_label.is_visible_in_tree():
 		var st := _smooth_state_text()
 		if st != _smooth_label.text:
@@ -1988,13 +2058,22 @@ func _update_wait() -> void:
 	if up:
 		var pct: int = int(round(_progress_v * 100.0)) if _progress_v >= 0.0 else -1
 		var host := str(mp.players[1].get("name", "")) if mp.players.has(1) else ""
-		var sig := "%d|%d|%s|%s" % [step, pct, host, mp.i18n.locale()]
+		var sig := "%d|%d|%s|%s|%s" % [step, pct, host, mp.i18n.locale(), _host_loads()]
 		if sig != _wait_sig:
 			_wait_sig = sig
 			_write_wait(step, pct, host)
 	_wait.visible = up
 	# one place at a time: the card already says who we are waiting for
-	_roster_box.visible = _roster_on and not up
+	_roster_box.visible = _roster_on and not up and not _bare
+
+
+# how far the host is and how long it has been loading, "" when it is not
+func _host_loads() -> String:
+	if mp.host_loads_since == 0:
+		return ""
+	var secs: int = (Time.get_ticks_msec() - mp.host_loads_since) / 1000
+	var time := "%d:%02d" % [secs / 60, secs % 60]
+	return "%d%%, %s" % [mp.host_load_pct, time] if mp.host_load_pct >= 0 else time
 
 
 func _write_wait(step: int, pct: int, host: String) -> void:
@@ -2006,7 +2085,9 @@ func _write_wait(step: int, pct: int, host: String) -> void:
 		var mark := _wait_marks[i]
 		var row := _wait_names[i]
 		if i == step and i == Step.WORLD and pct >= 0:
-			row.text = mp.t("wait_world_pct") % pct  # the only step with a number
+			row.text = mp.t("wait_world_pct") % pct
+		elif i == step and i == Step.SAVE and _host_loads() != "":
+			row.text = mp.t("wait_save_loading") % _host_loads()
 		else:
 			row.text = mp.t(names[i])
 		var sb := _wait_rows[i]
@@ -2022,8 +2103,10 @@ func _write_wait(step: int, pct: int, host: String) -> void:
 			sb.bg_color = Color(0, 0, 0, 0)
 			sb.border_color = Color(COL_TITLE, 0)
 	var hints := PackedStringArray(["wait_hint_connect", "wait_hint_save", "wait_hint_world", "wait_hint_load", "wait_hint_in"])
-	_wait_hint.text = mp.t(hints[step])
-	_wait_bar.visible = step == Step.WORLD and pct >= 0
+	_wait_hint.text = mp.t("wait_hint_save_loading" if step == Step.SAVE and _host_loads() != "" else hints[step])
+	if step == Step.SAVE and _host_loads() != "":
+		pct = mp.host_load_pct
+	_wait_bar.visible = step in [Step.WORLD, Step.SAVE] and pct >= 0
 	_wait_bar.value = float(maxi(pct, 0))
 	_wait_now = step
 
@@ -2171,10 +2254,10 @@ func refresh() -> void:
 			for id in mp.players:
 				rl.append("[right]%s[/right]" % _player_line(id))
 			var hint: String = mp.t_or("lobby_hint_host", "F9: start or load a game, friends join you in it") if mp.is_host \
-				else mp.t_or("lobby_hint_guest", "Waiting for the host to start a game")
+				else (mp.t("host_loading") if mp.host_loads_since != 0 else mp.t_or("lobby_hint_guest", "Waiting for the host to start a game"))
 			rl.append("[right][font_size=16][color=#8a8f99]%s[/color][/font_size][/right]" % hint)
 		_roster.text = "\n".join(rl)
-	_play_box.visible = on and mp.is_host and not mp.in_world() and mp.phase != mp.Phase.LOADING
+	_play_box.visible = on and mp.is_host and not mp.in_world() and mp.phase != mp.Phase.LOADING and not mp._loading_world()
 	if _play_box.visible:
 		_play_label.text = mp.t_or("play_now", "Your lobby is open. Start playing; friends can join any time:")
 		_continue_slot = _newest_save()
@@ -2296,7 +2379,8 @@ func _newest_save() -> int:
 	var best_at := -1
 	for s in SaveManager.call("existing_slots"):
 		var sm: Variant = SaveManager.call("slot_summary", int(s))
-		if not (sm is Dictionary) or not bool(sm.get("readable", false)):
+		if not (sm is Dictionary) or not bool(sm.get("readable", false)) \
+		or bool(sm.get("incompatible", false)) or bool(sm.get("demo_save", false)):
 			continue
 		var at := int(sm.get("saved_at", 0))
 		if at > best_at:
@@ -2307,7 +2391,8 @@ func _newest_save() -> int:
 
 # Loads the newest save the way the game's own loader does (the same calls a guest uses).
 func _on_continue() -> void:
-	if _continue_slot < 0 or not mp.active() or not mp.is_host or mp.in_world():
+	# two loads at once crash the game
+	if _continue_slot < 0 or not mp.active() or not mp.is_host or mp.in_world() or mp._loading_world():
 		return
 	Audio.play("ui_open")
 	close_panel()
@@ -2320,6 +2405,8 @@ func _on_continue() -> void:
 
 # Presses the game's own NEW GAME or LOAD GAME button, so its own screens and checks run.
 func _press_menu(which: String) -> void:
+	if mp._loading_world():
+		return
 	var b := _game_menu_button(which)
 	if b == null:
 		notify(mp.t_or("play_menu_missing", "Close this panel and use the game's menu."))
@@ -2337,16 +2424,16 @@ func _game_menu_button(which: String) -> Button:
 		return null
 	var buttons: Array[Button] = []
 	for c in list.get_children():
-		if c is Button and c != ours and c.is_visible_in_tree() and not c.disabled:
+		if c is Button and c != ours and c.is_visible_in_tree():
 			buttons.append(c)
 	# by its text first (any language that keeps the English word), else by place in the list:
 	# the game lists NEW GAME first and LOAD GAME second
 	var word := "LOAD" if which == "load" else "NEW"
 	for b in buttons:
 		if b.text.to_upper().contains(word):
-			return b
+			return null if b.disabled else b
 	var i := 1 if which == "load" else 0
-	return buttons[i] if buttons.size() > i else null
+	return buttons[i] if buttons.size() > i and not buttons[i].disabled else null
 
 
 # In the world the list sits bottom right (the game's HUD fills the top right). In the main menu the

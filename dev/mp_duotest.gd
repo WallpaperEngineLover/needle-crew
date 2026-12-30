@@ -183,7 +183,7 @@ func aim_at(at: Vector3) -> bool:
 	return false
 
 func add_everywhere(d: Dictionary) -> void:
-	mp._rx_builds.rpc([d], [])
+	mp.send_builds(0, [d], [])
 	await mp.world_sync.on_builds([d], [])
 
 func one_of(list: String) -> Node:
@@ -353,7 +353,7 @@ func _ready() -> void:
 		for k in ["a", "b", "position"]:
 			if conv.has(k) and conv[k] is Vector3:
 				conv[k] += Vector3(150, 0, 150)
-		mp._rx_builds.rpc_id(1, [conv], [])
+		mp.send_builds(1, [conv], [])
 	await sleep(3.0)
 	w("T2 after a build: clock=%s swatch=%s clock rows=%s" % [clocks.call("clock_of", fab), paint.call("swatch_of", fab), str(clocks.call("to_dict")).length()])
 	await both("t2")
@@ -552,12 +552,12 @@ func _ready() -> void:
 	await both("t7")
 
 	# ---- T8 records
-	if role == "guest":
+	if role == "host":
 		GameState.set("best_combo", 12345)
 		GameState.set("best_sale", 7777.0)
 		GameState.set("best_sale_strands", 99)
 	else:
-		GameState.set("best_income", 54321.0)
+		GameState.set("best_income", 54321.0)   # not a real one: only the host sells
 	await sleep(4.0)
 	w("T8 best_combo=%s best_sale=%s/%s best_income=%s" % [GameState.best_combo, GameState.best_sale, GameState.best_sale_strands, GameState.best_income])
 	await both("t8")

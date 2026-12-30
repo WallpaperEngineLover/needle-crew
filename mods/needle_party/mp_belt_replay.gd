@@ -128,6 +128,15 @@ func _rec_for(path: Node) -> Rec:
 	return r
 
 
+# This belt has a new number: turned round or built anew. Its line is read again with its next word.
+func reshape(path: Node) -> void:
+	var r: Rec = _recs.get(path.get_instance_id())
+	if r != null:
+		r.geo_at = -GEO_MS
+		if bs != null and bs.has_method("_key_of"):
+			r.key = bs._key_of(path)
+
+
 func _geo_read(r: Rec) -> void:
 	var run: Variant = r.path.get("run") if is_instance_valid(r.path) else null
 	if run == null or not (run is Object) or not is_instance_valid(run):
@@ -302,7 +311,16 @@ func _take_prev(q: int, to: Rec, now: float) -> float:
 	if r.down_id == to.pid:
 		var d0 := _down_s0(r)
 		return NAN if is_nan(d0) else d0 + s - r.length   # past r's end: on `to` from where r's end is on it
+	# a splitter's other way out
+	if r.ok and to.ok and not r.line.is_empty():
+		var end := r.line[r.line.size() - 1]
+		var at := _closest_s(to, end)
+		if _xf_on(to, at, 0.0, 0.0).origin.distance_to(end) < FORK_M:
+			return at + s - r.length
 	return NAN
+
+
+const FORK_M := 0.6   # m from a belt's end to one that takes its rows on
 
 
 func _rm_row(r: Rec, i: int) -> void:
@@ -512,15 +530,11 @@ func _put_same(r: Rec, want_k: PackedInt32Array, ss: PackedFloat32Array, vs: Pac
 	if (not known or _aims_stand(want_k, ss, b, aim_s)) and _all_stand(r, want_k, ss, vs, rs, b, lead_o, ease_o):
 		return
 	var lead_n := maxf((minf(now, until) - t0) * 0.001, 0.0)
-	var s0 := r.s0
-	var v := r.v
-	var room := r.room
-	var e0 := r.e0
-	# the record lets go of them first: written here without a copy (one who holds them keeps his)
-	r.s0 = PackedFloat32Array()
-	r.v = PackedFloat32Array()
-	r.room = PackedFloat32Array()
-	r.e0 = PackedFloat32Array()
+	# copies: the drawer holds the old ones until it takes this belt again
+	var s0 := r.s0.duplicate()
+	var v := r.v.duplicate()
+	var room := r.room.duplicate()
+	var e0 := r.e0.duplicate()
 	for j in want_k.size():
 		var k := b + want_k[j]
 		var ns := ss[k]
@@ -623,7 +637,9 @@ func _set_off(r: Rec, ahead: Array, now: float) -> void:
 			room[i] = maxf(r.room[i] - maxf(at[i] - r.s0[i], 0.0), 0.0)
 			continue
 		var gap := maxf(spots[i] - at[i], 0.0)
-		v[i] = gap / maxf((to - now) * 0.001, 0.001)
+		# as in Motion.way: catching up, but never a flash
+		var usual := maxf(r.v[i], more[i] / (Motion.GRACE_MS * 0.001))
+		v[i] = minf(gap / maxf((to - now) * 0.001, 0.001), maxf(usual * 1.6 + 0.3, 2.0))
 		room[i] = gap + more[i] if gap > 0.0 else 0.0
 	r.s0 = s0
 	r.v = v
@@ -658,6 +674,16 @@ func _all_stand(r: Rec, want_k: PackedInt32Array, ss: PackedFloat32Array, vs: Pa
 		if absf(prev - ss[k]) > EASE_MIN:
 			return false
 	return true
+
+
+func grown(q: int, strands: int) -> void:
+	var r: Rec = _where.get(q)
+	var i := r.seq.find(q) if r != null else -1
+	if i < 0:
+		return
+	r.strands = r.strands.duplicate()
+	r.strands[i] = strands
+	_bump(r)
 
 
 func _bump(r: Rec) -> void:

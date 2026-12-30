@@ -117,7 +117,7 @@ func guard() -> void:
 	mp._rx_request_world.rpc_id(1)
 	mp._rx_client_ready.rpc_id(1, 0)
 	mp._rx_prop_add.rpc_id(1, 987654321, "bucket", Transform3D(Basis(), Vector3(30, 3, 30)), {"stored": 1})
-	mp._rx_builds.rpc_id(1, [{"type": "power_pole", "position": Vector3(-90, 0, -90), "yaw": 0.0, "paid": 0.0}], [])
+	mp.send_builds(1, [{"type": "power_pole", "position": Vector3(-90, 0, -90), "yaw": 0.0, "paid": 0.0}], [])
 	mp._rx_state_delta.rpc_id(1, 1, {"money": 5000.0})
 	w("sent as a stranger")
 	await sleep(16.0)

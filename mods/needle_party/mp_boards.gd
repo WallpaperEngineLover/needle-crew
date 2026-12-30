@@ -35,9 +35,12 @@ const BLOCK := 32           # px: looked at first, tiles only where a block diff
 const MAX_SIDE := 4096      # px: a word with a larger picture is not taken
 const AGAIN_DELAY := 1.5    # s of quiet before a whole picture goes out (a moved board, crossed words)
 const LATE_MS := 15000      # a picture for a board that is not built here yet is kept this long
+const MOVED_MS := 2000
 const PER_FRAME := 32       # pieces per frame: a full picture (up to 1.4 MB) must not fill the send buffer
 const CROSS_MS := 2000      # two players' words this close may have crossed: the host sends its picture
 var _base := {}      # board instance id -> Image: the picture every player has (last sent or received)
+var _draft := {}     # board in _due -> its picture: pressing KEEP right after a stroke does not change that
+var _gone_base: Array = []   # [picture everybody had, msec] of boards just taken down: a moved one is a new node
 var _again := {}     # board -> seconds until its whole picture goes to everybody
 var _place := {}     # board instance id -> its key when we last looked
 var _looked := false # the first look only notes the places
@@ -57,6 +60,8 @@ func shutdown() -> void:
 	_hold.clear()
 	_parts.clear()
 	_base.clear()
+	_draft.clear()
+	_gone_base.clear()
 	_again.clear()
 	_place.clear()
 	_late.clear()
@@ -114,6 +119,12 @@ func _process_inner(delta: float) -> void:
 					b.drawing_changed.connect(_on_changed.bind(b))
 		_look_places()
 	for b in _due.keys():
+		if is_instance_valid(b) and _kind(b) == Kind.PICTURE and not _is_kept(b):
+			_draft[b] = b.get("picture")
+		# the picture gets a stroke some time after the pen is up
+		if is_instance_valid(b) and _kind(b) == Kind.PICTURE and _drawing(b):
+			_due[b] = SEND_DELAY
+			continue
 		_due[b] = float(_due[b]) - delta
 		if float(_due[b]) <= 0.0:
 			_due.erase(b)
@@ -122,6 +133,7 @@ func _process_inner(delta: float) -> void:
 				if _hold.has(b) and not (_kind(b) == Kind.PICTURE and _drawing(b)):
 					_take_held(b)
 				_send(b, 0)
+			_draft.erase(b)
 	for b in _again.keys():
 		_again[b] = float(_again[b]) - delta
 		if not is_instance_valid(b):
@@ -167,9 +179,10 @@ func _send(b: Node, pid: int) -> void:
 		return
 	var strokes: Array = b.get("strokes")
 	var h := hash(strokes)
-	if pid == 0 and int(_known.get(b.get_instance_id(), 0)) == h:
-		return
-	_known[b.get_instance_id()] = h
+	if pid == 0:
+		if int(_known.get(b.get_instance_id(), 0)) == h:
+			return
+		_known[b.get_instance_id()] = h
 	_send_word(b, pid, strokes)
 
 
@@ -194,11 +207,10 @@ func send_all(pid: int) -> void:
 					_send(b, pid)
 			Kind.PICTURE:
 				# first to the others what they lack, so that everybody has this picture
-				if _due.erase(b):
+				if not _drawing(b) and _due.erase(b):
 					_send_picture(b, 0)
 				# an empty one too, the guest may still have an old picture for it
-				if not _is_kept(b):
-					_send_picture(b, pid)
+				_send_picture(b, pid)
 				# strokes that wait here until our pen is up: this guest never got them
 				if _hold.has(b):
 					_again[b] = AGAIN_DELAY
@@ -306,6 +318,13 @@ func _look_places() -> void:
 	var ws: Variant = mp.world_sync
 	if is_instance_valid(ws) and ws._applying_builds:
 		return
+	var now := Time.get_ticks_msec()
+	for id in _base.keys():
+		if not is_instance_id_valid(id):   # taken down
+			_gone_base.append([_base[id], now])
+			_base.erase(id)
+			_place.erase(id)
+			_last.erase(id)
 	for b in _boards():
 		if not is_instance_valid(b) or not b.is_inside_tree():
 			continue
@@ -314,15 +333,14 @@ func _look_places() -> void:
 		if _place.get(id) == k:
 			continue
 		_place[id] = k
-		if _looked and _kind(b) == Kind.PICTURE and not bool(b.get("blank")) and not _is_kept(b):
-			_again[b] = AGAIN_DELAY
+		if _looked and _kind(b) == Kind.PICTURE and not bool(b.get("blank")):
+			# one that shows a drawing out of our own sketchbook: what goes with it is the picture they all had
+			if _is_kept(b) and not _base.has(id) and _gone_base.size() == 1:
+				_base[id] = _gone_base[0][0]
+			if not _is_kept(b) or _base.has(id):
+				_again[b] = AGAIN_DELAY
 	_looked = true
-	for id in _base.keys():
-		if not is_instance_id_valid(id):   # taken down
-			_base.erase(id)
-			_place.erase(id)
-			_last.erase(id)
-	var now := Time.get_ticks_msec()
+	_gone_base = _gone_base.filter(func(e: Array) -> bool: return now - e[1] < MOVED_MS)
 	for k in _late.keys():
 		var b := _board_at(k)
 		if b != null:
@@ -389,7 +407,8 @@ func _tiles(a: Image, b: Image) -> Array[Rect2i]:
 	return out
 
 
-# Our picture to everybody (pid 0: only what changed since the last word, unless all), or to one guest.
+# Our picture to everybody (pid 0: only what changed since the last word, unless all), or to one guest. While ours
+# shows a drawing out of our own sketchbook, it is the picture the others have.
 func _send_picture(b: Node, pid: int, all := false) -> void:
 	if _kind(b) != Kind.PICTURE:
 		return
@@ -398,11 +417,14 @@ func _send_picture(b: Node, pid: int, all := false) -> void:
 		_base.erase(id)   # nobody there: the next guest gets the whole picture (send_all)
 		return
 	var whole := pid > 0 or all
-	var im := _rgba(b.get("picture"))
+	var old: Variant = _base.get(id)
+	var kept := _is_kept(b) and not (_draft.has(b) and is_same(b.get("picture"), _draft[b]))
+	if kept and not (whole and old is Image):
+		return
+	var im: Image = old if kept else _rgba(b.get("picture"))
 	var w := im.get_width()
 	var h := im.get_height()
-	var old: Variant = _base.get(id)
-	var word := {"w": w, "h": h, "blank": bool(b.get("blank"))}
+	var word := {"w": w, "h": h, "blank": _tiles(im, _blank_like(b, w, h)).is_empty() if kept else bool(b.get("blank"))}
 	if not (old is Image) or old.get_size() != im.get_size():
 		whole = true
 	if not whole:
@@ -420,7 +442,9 @@ func _send_picture(b: Node, pid: int, all := false) -> void:
 			word["px"] = px
 	elif not bool(word["blank"]):
 		word["px"] = im.get_data()
-	_base[id] = im
+	# to one guest while the others still lack a stroke: they get it with the next word
+	if pid == 0 or not _due.has(b):
+		_base[id] = im
 	if pid == 0 and mp.is_host:
 		if all:
 			_last[id] = [1, Time.get_ticks_msec()]   # a word that comes now was made before this picture
@@ -445,6 +469,10 @@ func _take_picture(b: Node, word: Dictionary, from: int) -> void:
 		return
 	if mp.is_host and from > 1:
 		_crossed(b, from)
+		# a guest that comes in has this already, and our older picture would go over it
+		var key := _key(b)
+		if _out.any(func(m: Array) -> bool: return m[0] > 0 and m[1] == key):
+			_again[b] = AGAIN_DELAY
 	if _hold.has(b) or _drawing(b):
 		_hold.get_or_add(b, []).append(word)
 		return

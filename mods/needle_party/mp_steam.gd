@@ -19,7 +19,7 @@ var lobby_id := 0
 signal lobby_created(ok: bool, id: int)
 signal lobbies_found(rows: Array)
 signal lobby_joined(ok: bool, id: int, reason: String)
-signal join_requested(id: int)
+signal join_requested(id: int, friend: int)
 signal invite_received(inviter: int, id: int)
 
 
@@ -169,10 +169,11 @@ var public_info := {}  # what a public server shows in the list; empty = friends
 # Steam answers a moment later. When that is not wanted any more, we would stay in a lobby nobody plays in.
 var _creating := false
 var _joining := 0        # the lobby we asked to enter
+var _given_up := {}      # lobbies we asked to enter and then not any more, until Steam's answer comes
 
 func host_lobby(max_players: int = 8) -> void:
 	_creating = true
-	_joining = 0
+	_stop_joining()
 	# 2 = LOBBY_TYPE_PUBLIC is searchable; FRIENDS_ONLY keeps it to invites
 	steam.call("createLobby", 2 if not public_info.is_empty() else 1, max_players)
 
@@ -202,13 +203,22 @@ func _on_lobby_match_list(lobbies: Array) -> void:
 
 func join_lobby(id: int) -> void:
 	_creating = false
+	if _joining != id:
+		_stop_joining()
+	_given_up.erase(id)
 	_joining = id
 	steam.call("joinLobby", id)
 
 
+func _stop_joining() -> void:
+	if _joining != 0 and _joining != lobby_id:
+		_given_up[_joining] = true
+	_joining = 0
+
+
 func leave_lobby() -> void:
 	_creating = false
-	_joining = 0
+	_stop_joining()
 	if lobby_id != 0:
 		steam.call("leaveLobby", lobby_id)
 		# or friends can still "join game" a lobby that is gone
@@ -252,10 +262,10 @@ func _on_lobby_created(connect_code: int, id: int) -> void:
 
 
 # A friend clicked "Join game" in the Steam friends list.
-func _on_join_game_requested(_user: int, connect_string: String) -> void:
+func _on_join_game_requested(user: int, connect_string: String) -> void:
 	var id := lobby_from_connect(connect_string)
 	if id != 0:
-		join_requested.emit(id)
+		join_requested.emit(id, user)
 
 
 # Steam passes "+connect_lobby <id>" either on the command line (game was
@@ -275,6 +285,10 @@ func lobby_from_command_line() -> int:
 
 
 func _on_lobby_joined(id: int, _perms: int, _locked: bool, response: int) -> void:
+	if _given_up.erase(id):
+		if response == 1:
+			steam.call("leaveLobby", id)
+		return
 	# our own new lobby says "joined" too, maybe before "created"
 	if response == 1 and id != _joining and id != lobby_id and not _creating:
 		steam.call("leaveLobby", id)
@@ -282,12 +296,12 @@ func _on_lobby_joined(id: int, _perms: int, _locked: bool, response: int) -> voi
 	if response == 1:
 		lobby_id = id
 		lobby_joined.emit(true, id, "")
-	else:
+	elif id == _joining:   # and not one we have given up for another
 		lobby_joined.emit(false, id, "code %d" % response)
 
 
-func _on_join_requested(id: int, _friend_id: int) -> void:
-	join_requested.emit(id)
+func _on_join_requested(id: int, friend_id: int) -> void:
+	join_requested.emit(id, friend_id)
 
 
 # Somebody sent us an invite. The player chooses (F10 or JOIN in the panel): joining at once would

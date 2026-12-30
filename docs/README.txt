@@ -65,10 +65,9 @@ Guests get the host's exact belts: on a guest, the belts near you (about
 itself with the game's own models, from the host's belt data; its own belts
 keep running underneath for picking up and machines. On any fault it goes
 back to the normal smooth belts by itself. Script only, no DLL.
-An older test version put a "belt core" file into the game folder: install.bat
-takes it out and puts the game's own file back, checked byte for byte. If the
-game ever says it "couldn't load libbeltcore": run uninstall.bat, or in Steam
-"Verify integrity of game files".
+An older test version put a "belt core" file into the game folder. If the game
+says it "couldn't load libbeltcore", use "Verify integrity of game files" in
+Steam: that puts the game's own file back.
 No installer at all: copy the mods\needle_party folder into the game folder and
 add the line  MPMod="*mods/needle_party/mp.gd"  under [autoload] in override.cfg.
 

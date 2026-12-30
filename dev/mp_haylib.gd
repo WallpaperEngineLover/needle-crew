@@ -147,7 +147,7 @@ func ground(home: Vector3) -> Vector3:
 	for r in 14:
 		for k in 12:
 			var at := home + Vector3(cos(TAU * k / 12.0), 0, sin(TAU * k / 12.0)) * r * 1.5
-			var ok := true
+			var ok := stand() == null or at.distance_to(stand().global_position) > 9.0   # it buys what lands on its scale
 			for o in [Vector3.ZERO, Vector3(0, 0, -4), Vector3(0, 0, 2), Vector3(4, 0, 0), Vector3(-4, 0, 0)]:
 				var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(at + o + Vector3.UP * 12, at + o + Vector3.DOWN * 3, Cfg.L_WORLD | Cfg.L_PILE | Cfg.L_BUILD))
 				if hit.is_empty() or absf((hit["position"] as Vector3).y) > 0.15:

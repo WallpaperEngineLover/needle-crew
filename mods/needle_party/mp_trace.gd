@@ -18,7 +18,8 @@ const MAX_BYTES := 4 << 20
 const TICK := 1.0
 const COUNTED := ["straw_move", "straw_add", "straw_del", "straw_census",
 	"prop_move", "prop_state", "prop_census", "machines", "machine_fields",
-	"belts", "hay", "hay_sums", "state_delta", "machines_big", "state_snap", "market"]
+	"belts", "hay", "hay_sums", "state_delta", "machines_big", "state_snap", "market",
+	"sounds", "rigs", "rig_drive", "prop_add", "prop_boarded"]
 
 var _f: FileAccess = null
 var _t := 0.0

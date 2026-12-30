@@ -31,6 +31,14 @@ func bucket_near(at: Vector3) -> Node3D:
 	return null
 
 
+func tufts_near(at: Vector3) -> int:
+	var n := 0
+	for it in items_of("hay_tuft"):
+		if (it as Node3D).global_position.distance_to(at) <= 10.0:
+			n += int(it.get("strands"))
+	return n
+
+
 func state(tag: String, near: Vector3) -> void:
 	var tufts := 0
 	var n := 0
@@ -60,6 +68,7 @@ func rounds(who: String) -> void:
 	floor_at = ground(floor_at)
 	bucket_at = ground(bucket_at)
 	w("%s: floor %s bucket %s hatch %s" % [who, floor_at, bucket_at, hatch_at])
+	var sold: float = GameState.hay_sold
 	if not mine:
 		world().get("props").call("spawn", "bucket", Transform3D(Basis(), bucket_at + Vector3(0, 0.3, -4)), {})
 	await meet(who + " set")
@@ -71,6 +80,12 @@ func rounds(who: String) -> void:
 	await settle(8.0)
 	await sleep(1.5)
 	state(who + " floor", floor_at)
+	var all := []
+	for it in items_of("hay_tuft"):
+		all.append("%d at %s" % [int(it.get("strands")), (it as Node3D).global_position.snapped(Vector3.ONE * 0.1)])
+	w("  returned %.0f all hay: %s, %d loose straws, %d sold" % [GameState.hay_returned, ", ".join(all), (world().get("live").get("_active") as Array).size(), GameState.hay_sold])
+	# one of the two heaps can roll onto the sell stand's plate
+	w("%s total: %d" % [who, tufts_near(floor_at) + int(GameState.hay_sold - sold)])
 	await meet(who + " floor done")
 	if mine:
 		var b := bucket_near(bucket_at + Vector3(0, 0, -4))

@@ -151,7 +151,8 @@ func on_items(list: Array) -> void:
 			nth += 1
 		want["%s|%d" % [base, nth]] = e
 	for k in _stands.keys():
-		if not want.has(k):
+		# another needle in it, another layer or reach: another item
+		if not want.has(k) or want[k].slice(4) != _stands[k]["e"].slice(4):
 			_drop_stand(k)
 	for k in want:
 		if not _stands.has(k):

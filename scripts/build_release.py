@@ -9,7 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MOD = ROOT / "mods" / "needle_party"
-NEVER = re.compile(r"^(mp_probe|mp_selftest|mp_report|mp_control|mp_logs).*\.gd$|^(report\.cfg|ctl\.cfg|rig\.dat)$"
+NEVER = re.compile(r"^(mp_probe|mp_selftest|mp_report|mp_control|mp_logs).*\.gd$|^mp_(\w*test|testlib|haylib|suite|shots|drawprobe|standprobe)\.gd$"
+                   r"|^(report\.cfg|ctl\.cfg|rig\.dat)$"
                    r"|\.(dll|so|dylib|exe|np-orig)$")
 
 MANUAL = """NEEDLE CREW {v} - Find The Needle multiplayer mod. Based on NEEDLE PARTY by Luna and Lolfa.

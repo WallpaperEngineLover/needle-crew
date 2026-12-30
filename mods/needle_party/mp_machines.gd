@@ -40,7 +40,7 @@ const FIELDS := {
 		# worked out in the generator's own tick, which is off on a guest
 		"low_fuel_minutes",
 		# how long its last load lasted, -1 while it burns: "burns faster than it is fed", see _show_feed
-		"_box_lasted",
+		"_box_lasted", "_last_fed_at",
 		# what the alerts of a gas plant and a hay generator read
 		"_wrong_fuel", "_wrong_name", "_oversize"],
 	# the panel's stop/start and rate dial live in discharge_rate/resume_rate
@@ -51,6 +51,7 @@ const FIELDS := {
 	"splitters": ["manual", "entry", "forced_side", "priority_side", "next_side", "left_share",
 		"split_route", "split_route_on", "split_route_alt", "filters", "smart", "closed_lane", "_holding", "_stuck"],
 	"joiners": ["manual", "next_side", "out_lane"],
+	"hay_lifts": [],   # what its panel changes builds it anew
 	"tube_launchers": ["switched_off", "aim", "power", "stored", "pending_needles"],
 	# the last stroke, and the reasons its header and alert sign give
 	"piston_rakes": ["switched_off", "throw_distance", "last_bite", "last_gathered", "last_thrown",
@@ -73,9 +74,8 @@ const FIELDS := {
 	# _caught: made up, how many needles it has found since the host's yard was loaded (see _watch_catches)
 	"scanners": ["_caught", "switched_off", "tier_index", "banked", "stored", "thrown", "cannon_yaw",
 		"cannon_throw", "_cycle_left", "_emit_left", "_loads", "_loads_total", "_outgoing", "behind", "starved_for"],
-	"hay_lifts": ["down", "head_turn"],
 	# renamed power lines, cables strung or cut by hand
-	"power_poles": ["line_name", "links_at", "cuts_at"],
+	"power_poles": ["line_name", "links_at", "cuts_at", "wall_routes"],
 	"compressors": ["switched_off", "stored", "_jam", "pending_needles", "_cycle", "starved_for", "_press", "handover_frame"],
 	"pulpers": ["switched_off", "stored", "_jam", "pending_needles", "water", "slabs_made", "_cycle", "starved_for", "_bed",
 		# is_running() is _run >= 0 (see COARSE)
@@ -123,7 +123,7 @@ const FIELDS := {
 		"state", "load_strands", "_holding"],
 	"skyline_cranes": ["switched_off", "zone_at", "zone_radius", "dug", "lots", "feed_rate",
 		# the feed slider's top end sets feed_full, not feed_rate
-		"feed_full", "hopper"],
+		"feed_full", "hopper", "sections", "paid_extra"],
 	"pipe_pumps": ["switched_off", "tier"],
 	# _end_left: presses left on the end button (see _apply_field)
 	"cabinets": ["_open", "_end_left", "_unleashed"],
@@ -140,6 +140,9 @@ const MIXED_FIELDS := ["switched_off", "recipe", "mode", "setting"]
 # Machines that keep running on clients but whose settings still have to match.
 const SETTINGS_ONLY := ["work_lamps", "power_poles"]
 
+# A guest's copy of these draws itself, see mp_rigs.gd
+const SELF_DRAWN := ["skyline_cranes", "hay_excavators"]
+
 # BuildManager's single buildings whose moving parts and clips follow the host
 const SINGLES := ["stand", "shop"]
 
@@ -153,14 +156,14 @@ const SETTINGS := {
 	"splitters": ["manual", "entry", "forced_side", "priority_side", "left_share", "split_route",
 		"split_route_on", "split_route_alt", "filters", "smart", "closed_lane"],
 	"joiners": ["manual", "out_lane"],
+	"hay_lifts": [],
 	"tube_launchers": ["switched_off", "aim", "power"],
 	# _drive: the panel's Back/Forward, made up, see _send_drives. throw_limit_hit: its reset.
 	"piston_rakes": ["switched_off", "throw_distance", "_drive", "throw_limit_hit"],
 	"pelletizers": ["switched_off", "throw_distance", "head_yaw", "_jam"],
-	"robotic_arms": ["switched_off", "accept_mask", "tier_index", "paid_cost", "pick_order", "_links"],
-	"scanners": ["switched_off", "tier_index", "paid_cost", "cannon_yaw", "cannon_throw"],
-	"hay_lifts": ["down", "head_turn"],
-	"power_poles": ["line_name", "links_at", "cuts_at"],
+	"robotic_arms": ["switched_off", "accept_mask", "tier_index", "paid_cost", PARTS, "pick_order", "_links"],
+	"scanners": ["switched_off", "tier_index", "paid_cost", PARTS, "cannon_yaw", "cannon_throw"],
+	"power_poles": ["line_name", "links_at", "cuts_at", "wall_routes"],
 	"compressors": ["switched_off", "_jam"],
 	"pulpers": ["switched_off", "_jam"],
 	"papers": ["switched_off", "recipe"],
@@ -168,11 +171,11 @@ const SETTINGS := {
 	"wrappers": ["switched_off", "emptying", "emptying_kinds"],
 	"boreholes": ["switched_off"],
 	# phase: the button, see _apply_field
-	"needle_radars": ["phase", "tier_index", "paid_cost"],
+	"needle_radars": ["phase", "tier_index", "paid_cost", PARTS],
 	"work_lamps": ["brightness", "_off", "tint", "sensor_auto", "sensor_on", "sensor_off", "sensor_dark", "paint"],
-	"hay_drones": ["switched_off", "mode", "zone_at", "zone_r", "drop_at", "drop_kind", "takes", "tier_index", "paid_cost"],
+	"hay_drones": ["switched_off", "mode", "zone_at", "zone_r", "drop_at", "drop_kind", "takes", "tier_index", "paid_cost", PARTS, "gift"],
 	"hay_excavators": ["switched_off", "throw_distance", "aimed", "aim_yaw", "aim_pitch", "aim_intake"],
-	"skyline_cranes": ["switched_off", "zone_at", "zone_radius", "feed_rate", "feed_full"],
+	"skyline_cranes": ["switched_off", "zone_at", "zone_radius", "feed_rate", "feed_full", "sections", "paid_extra"],
 	"pipe_pumps": ["switched_off"],
 	"cabinets": ["_open", "_end_left"],
 }
@@ -181,24 +184,39 @@ const SETTINGS := {
 const MIXED_GROUPS := ["extras", "belt_gates", "switch_boxes", "fixtures", "belt_poles"]
 
 # Read by the game's refund. Sent for every group in FIELDS.
-const PRICE_FIELDS := ["paid_cost", "gift"]
+const PRICE_FIELDS := ["paid_cost", "gift", PARTS]
+# made up: the parts paid for it, upgrades included, which the game keeps as a mark on it
+const PARTS := "_paid_parts"
+# made up: the legs a player took out from under a machine, which the game keeps as a mark on it
+const LEGS := "_legs"
 var _fields_cache := {}
+var _settings_cache := {}
 
 func _fields_of(group: String) -> Array:
 	if not FIELDS.has(group):
 		return _mixed_fields(group)
 	if not _fields_cache.has(group):
 		var out: Array = FIELDS[group].duplicate()
-		for f in PRICE_FIELDS:
+		for f in PRICE_FIELDS + [LEGS]:
 			if not out.has(f):
 				out.append(f)
 		_fields_cache[group] = out
 	return _fields_cache[group]
 
+# Its price goes both ways: whoever changes it says it.
+func price_is_said(n: Node) -> bool:
+	for key in _nodes:
+		if is_instance_valid(_nodes[key]) and _nodes[key] == n:
+			return _settings_of(_group.get(key, "")).has("paid_cost")
+	return false
+
+
 func _settings_of(group: String) -> Array:
-	if SETTINGS.has(group):
-		return SETTINGS[group]
-	return _mixed_fields(group)
+	if not SETTINGS.has(group):
+		return _mixed_fields(group)
+	if not _settings_cache.has(group):
+		_settings_cache[group] = SETTINGS[group] + [LEGS]
+	return _settings_cache[group]
 
 
 # "x:"/"xs:"/"d:" groups: the fitting's own list when it has one (a fan's aim,
@@ -217,9 +235,12 @@ func _mixed_fields(group: String) -> Array:
 		elif not group.begins_with("d:"):
 			out = MIXED_FIELDS.duplicate()
 		else:
-			out = ["_p"]  # fixtures; skipped for anything without apply_params
+			out = ["_p", "mat", "legs_out"]  # ramps have a finish, belts and pipes legs; fixtures; skipped for anything without apply_params
 		if not out.has("paint"):
 			out.append("paint")
+		if out.has("_p") or out.has("_swaps") or out.has("segments"):
+			out.append("paid_cost")   # making it taller or putting a door in costs
+		out.append(LEGS)
 	_mixed_cache[group] = out
 	return out
 
@@ -271,6 +292,27 @@ func start(mp_node: Node, world_node: Node) -> void:
 	world = world_node
 	builds = world.get("builds")
 	_rescan()
+	get_tree().physics_frame.connect(_hold_depots)
+
+
+# A depot told to send out does so by itself, held or not: on a guest it would take the shared stock a second time.
+# This comes before the factory's step.
+func _hold_depots() -> void:
+	if mp.is_host or not mp.active():
+		return
+	for group in ["wrappers", "depots"]:
+		for n in _list(group):
+			if is_instance_valid(n) and n.has_method("set_emptying_kind") and (n.emptying or not n.emptying_kinds.is_empty()):
+				_attend(n, false)
+	for n in mp.world_sync.put_outs:
+		if is_instance_valid(n):
+			_attend(n, false)
+
+
+func _attend(n: Node, on: bool) -> void:
+	var core: Script = mp._game_class("FactoryCore")
+	if core != null and int(n.get("_core")) > 0:
+		core.call("attend", n, on)
 
 
 func shutdown() -> void:
@@ -364,7 +406,7 @@ func _rescan() -> void:
 			_moved_ever, _anim_sent, _anim_on, _pbuf, _claw_sent, _claw_due, _claw_on, _claw_t, _wrote,
 			_local_parts, _gap_ms, _words, _since, _queue_at, _queue_said, _behind, _guest_edit_at,
 			_lively, _looked, _quiet, _look_turn, _queue_no, _cycle_sent, _cycle_seen, _cycle_at, _cues_due, _cycle_left,
-			_waits_seen, _waits_sent, _waits_at, _own_drawn, _named, _full_done]:
+			_waits_seen, _waits_sent, _waits_at, _own_drawn, _named, _full_done, _signs, _smelter_seen, _tier_up, _tier_of]:
 		for key in d.keys():
 			if not _nodes.has(key):
 				d.erase(key)
@@ -381,7 +423,7 @@ func _file(group: String, n: Node3D) -> void:
 	var key := _key(group, n)
 	_nodes[key] = n
 	_group[key] = group
-	if not _settings_only(group):
+	if not _settings_only(group) and not SELF_DRAWN.has(group):
 		_posed[key] = n
 	if group == "scanners" and mp.is_host:
 		_watch_catches(n)
@@ -437,19 +479,38 @@ func _local_key(key: String) -> String:
 	var at := Vector3(float(xyz[0]), float(xyz[1]), float(xyz[2]))
 	var best := ""
 	var best_d := KEY_SLACK * KEY_SLACK
+	var shape := _shape_in(key)
 	for k in _nodes:
-		if _group.get(k, "") != group:
+		if _group.get(k, "") != group or _shape_in(k) != shape:
 			continue
 		var n: Variant = _nodes[k]
 		if not is_instance_valid(n) or not n.is_inside_tree():
 			continue
 		var d := _pos_of(n).distance_squared_to(at)
-		if d < best_d:
+		if d < best_d and _same_end(n, key):
 			best_d = d
 			best = k
 	if best != "":
 		_alias[key] = best
 	return best
+
+
+# What a key says but for the places: two pieces on one spot differ in this only.
+func _shape_in(key: String) -> String:
+	var out := ""
+	for part in key.split("|").slice(2):
+		var xyz := part.split(",")
+		if xyz.size() != 3 or not xyz[0].is_valid_float():
+			out += part + "|"
+	return out
+
+
+# The second end of a wall or a beam: several start at the same corner.
+func _same_end(n: Node, key: String) -> bool:
+	var xyz := key.substr(key.find("|") + 1).get_slice("|", 1).split(",") if key.count("|") > 1 else PackedStringArray()
+	if xyz.size() != 3 or not "b" in n or not n.b is Vector3:
+		return true
+	return n.b.distance_to(Vector3(float(xyz[0]), float(xyz[1]), float(xyz[2]))) < KEY_SLACK
 
 
 # Kept per node, built again only when the node moved or its group changed.
@@ -460,19 +521,29 @@ func _key(group: String, n: Node3D) -> String:
 	var b: Variant = n.get("b") if "a" in n and "b" in n else null
 	var id := n.get_instance_id()
 	var c: Variant = _key_cache.get(id)
-	if c is Array and c[0] == group and c[1] == p and c[2] == b:
+	if c is Array and c[0] == group and c[1] == p and c[2] == b and c[4] == n.basis:
 		return c[3]
 	var k := "%s|%.2f,%.2f,%.2f" % [group, p.x, p.y, p.z]
 	# belts, rails, beams, pipes: placed by two ends, and several can share one
 	if b is Vector3:
 		k += "|%.2f,%.2f,%.2f" % [b.x, b.y, b.z]
-	_key_cache[id] = [group, p, b, k]
+	if group == "d:platform" and int(n.tri) != 0:   # two halves of a tile
+		k += "|t%d" % n.tri
+	elif group == "d:roof":
+		k += "|s%d" % n.side
+	elif group.begins_with("d:") and n.has_method("params"):
+		# as in the yard's rows: the corner of a leaning wall has its place under another name
+		# (where it stands stays in front, _local_key goes by that)
+		var parts: Array = [k, str(n.get("kind"))]
+		mp.world_sync._add_places(n.params(), parts)
+		k = "|".join(parts)
+	_key_cache[id] = [group, p, b, k, n.basis]
 	return k
 
 
 func _pos_of(n: Node3D) -> Vector3:
 	var a: Variant = n.get("a") if "a" in n else null
-	if a is Vector3:
+	if a is Vector3 and not (n.has_method("is_run") and not n.is_run()):   # the corner of a leaning wall has none
 		return a
 	return n.global_position if n.is_inside_tree() else n.position
 
@@ -489,16 +560,20 @@ const KIND_FIELDS := {
 	"yard_sign": ["_p", "paint"],
 	"marking": ["_p", "paint"],
 	"pipe_valve": ["setting"],
+	"water_main": ["_p", "mat", "legs_out", "glass_spot"],
+	"belt_pole": ["segments"],
 	"belt_gate": ["shut"],
 	"power_pole": ["line_name", "links_at", "cuts_at"],
 	# generators that live in the mixed lists
 	"gas_plant": ["switched_off", "fuel", "fed_kw", "unplugged", "tank", "water", "_net_sat", "_burning", "recipe", "mode", "setting"],
 	"biogas_digester": ["switched_off", "fuel", "fed_kw", "unplugged", "tank", "water", "_net_sat", "_burning", "recipe", "mode", "setting"],
 	"power_box": ["line_name", "links_at", "cuts_at"],
-	"wall_outlet": ["line_name", "links_at", "cuts_at"],
-	"yard_wall": ["paint", "mat", "_part_paints", "_part_mats", "_swaps"],
+	"wall_outlet": ["line_name", "links_at", "cuts_at", "wall_routes"],
+	"light_panel": ["mode", "brightness", "colour", "used"],
+	"yard_wall": ["paint", "mat", "_part_paints", "_part_mats", "_swaps", "door_mode", "band_brightness", "band_off",
+		"band_colour"],
 	"roof": ["paint", "mat", "glass", "_part_paints"],
-	"platform": ["paint", "mat", "glass", "_tile_mats", "_tile_paints", "_deck_marks"],
+	"platform": ["paint", "mat", "glass", "_tile_mats", "_tile_paints", "_deck_marks", "legs_out"],
 	"light_string": ["switched_off", "mode", "colours", "swatch", "brightness", "paint"],
 }
 # Settings the game reads and loads as one whole row: field -> [getter, loader]. An empty row clears it.
@@ -513,7 +588,8 @@ const ROW_FIELDS := {
 # Every wall, roof and fixture has some of these, too many to read each tick: the host sends them in
 # its full pass only, a guest looks at a building's every SLOW_SPREAD-th edit tick.
 const SLOW_SETTINGS := {"paint": true, "_p": true, "mat": true, "glass": true, "_part_paints": true, "_part_mats": true,
-	"_swaps": true, "_tile_mats": true, "_tile_paints": true, "_deck_marks": true}
+	"_swaps": true, "_tile_mats": true, "_tile_paints": true, "_deck_marks": true, "legs_out": true, LEGS: true,
+	"door_mode": true, "band_brightness": true, "band_off": true, "band_colour": true}
 const SLOW_SPREAD := 10
 # near and whole-yard turns count apart: they alternate, and one shared count would skip some keys for good
 var _slow_near := 0
@@ -527,10 +603,11 @@ const KIND_REFRESH := {
 	"pipe_valve": ["_apply"],
 	"belt_gate": ["_apply_wall"],
 	"wall_outlet": ["_rewire"],
+	"light_panel": ["_pose"],
 	"hay_excavator": ["_aim_moved", "_draw_tube"],
 	"yard_fan": ["_write_dial", "_apply_lamp", "_aim_arc"],
 	"jump_pad": ["_apply_lamp"],
-	"yard_wall": ["_build_model"],
+	"yard_wall": ["_build_model", "_refresh_band_light"],
 	"roof": ["_build_model"],
 	"platform": ["_build_model"],
 }
@@ -568,6 +645,12 @@ func _rescan_deco(ws: Node, taken: Array) -> void:
 
 # After a batch of fields landed on one node: repaint what needs it.
 func _after_fields(n: Node) -> void:
+	if _kind_of(n) == "yard_light":
+		n.set_power(n.line_power)   # what its sensor says counts there
+	elif "legs_out" in n and "legs_stamp" in builds and n.legs_out.hash() != int(n.get_meta("mp_legs", [].hash())):
+		n.set_meta("mp_legs", n.legs_out.hash())
+		builds.legs_stamp += 1
+		_draw_legs.call_deferred(n)
 	for m in KIND_REFRESH.get(_kind_of(n), []):
 		if m == "_rewire":
 			# cables strung by hand: let the game restring and rebuild the grid
@@ -575,6 +658,18 @@ func _after_fields(n: Node) -> void:
 				builds.call_deferred("_rewire_now")
 		elif n.has_method(m):
 			n.call(m)
+
+
+func _draw_legs(n: Variant) -> void:
+	if not is_instance_valid(n) or not n.is_inside_tree():
+		return
+	if not n is Platform:
+		if n.has_method("refresh_supports"):
+			n.refresh_supports()
+	elif n.is_tri() or not builds.has_method("regroup_deck_legs_at"):
+		n.refresh_supports(true)
+	else:
+		builds.regroup_deck_legs_at(n.footprint(), n.top_y())
 
 
 # Each machine's part list is kept between scans and dropped when the machine is gone or was
@@ -611,12 +706,20 @@ func _refresh_parts() -> void:
 	if keys.is_empty():
 		return
 	for i in mini(REWALK_PER_SCAN, keys.size()):
-		_forget_parts(keys[(_rewalk_at + i) % keys.size()])
+		_forget_parts(keys[(_rewalk_at + i) % keys.size()], true)
 	_rewalk_at = (_rewalk_at + REWALK_PER_SCAN) % maxi(1, keys.size())
 
 
-func _forget_parts(key: Variant) -> void:
-	for d: Dictionary in [_parts, _ids, _slot, _fx, _walked, _players, _owned, _anim_on]:
+var _owned_due := {}   # guest: machines whose clips are to be looked through again
+
+# same: the machine stands, only its parts are listed anew. What its clips move stays theirs meanwhile.
+func _forget_parts(key: Variant, same := false) -> void:
+	for d: Dictionary in [_parts, _ids, _slot, _fx, _walked, _players]:
+		d.erase(key)
+	if same and _anim_on.has(key):
+		_owned_due[key] = true
+		return
+	for d: Dictionary in [_owned, _anim_on, _owned_due]:
 		d.erase(key)
 
 
@@ -827,6 +930,9 @@ func _guest_tick(delta: float) -> void:
 	# the game's machine setters and getters finish a running factory step, which must not
 	# happen in the middle of our update
 	mp.factory_join()
+	var stand: Node = mp.world_sync.sell_stand()
+	if stand != null:   # one just put up sells at once
+		_watch_guest_sales(stand)
 	var t := Time.get_ticks_usec()
 	_drain_poses()
 	t = _lap("drain_poses", t)
@@ -843,6 +949,11 @@ func _guest_tick(delta: float) -> void:
 		if is_instance_valid(silo) and silo.has_method("_tick_drive"):
 			silo.call("_tick_drive", delta)   # its motor's sound, from its own tick, which is off here
 	_play_rakes()
+	for sc in _list("scanners"):
+		if is_instance_valid(sc) and sc.is_inside_tree() and sc.has_method("_tick_scan_loop"):
+			var hums: bool = sc.is_scanning() and sc.power > 0.0
+			sc._scan_target = sc.SCAN_LOOP_DB if hums else sc.SCAN_LOOP_SILENT
+			sc._tick_scan_loop(delta)
 	t = _lap("smelters", t)
 	_tick_radar_marks(delta)
 	_no_local_key(delta)
@@ -863,6 +974,7 @@ func _guest_tick(delta: float) -> void:
 
 func _host_tick(delta: float) -> void:
 	_tick_rescan(delta)
+	_watch_masts()
 	var t := 0
 	_t += delta
 	# A pose tick is done in two halves, TICK/2 apart, each with half the time budget. The
@@ -917,6 +1029,62 @@ func _host_tick(delta: float) -> void:
 		t = Time.get_ticks_usec()
 		_feed_mouths()
 		_lap("mouths", t)
+	_sign_t += delta
+	if _sign_t >= SIGN_TICK:
+		_sign_t = 0.0
+		t = Time.get_ticks_usec()
+		_watch_signs()
+		_lap("signs", t)
+
+
+# The values a sign comes from go out twice a second, some of a far machine's only every FAR_EVERY_MS. When a sign
+# changes here or a smelter starts a new move, that machine does not wait for its turn.
+const SIGN_TICK := 0.05
+const SIGN_NEAR_EVERY := 2   # looks: near ones by halves, far ones by eighths
+const SIGN_FAR_EVERY := 8
+var _sign_turn := 0
+var _smelter_seen := {}   # host: key -> [its three clocks, how often one was set back]
+var _sign_t := 0.0
+var _signs := {}   # host: key -> [its sign, is it running]
+
+func _watch_signs() -> void:
+	var watchers := _watchers()
+	if watchers.is_empty():
+		return
+	mp.factory_join()
+	_sign_turn = (_sign_turn + 1) % SIGN_FAR_EVERY
+	var due := []
+	for key: String in _posed:
+		var n: Variant = _posed[key]
+		if not is_instance_valid(n) or not n.is_inside_tree() or not n.has_method("alert_reason"):
+			continue
+		var turn := posmod(_sign_turn - absi(key.hash()), SIGN_FAR_EVERY)
+		if turn % SIGN_NEAR_EVERY != 0 or not mp.near_any(n.global_position, watchers, RANGE if turn > 0 else FAR_RANGE):
+			continue
+		var now := [n.alert_reason(), n.is_running() if n.has_method("is_running") else false]
+		if _is_smelter(n):
+			now.append(_smelter_moves(key, n))
+		var was: Variant = _signs.get(key)
+		_signs[key] = now
+		if was != null and was != now:
+			due.append(key)
+			_waits_sent.erase(key)
+			_looked.erase(key)
+			_quiet.erase(key)
+			_far_sent.erase(key)
+	if not due.is_empty():
+		_send_fields(false, due)
+
+
+func _smelter_moves(key: String, n: Node) -> Array:
+	var at := [float(n.get("_load_clock")), float(n.get("_heat_clock")), float(n.get("_pour_clock"))]
+	var was: Array = _smelter_seen.get(key, [at, 0])
+	var back := int(was[1])
+	for i in 3:
+		if at[i] < was[0][i] - 0.01:
+			back += 1
+	_smelter_seen[key] = [at, back]
+	return [back, at[0] >= 0.0, at[1] >= 0.0, n.get("_casting_metal"), n.get("_held_out")]
 
 
 func _watchers() -> Array:
@@ -1442,6 +1610,8 @@ func _send_fields_inner(only_settings: bool, keys: Array) -> void:
 			if not _can_send(v):
 				continue
 			if not was.has(f) or not _equal(was[f], v):
+				if f == "tier_index" and mp.is_host and _same_machine(key, n) and was.has(f):
+					_note_tier(key, n, 1)
 				if only_settings and was.has(f) and f != "_jam" \
 				and Time.get_ticks_msec() - int(_guest_edit_at.get(key, -100000)) > 1500:
 					mp.trace.act("ev=press m=%s f=%s" % [_mid(key), f])
@@ -1463,6 +1633,7 @@ func _send_fields_inner(only_settings: bool, keys: Array) -> void:
 
 
 func _send_field_batch(batch: Dictionary) -> void:
+	_rows_first(batch)
 	if batch.is_empty():
 		return
 	var p: Array = mp.pack(batch)
@@ -1656,6 +1827,10 @@ func _apply_fields_of(host_key: String, diff: Dictionary) -> void:
 		var same := _equal(_get_field(n, f), v)
 		if settings.has(f):
 			var mine: Variant = ours.get(f)   # [value, msec]
+			if f == "sections" and same and mine == null and had and not _equal(before, v) and n.has_method("mast_parts"):
+				_even_masts(known.get("paid_extra"), n.paid_extra)   # pressed here too, and the host never hears of it
+			if f == "tier_index" and _same_machine(key, n) and same and mine == null and had and not _equal(before, v):
+				_even_tier(n, known.get("paid_cost"), known.get(PARTS))
 			if mine == null:
 				# the host only repeats itself, but the player has changed this here and the edit
 				# tick has not sent it yet. Not the jam meter, which runs down on its own.
@@ -1749,14 +1924,13 @@ func _drive_clock(n: Node, group: int, at: float, rate: float) -> void:
 
 
 # What the machine's own tick would have moved on since the last word from the host, and its own
-# drawing code for what it shows (the pot, the stream, the ingot). Only near this player.
+# drawing code for what it shows (the pot, the stream, the ingot), that only near this player.
 func _present_smelters(delta: float) -> void:
 	var here := _own_spot()
 	if here == Vector3.INF:
 		return
 	for n in _list("pelletizers"):
-		if not _is_smelter(n) or not n.is_inside_tree() \
-		or here.distance_squared_to(n.global_position) > PRESENT_NEAR * PRESENT_NEAR:
+		if not _is_smelter(n) or not n.is_inside_tree():
 			continue
 		var load_at := float(n.get("_load_clock"))
 		if load_at >= 0.0:
@@ -1766,6 +1940,8 @@ func _present_smelters(delta: float) -> void:
 			n.set("_heat_clock", heat_at + delta * float(n.get("_heat_rate")))
 		if str(n.get("_casting_metal")) != "":
 			n.set("_pour_clock", float(n.get("_pour_clock")) + delta * float(n.get("_cast_rate")))
+		if here.distance_squared_to(n.global_position) > PRESENT_NEAR * PRESENT_NEAR:
+			continue
 		# off the core nobody else lets its furnace roar or wakes its smoke and metal after a pause
 		if n.has_method("_tick_roar"):
 			n.call("_tick_roar", delta)
@@ -1800,6 +1976,31 @@ func _redraw(key: String) -> void:
 	for i in ps.size():
 		if is_instance_valid(ps[i]) and ps[i].speed_scale != speeds[i]:
 			ps[i].speed_scale = speeds[i]
+
+
+# Guest: a machine we have just put up, with the settings that went out in its row. The host's first word about it takes
+# seconds, and what the player sets until then would not count as a change.
+func note_new(rows: Array) -> void:
+	if mp.is_host or rows.is_empty():
+		return
+	_rescan()
+	var spots := {}
+	for d in rows:
+		for v in [d.get("a"), d.get("position"), d.get("xform")] + (d["p"].values() if d.get("p") is Dictionary else []):   # a fixture's place is in "p"
+			if v is Transform3D:
+				v = v.origin
+			if v is Vector3:
+				spots[mp.world_sync._qv(v)] = true
+	for key in _nodes:
+		var n: Variant = _nodes[key]
+		if _theirs.has(key) or not is_instance_valid(n) or not spots.has(mp.world_sync._qv(_pos_of(n))):
+			continue
+		var known := {}
+		for f in _settings_of(_group.get(key, "")):
+			var v: Variant = n.get("switched_off") if f == "_off" and "switched_off" in n else _get_field(n, f)
+			if v != null:
+				known[f] = _copy(v)
+		_theirs[key] = known
 
 
 # Guest: anything in SETTINGS that no longer matches what the host last told us is something
@@ -1860,8 +2061,17 @@ func _send_edits() -> void:
 
 func _send_edit_batch(batch: Dictionary) -> void:
 	if not batch.is_empty():
+		_rows_first(batch)
 		mp.to_host(&"_rx_machine_edit", [batch])
 		_press_marks(batch, "")
+
+
+# What the game turns or shifts where it stands (a belt hanger) goes out as a new row as well, and that one has to be
+# there first: with the setting there already, the old row would not be found any more. And where belts at a T-junction
+# have changed its arms, the word about what fell off it goes with their rows.
+func _rows_first(batch: Dictionary) -> void:
+	if batch.values().any(func(diff: Variant) -> bool: return diff is Dictionary and (diff.has("_p") or diff.has("entry") or diff.has("out_lane"))):
+		mp.world_sync.flush_builds_now()
 
 
 # Guest: the rake panel's Back/Forward only sets _drive_left on our stopped copy. Hand each
@@ -1972,11 +2182,8 @@ func _feed_mouths() -> void:
 		var n: Variant = _mouthed[key]
 		if not is_instance_valid(n) or not n.is_inside_tree() or not _near(n.global_position, watchers):
 			continue
-		for mouth in _mouths_of[n.get_script()]:
-			var a: Variant = n.get(mouth)
-			# an Area3D, or the game's own LooseVolume (silo, smelter), which is none but works alike
-			if not is_instance_valid(a) or not (a is Node3D) or not a.is_inside_tree() \
-			or not a.has_method("get_overlapping_bodies"):
+		for a in mp.world_sync.mouths_of(n, _mouths_of[n.get_script()]):
+			if not a.is_inside_tree():
 				continue
 			if not joined and not (a is Area3D):
 				joined = true
@@ -2010,11 +2217,97 @@ func _retube(n: Node) -> void:
 		n.call("_wake")
 
 
+# Two pressed for the same mast at once: it stands once, and only one of them pays for it or is paid back.
+const MASTS_MS := 1500
+var _masts := {}   # host: key -> [sections, msec they changed, the parts paid for them, and before that, who has been evened out]
+
+func _settle_masts(key: String, c: Node, from: int) -> void:
+	_watch_masts()
+	var m: Array = _masts.get(key, [0, -MASTS_MS, {}, {}, []])
+	if Time.get_ticks_msec() - int(m[1]) > MASTS_MS or from in m[4]:
+		return
+	_even_masts(m[3], m[2])
+	m[4].append(from)
+
+
+# What one press took or gave back, the other way round. The masts a crane was built with give nothing back.
+func _even_masts(before: Variant, now: Dictionary) -> void:
+	if not before is Dictionary:
+		return
+	for id in before.merged(now):
+		var more := int(now.get(id, 0)) - int(before.get(id, 0))
+		if more > 0:
+			GameState.depot_refund({id: more})
+		elif more < 0:
+			mp.world_sync.take_parts({id: -more})
+
+
+func _watch_masts() -> void:
+	for c in _list("skyline_cranes"):
+		if not is_instance_valid(c) or not c.is_inside_tree():
+			continue
+		var key := _key("skyline_cranes", c)
+		var was: Array = _masts.get(key, [])
+		if was.is_empty():
+			_masts[key] = [c.sections, -MASTS_MS, c.paid_extra.duplicate(), {}, []]
+		elif was[0] != c.sections:
+			_masts[key] = [c.sections, Time.get_ticks_msec(), c.paid_extra.duplicate(), was[2], []]
+
+
+# The same for an upgrade: it is a model better once.
+var _tier_up := {}   # host: key -> [msec, its price before, the parts in it before, who has paid]
+
+func _even_tier(n: Node, cost: Variant, parts: Variant) -> void:
+	if (cost is float or cost is int) and n.get("paid_cost") != null and float(n.paid_cost) > float(cost) and float(cost) >= 0.0:
+		mp.world_sync._give_back(float(n.paid_cost) - float(cost))
+	if parts is Dictionary:
+		var now: Dictionary = _get_field(n, PARTS)
+		var more := {}
+		for id in now:
+			if int(now[id]) > int(parts.get(id, 0)):
+				more[id] = int(now[id]) - int(parts.get(id, 0))
+		if not more.is_empty():
+			GameState.depot_refund(more)
+
+
+# Another one can stand on the spot by now: a bigger model set down there is no upgrade.
+var _tier_of := {}   # key -> instance id of the machine whose model we last heard or said
+
+func _same_machine(key: String, n: Node) -> bool:
+	var was: Variant = _tier_of.get(key)
+	_tier_of[key] = n.get_instance_id()
+	return was == n.get_instance_id()
+
+
+func _settle_tier(key: String, n: Node, tier: int, from: int) -> void:
+	if not _same_machine(key, n):
+		_tier_up.erase(key)
+		return
+	var said: Dictionary = _vals.get(key, {})
+	if said.has("tier_index") and int(said["tier_index"]) != int(n.tier_index):   # ours, not sent yet
+		_note_tier(key, n, 1)
+	if tier != int(n.tier_index):
+		_note_tier(key, n, from)
+		return
+	var e: Array = _tier_up.get(key, [])
+	if not e.is_empty() and Time.get_ticks_msec() - e[0] < MASTS_MS and not from in e[3]:
+		e[3].append(from)
+		_even_tier(n, e[1], e[2])
+
+
+func _note_tier(key: String, n: Node, who: int) -> void:
+	var said: Dictionary = _vals.get(key, {}) if who == 1 else {"paid_cost": n.get("paid_cost"), PARTS: _get_field(n, PARTS).duplicate()}
+	_tier_up[key] = [Time.get_ticks_msec(), said.get("paid_cost"), said.get(PARTS), [who]]
+
+
 # Host: a guest worked a panel. The machine is ours to run, so apply it here.
+var _edits_of := 0   # host: whose settings we are taking over
+
 func on_edit(from: int, batch: Dictionary) -> void:
 	if not mp.is_host or not mp.players.has(from):
 		return
 	mp.factory_join()
+	_edits_of = from
 	_press_marks(batch, " by=guest")
 	var echo := {}
 	for guest_key in batch:
@@ -2027,6 +2320,10 @@ func on_edit(from: int, batch: Dictionary) -> void:
 		var was: Dictionary = _vals.get(key, {})
 		_guest_edit_at[key] = Time.get_ticks_msec()
 		var aimed_now := false
+		if diff.has("sections") and n.has_method("mast_parts") and int(diff["sections"]) == int(n.sections):
+			_settle_masts(key, n, from)
+		if diff.has("tier_index") and "tier_index" in n:
+			_settle_tier(key, n, int(diff["tier_index"]), from)
 		for f: String in diff:
 			# only ever the settings: a guest does not get to set our stock
 			if names.has(f):
@@ -2320,6 +2617,13 @@ func _get_field(n: Node, f: String) -> Variant:
 		return null   # an action, never a value to compare (see _send_drives)
 	if f == "_links":
 		return n.call("links_to_save") if n.has_method("links_to_save") and n.has_method("load_links") else null
+	if f == PARTS:
+		# without a mark: what a machine of this model takes
+		if n.has_meta(&"paid_parts") or not "tier_index" in n or not builds.has_method("paid_parts_of"):
+			return n.get_meta(&"paid_parts", {})
+		return builds.paid_parts_of(n)
+	if f == LEGS:
+		return n.get_meta(&"legs_out", []) if n.has_meta(&"machine_legs") or n.has_meta(&"legs_out") else null
 	if f == "_jam":
 		var sj: Variant = n.get("scrap_jam")
 		if not (sj is Object) or not sj.has_method("to_dict"):
@@ -2337,6 +2641,8 @@ func _apply_wires(n: Node, f: String, v: Variant) -> void:
 		return
 	var cuts: bool = f == "cuts_at"
 	var was: Array = n.get(f).duplicate()
+	var routes: Variant = n.get("wall_routes")   # joining and cutting drops them
+	routes = routes.duplicate(true) if routes is Array else null
 	for at in v:
 		if not was.has(at):
 			var other := _pole_at(at)
@@ -2345,10 +2651,37 @@ func _apply_wires(n: Node, f: String, v: Variant) -> void:
 	for at in was:
 		if not v.has(at):
 			var other := _pole_at(at)
-			if other != null:
-				builds.call("join_poles" if cuts else "cut_poles", n, other)
+			if other == null:
+				continue
+			if cuts:
+				builds.call("join_poles", n, other)
+			elif not other.links_at.any(func(p: Vector3) -> bool: return p.distance_to(n.global_position) < 0.05):
+				# Not cut_poles: that marks the two as cut apart, and here a pole between them can have gone. Where
+				# somebody has cut it, cuts_at says so.
+				n.call("unlink", other)
+				other.call("unlink", n)
+				builds.call("_rewire_now")
+			else:
+				# laid anew from the other end: that one has the cable now, nobody cut it
+				n.call("unlink", other)
+				if not other.strung_to(n):
+					var there: Array = other.links_at.duplicate()
+					var span: Array[PowerPole] = [n]
+					other.add_links(span)
+					other.links_at.assign(there)
+				builds.call("_rewire_now")
 	# word for word the host's, or a guest would take the difference for an edit
 	n.get(f).assign(v)
+	if routes is Array and n.get("wall_routes") != routes:
+		_apply_routes(n, routes if cuts else routes.filter(func(r: Dictionary) -> bool: return v.has(r["at"])))
+
+
+# How a cable laid along a wall runs from this outlet. Without it the game takes the straight line, through the wall.
+func _apply_routes(n: Node, v: Variant) -> void:
+	if not v is Array or not n.has_method("valid_wall_route_row"):
+		return
+	n.wall_routes.assign(v.filter(func(r: Variant) -> bool: return n.valid_wall_route_row(r)))
+	(n.get_script() as Script).set("wall_route_revision", int(n.get("wall_route_revision")) + 1)
 
 
 func _pole_at(at: Variant) -> Node:
@@ -2379,10 +2712,23 @@ func _apply_marks(n: Node, v: Variant) -> void:
 		if not have.is_empty():
 			n.call("clear_marks")
 		return
-	var data: Variant = n.call("tier_data")
+	var data: Dictionary = n.call("tier_data")
+	var fired := int(n.get("_fired_tier")) if "_fired_tier" in n else -1
+	if fired >= 0 and fired < Cfg.RADAR_TIERS.size():
+		data = Cfg.RADAR_TIERS[fired]
 	for index in v:
-		if not have.has(int(index)):
-			n.call("_add_mark", int(index), data, n.call("_body_of", int(index)))
+		if have.has(int(index)):
+			continue
+		var body: Variant = n.call("_body_of", int(index))
+		var ride := {}
+		if body == null and bool(data.get("packed", false)):
+			body = n.call("_block_of", int(index))
+			for r in n.call("riding_in_yard") if body == null else []:
+				if int(r.get("index", -1)) == int(index):
+					ride = r
+		if body == null and ride.is_empty() and (int(index) >= GameState.needle_taken.size() or GameState.needle_taken[int(index)] != 0):
+			continue   # it is not here yet: the host says it again
+		n.call("_add_mark", int(index), data, body, ride)
 
 
 # A guest's hatch is stopped and its count is the host's. Hay a guest's vac puts in goes to the
@@ -2462,7 +2808,9 @@ func _feed_generators(delta: float) -> void:
 	for g in grid.call("machines"):
 		if not is_instance_valid(g) or not g.has_method("deliverable_kw") or not ("made_kw" in g):
 			continue
-		# its panel's "not enough fuel is coming": the game counts that in the look _no_fuel_watch (mp_world) stops
+		if g.has_meta("mp_burning") and g.has_method("_run_loop_db"):
+			g._loop_target = g._run_loop_db() if g.get_meta("mp_burning") else g.RUN_LOOP_SILENT
+		# its panel's "not enough fuel is coming": the game counts that in the look _no_slow_look (mp_world) stops
 		if "_fuel_short_for" in g:
 			var drains: bool = not bool(g.get("switched_off")) and not g.is_full() \
 				and float(g.get("arriving")) < float(g.burning_strands()) * 0.9
@@ -2511,6 +2859,8 @@ func _apply_jam(n: Node, v: Variant) -> void:
 
 # Through the machine's own setter when it has one: several repaint lamps or dials from there.
 func _apply_field(n: Node, f: String, v: Variant) -> void:
+	if f == "legs_out" and f in n:
+		n.set_meta("mp_legs", n.legs_out.hash())   # as it is drawn, see _after_fields
 	if ROW_FIELDS.has(f):
 		var loader: String = ROW_FIELDS[f][1]
 		if (v is Array or v is PackedInt32Array) and n.has_method(loader):
@@ -2546,6 +2896,44 @@ func _apply_field(n: Node, f: String, v: Variant) -> void:
 			if n.has_method("_show_fill"):
 				n.call("_show_fill")
 		return
+	if f == "wall_routes":
+		_apply_routes(n, v)
+		return
+	if f == PARTS:
+		if v is Dictionary and not v.is_empty() and builds.has_method("set_paid_parts"):
+			builds.set_paid_parts(n, v)
+		return
+	if f == "glass_spot":
+		n.set(f, v)
+		if n.is_inside_tree() and n.has_method("_lay"):
+			n.call("_lay")
+		return
+	if f == "segments" and n.has_method("set_shape"):
+		n.call("set_shape", int(v))
+		return
+	if f == "paint" and n is Conveyor and builds.has_method("paint_bends"):
+		for k in builds.paint_bends(n):   # the bend at its end is painted with it
+			k.set("paint", v)
+			if k.has_method("repaint"):
+				k.call("repaint")
+	if f == LEGS:
+		if not v is Array:
+			return
+		if v.is_empty():
+			n.remove_meta(&"legs_out")
+		else:
+			n.set_meta(&"legs_out", v.duplicate())
+		for m in ["refresh_supports", "_build_stub_legs"]:
+			if n.has_method(m):
+				n.call_deferred(m)
+				break
+		if "legs_stamp" in builds:
+			builds.legs_stamp += 1
+		return
+	# its setters switch every lamp on the line, and whoever pressed has sent those
+	if n.has_method("lamps_lit") and n.has_method("dusk_dawn"):
+		n.set(f, v)
+		return
 	if f == "_drive":
 		# a guest pressed Back/Forward: drive ours, checked by our own build tool like a press
 		# here; the yard's change then carries it to everyone
@@ -2561,7 +2949,10 @@ func _apply_field(n: Node, f: String, v: Variant) -> void:
 		v = _unrle(v["rle"])
 	if f == "_p":
 		if v is Dictionary and n.has_method("apply_params"):
+			var paid: Variant = n.get("paid_cost")   # it takes today's price
 			n.call("apply_params", v)
+			if paid != null:
+				n.set("paid_cost", paid)
 			if n.has_method("rebuild"):
 				n.call("rebuild")
 		return
@@ -2574,6 +2965,9 @@ func _apply_field(n: Node, f: String, v: Variant) -> void:
 	if f == "tier_index" and n.has_method("set_tier"):
 		if int(n.get(f)) != int(v):
 			n.call("set_tier", int(v))
+			var coat: Variant = builds.get("machine_paint")
+			if coat is Object and coat.has_method("reapply"):
+				coat.call("reapply", n)   # it comes in its factory colours
 		return
 	if f == "closed_lane" and n.has_method("set_closed"):
 		if int(n.get(f)) != int(v):
@@ -2609,12 +3003,21 @@ func _apply_field(n: Node, f: String, v: Variant) -> void:
 	# the game's set_t_by_hand the runs at its mouths are refitted and the joints worked out again.
 	if (f == "entry" and n.has_method("set_entry")) or (f == "out_lane" and n.has_method("set_out")):
 		if int(n.get(f)) != int(v):
-			n.call("set_entry" if f == "entry" else "set_out", int(v))
-			if is_instance_valid(builds):
-				if n.has_method("ports") and builds.has_method("refit_runs_at"):
-					builds.call("refit_runs_at", n.call("ports"))
-				if builds.has_method("rebuild_junctions"):
-					builds.call("rebuild_junctions")
+			# what has no place on the new way out falls down where it was set, not here once more
+			var turn := func() -> void:
+				n.call("set_entry" if f == "entry" else "set_out", int(v))
+				if is_instance_valid(builds):
+					if n.has_method("ports") and builds.has_method("refit_runs_at"):
+						builds.call("refit_runs_at", n.call("ports"))
+					if builds.has_method("rebuild_junctions"):
+						builds.call("rebuild_junctions")
+			if mp.is_host:
+				mp.world_sync.set_junction(turn, _edits_of)
+			else:
+				mp.world_sync._without_spill(turn)
+				mp.world_sync._note_said()   # laid anew, but not by our player
+			if not mp.is_host and mp.world_sync.belts_sync != null:
+				mp.world_sync.belts_sync.hold_new()
 		return
 	# A compact splitter's door filters. set_filter() also drops the door it already picked for
 	# the waiting item; on a guest it would hold the feeder belt, so only the tags are redrawn.
@@ -2669,9 +3072,17 @@ func _apply_field(n: Node, f: String, v: Variant) -> void:
 	if (f == "links_at" or f == "cuts_at") and n is PowerPole:
 		_apply_wires(n, f, v)
 		return
+	if f == "sections" and n.has_method("climb"):
+		_raise_masts(n, int(v))
+		return
 	# set_power is what the power grid feeds it through, this is its launch strength
 	if f == "power" and n is TubeLauncher:
 		n.set(f, v)
+		return
+	# a gate: on a guest at once, the host's belts say what gets through
+	if f == "shut" and n.has_method("set_shut"):
+		if bool(n.get("shut")) != bool(v):
+			n.call("set_shut", bool(v), not mp.is_host)
 		return
 	# a guest pressed the radar's button: the host's radar goes off
 	if f == "phase" and n is NeedleRadar and mp.is_host:
@@ -2700,6 +3111,21 @@ func _apply_field(n: Node, f: String, v: Variant) -> void:
 		n.set(f, v)
 	if mp.is_host:
 		_after_filter(n, f)
+		if (f == "discharge_rate" or f == "resume_rate") and n.has_method("_core_push"):
+			n.call("_core_push")   # a silo's core has a rate of its own
+
+
+# What the crane's climb() and lower() do, but for the parts it takes and gives back: whoever pressed did that. A
+# guest's claw comes with the host's next word (mp_rigs.gd).
+func _raise_masts(c: Node, to: int) -> void:
+	var by := float(to - int(c.sections)) * float(c.rig().SECTION_HEIGHT)
+	c.sections = to
+	c.rig().set_layout(to, c.span, c.rail_from, c.rail_to)
+	c._fit_bodies()
+	for pose: Dictionary in ([c._at, c._from, c._to] if mp.is_host else []):
+		if pose.has("drop"):
+			pose["drop"] = maxf(float(pose["drop"]) + by, 0.0)
+	c._refresh_towers()
 
 
 # Host: filters the game sets with two-value setters, so a guest's change lands raw above. What
@@ -2707,6 +3133,7 @@ func _apply_field(n: Node, f: String, v: Variant) -> void:
 # forgets the spots it had marked as done, an arm looks again at once.
 func _after_filter(n: Node, f: String) -> void:
 	if f == "emptying_kinds" and n.has_method("_sync_parks"):
+		_attend(n, true)
 		n.call("_sync_parks")
 	elif f == "takes" and "_covered" in n:
 		var cov: Variant = n.get("_covered")
@@ -2734,7 +3161,10 @@ func _fx_of(key: String) -> Array:
 	if _fx.has(key):
 		return _fx[key]
 	var out: Array = []
+	var glows := false
 	for part in _parts_of(key):
+		if is_instance_valid(part) and part is GeometryInstance3D and _is_build_glow(part.material_override):
+			glows = true   # still being put up: its own look comes later
 		# the game frees some parts of its own (markers, rings) while it runs
 		if not is_instance_valid(part):
 			out.append(null)
@@ -2749,7 +3179,8 @@ func _fx_of(key: String) -> Array:
 				entry["mat"] = mat
 				entry["names"] = names
 		out.append(entry if not entry.is_empty() else null)
-	_fx[key] = out
+	if not glows:
+		_fx[key] = out
 	return out
 
 
@@ -2903,14 +3334,16 @@ func on_fx(key: String, ids: PackedInt32Array, vals: PackedFloat32Array) -> void
 # A machine's shader material is often the mesh's own, shared by every copy of that machine.
 # Give the part its own copy the first time we write to it.
 const OWN_MAX := 800        # copies at most: a glow not matching is better than no picture
-var _own_count := 0
+var _own_copies: Array = []   # instance ids; machines taken down take theirs along
 
 func _own_material(key: String, at: int, d: Dictionary) -> ShaderMaterial:
 	var mat: ShaderMaterial = d["mat"]
 	if mat.has_meta("mp_own") or _is_build_glow(mat):
 		return mat
-	if _own_count >= OWN_MAX:
-		return null
+	if _own_copies.size() >= OWN_MAX:
+		_own_copies = _own_copies.filter(func(id: int) -> bool: return is_instance_id_valid(id))
+		if _own_copies.size() >= OWN_MAX:
+			return null
 	var part: Variant = _parts_of(key)[at]
 	if not is_instance_valid(part) or not (part is GeometryInstance3D):
 		return mat
@@ -2923,7 +3356,7 @@ func _own_material(key: String, at: int, d: Dictionary) -> ShaderMaterial:
 	else:
 		return mat
 	d["mat"] = own
-	_own_count += 1
+	_own_copies.append(own.get_instance_id())
 	return own
 
 
@@ -3200,8 +3633,8 @@ func _note_left(key: String, n: Node, at: float, left: int) -> void:
 		_play_part(n, 1)
 
 
-# A rake plays these at three frames of its stroke, in its own tick. The clip runs here as well.
-const RAKE_SOUNDS := {"F_BITE": "rake_clack", "F_RELEASE": "rake_throw"}
+# A rake plays these at two frames of its stroke, in its own tick. The clip runs here as well. Its throw comes from the
+# host (mp_sounds.gd).
 var _rake_at := {}
 
 func _play_rakes() -> void:
@@ -3209,7 +3642,10 @@ func _play_rakes() -> void:
 		if not is_instance_valid(n) or not n.is_inside_tree():
 			continue
 		var ps := _players_of(_key("piston_rakes", n))
-		if ps.is_empty() or not is_instance_valid(ps[0]) or not ps[0].is_playing():
+		var strokes: bool = not ps.is_empty() and is_instance_valid(ps[0]) and ps[0].is_playing()
+		if n.has_method("_set_engine"):
+			n._set_engine(strokes and n.power > 0.0)
+		if not strokes:
 			continue
 		var id: int = n.get_instance_id()
 		var frame: float = ps[0].current_animation_position * _const_of(n, "CLIP_FPS", 30.0)
@@ -3219,10 +3655,9 @@ func _play_rakes() -> void:
 		if anew:
 			was = -1.0
 			Audio.play_3d("rake_chunk", n.global_position)
-		for at: String in RAKE_SOUNDS:
-			var due := _const_of(n, at, INF)
-			if was < due and frame >= due and (at == "F_BITE" or float(n.get("_thrown_total")) > 0.0):
-				Audio.play_3d(RAKE_SOUNDS[at], n.global_position)
+		var bite := _const_of(n, "F_BITE", INF)
+		if was < bite and frame >= bite:
+			Audio.play_3d("rake_clack", n.global_position)
 
 
 func _watch_catches(n: Node) -> void:
@@ -3237,6 +3672,10 @@ func _const_of(n: Node, name: String, otherwise: float) -> float:
 
 func _is_panel_press(n: Node) -> bool:
 	return _kind_of(n) == "panel_press"
+
+
+func _is_far_press(key: String) -> bool:
+	return _group.get(key, "") == "papers" and is_instance_valid(_nodes.get(key)) and _is_panel_press(_nodes[key])
 
 
 func _set_bales(n: Node, list: Array) -> void:
@@ -3265,7 +3704,8 @@ func _run_cycles() -> void:
 				continue
 		_cues_due.erase(key)
 	for key in _cycle_at:
-		if _cycle_at[key][0][0] >= 0.0 and _cycle_at[key][0][1] > 0.0 and _near_us(key):
+		# a panel press far away too: its sign hangs on when the panel leaves
+		if _cycle_at[key][0][0] >= 0.0 and _cycle_at[key][0][1] > 0.0 and (_near_us(key) or _is_far_press(key)):
 			_put_cycle(key)
 
 
@@ -3319,11 +3759,13 @@ func _physics_process(_delta: float) -> void:
 func _mend_info() -> void:
 	for key in _cycle_at:
 		var row: PackedFloat32Array = _cycle_at[key][0]
-		if row[0] == CYCLE_FEEDS and _near_us(key) and _runs_on_core(_nodes[key]):
-			_mend(_nodes[key], "IN_FEED", clampf(_into(row, _one_way() + _since_word(key)), 0.0, FEED_SHOWN_S))
+		var n: Variant = _nodes.get(key)
+		if not is_instance_valid(n):
+			continue
+		if row[0] == CYCLE_FEEDS and _runs_on_core(n):
+			_mend(n, "IN_FEED", clampf(_into(row, _one_way() + _since_word(key)), 0.0, FEED_SHOWN_S))
 		elif row[0] >= 0.0 and row[1] == 0.0 and row[2] > 0.0:
-			var n: Variant = _nodes.get(key)
-			if is_instance_valid(n) and _runs_on_core(n) and row[0] > _release_time(n, row[4]) - CYCLE_HELD_S:
+			if _runs_on_core(n) and row[0] > _release_time(n, row[4]) - CYCLE_HELD_S:
 				_mend(n, "IN_STATUS", int(n._ci(_core_no("IN_STATUS"))) | _core_no("ST_HOLDING"))
 	var bit := _core_no("ST_RUNNING")
 	for g in _list("generators"):
@@ -3348,7 +3790,7 @@ func _since_word(key: String) -> float:
 const WAITS := {"starved_for": "PK_STARVED", "blocked_for": "PK_BLOCKED"}
 const WAIT_DRIFT_S := 0.3
 const WAIT_STILL_MS := 400
-const WAIT_TICK := 0.1
+const WAIT_TICK := 0.05
 var _waits_seen := {}   # host: key -> per timer [value, msec it last changed]
 var _waits_sent := {}   # host: key -> [msec, the row sent, a word that may be lost]
 var _waits_at := {}     # guest: key -> [the host's row, msec it came, host ms]: [starved, blocked, does the first run, the second]
@@ -3439,9 +3881,11 @@ func _apply_anims(key: String, state: Array) -> void:
 	var ps := _players_of(key)
 	if ps.is_empty():
 		return
-	if not _anim_on.has(key):
+	if not _anim_on.has(key) or _owned_due.erase(key):
 		_anim_on[key] = true
 		_owned[key] = _owned_parts(key, ps)
+		for id in _owned[key]:
+			_pbuf.get(key, {}).erase(id)
 	var lead := _one_way()
 	var told := {}
 	for j in range(0, state.size() - 3, 4):
@@ -3615,9 +4059,10 @@ func _queue_claw(key: String, t: float, c: int) -> void:
 func _play_claws() -> void:
 	if _claw_due.is_empty() and _claw_on.is_empty():
 		return
-	var rt := _host_ms() - _pose_off - SHOW_BEHIND_MS
+	var now_there := _host_ms() - _pose_off
 	for key in _claw_due.keys():
 		var list: Array = _claw_due[key]
+		var rt := now_there - float(_behind.get(key, SHOW_BEHIND_MS))   # with its arm
 		var c := -1
 		while not list.is_empty() and list[0][0] <= rt:
 			var e: Array = list.pop_front()
@@ -3882,8 +4327,9 @@ func _grow_guest_sack(n: Node, v: Array, settled: bool) -> void:
 
 # Guest: hay is sold on the host only (mp_strands hands it over), yet our stand now and then
 # sells hay that reached it too, and that would be paid twice. Such a sale is taken back at
-# once, before the next state delta: money, money earned, hay sold and the market's count.
-# Items sold here (no strands) stay.
+# once, before the next state delta: money, money earned, debt and hay sold.
+# It sells what the host's belts bring as well, and an item of ours goes to the host (mp_props _sold_at_stand):
+# so nothing it pays for is a sale of its own.
 var _guest_sales_watched := {}  # guest: stand instance id -> true
 var guest_sales_undone := 0      # counter (tests)
 var guest_hay_paid_out := 0.0
@@ -3895,32 +4341,40 @@ func _watch_guest_sales(s: Node) -> void:
 	_guest_sales_watched[id] = true
 	_guest_popups[id] = _tween_ids(s)
 	s.connect("sold", _on_guest_stand_sold.bind(s))
+	if not GameState.hay_sold_changed.is_connected(_on_sale_booked):
+		GameState.hay_sold_changed.connect(_on_sale_booked)
+
+
+# In a sale this comes right before a part of it goes into the debt.
+var _debt_was := 0.0
+
+func _on_sale_booked(_sold: float) -> void:
+	_debt_was = GameState.debt
 
 
 func _on_guest_stand_sold(strands: Variant, amount: Variant, s: Node) -> void:
 	if mp.is_host or not mp.active():
 		return
-	var ts: Node = mp.world_sync.tables_sync
-	if float(strands) <= 0.0:
-		# an item: a real sale here, the market may count it at once
-		if is_instance_valid(ts):
-			ts.release_market_hold()
-		_note_popups(s)
-		return
 	var a := float(amount)
+	var paid_off := maxf(0.0, _debt_was - GameState.debt)
+	_debt_was = GameState.debt
 	GameState.money -= a
 	if "money_earned" in GameState:
-		GameState.money_earned -= a
+		GameState.money_earned -= a + paid_off
+	if paid_off > 0.0:
+		GameState.debt += paid_off
+		GameState.debt_changed.emit(GameState.debt)
 	if "hay_sold" in GameState:
 		GameState.hay_sold -= float(strands)
+	var log: Variant = GameState.get("_income_log")
+	if log is Array and not log.is_empty() and is_equal_approx(float(log.back().y), a + paid_off):
+		log.pop_back()
 	if GameState.has_signal("money_changed"):
 		GameState.money_changed.emit(GameState.money)
-	if is_instance_valid(ts):
-		ts.hold_market()  # the game may count the market after `sold`, even frames later
 	_hide_taken_back_popup(s)
 	guest_sales_undone += 1
 	guest_hay_paid_out += float(strands)
-	mp.trace.note_once("guest stand sale taken back (%s strands, $%s): the host sells the hay" % [strands, a])
+	mp.trace.note_once("guest stand sale taken back (%s strands, $%s): the host sells it" % [strands, a])
 
 
 # The stand shows its payout popup ("+$0.42") before it says `sold`: the one a taken-back sale

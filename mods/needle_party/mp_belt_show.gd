@@ -85,6 +85,7 @@ class Belt:
 	var straight := true
 	var basis0 := Basis()
 	var seq_last := PackedInt32Array()
+	var str_last := PackedInt32Array()
 	var trs := PackedInt32Array()   # row ids in transit past the end (rec.tr)
 
 
@@ -341,6 +342,9 @@ func _process(_d: float) -> void:
 	if table == null or not is_instance_valid(table):
 		_release_all()
 		return
+	if mp.in_ending():
+		set_active(false, null)   # the show takes the yard away and builds it up again: with the game's own rows
+		return
 	if _runs_started - _runs_done >= ERR_MAX:
 		_set_fault("frame errors")
 		return
@@ -351,7 +355,8 @@ func _process(_d: float) -> void:
 	_check(now_ms)
 	if not active or fault != "":
 		return
-	_frame_draw()
+	if not _frame_draw():   # an error in there ends it early
+		return
 	_runs_done += 1
 	var us := Time.get_ticks_usec() - t0
 	_cost[_cost_i % COST_N] = us
@@ -411,6 +416,9 @@ func _check(now_ms: int) -> void:
 				continue
 			var run: Variant = (path as Node).get("run")
 			if run == null or not is_instance_valid(run):
+				continue
+			# inside a tunnel or a covered belt the game draws nothing either
+			if not _no_screen and not _watched(run, _wd):
 				continue
 			b = _belt_new(pid, path, r)
 			b.kver = r.ver
@@ -608,6 +616,8 @@ func _watched(run: Object, lists: Array) -> bool:
 
 
 # the runs the game's drawers draw (the batch's list is _frame_runs in newer game builds)
+var _no_screen := DisplayServer.get_name() == "headless"   # the game's drawer lists no belt there
+
 func _run_lists() -> Array:
 	var out: Array = []
 	var inst: Variant = _batch.get("instance")
@@ -677,7 +687,7 @@ func _lvl_for(kind: int, d: float) -> int:
 	return maxi(n - 1, 0)
 
 
-func _frame_draw() -> void:
+func _frame_draw() -> bool:
 	var cam_ok := _cam()
 	var now := 0.0
 	if bs != null and is_instance_valid(bs) and bs.has_method("_sw_disp"):
@@ -739,6 +749,7 @@ func _frame_draw() -> void:
 			for p in g.np:
 				RenderingServer.multimesh_set_buffer(g.mms[p].get_rid(), _buf.slice(g.off[p], g.off[p] + span))
 	rows_written = nw
+	return true
 
 
 # The belts in view (the frustum's side planes with VIEW_SLACK + VIS_PAD room), by cells; made
@@ -940,6 +951,8 @@ func _chg_intake(all: bool) -> void:
 		var bi := b.bi
 		if (_bfl[bi] & F_CHG) != 0 or int(r.ver) == _bver[bi]:
 			continue
+		if bool(r.ok) and r.line != b.line:
+			_cull_data(b)   # turned round: its rows count from the other end from this word on
 		_bfl[bi] |= F_CHG
 		_wake(bi)
 
@@ -949,7 +962,7 @@ func _chg_intake(all: bool) -> void:
 func _rows_moved(bi: int) -> bool:
 	var r: Variant = _brec[bi]
 	var seq: PackedInt32Array = r.seq
-	return seq != _bobj[bi].seq_last or (r.tr as Array).size() != _btrn[bi]
+	return seq != _bobj[bi].seq_last or r.strands != _bobj[bi].str_last or (r.tr as Array).size() != _btrn[bi]
 
 
 # The rec's rows into ours: the list (rows in the same order), the step clock, every row's spot numbers.
@@ -958,8 +971,9 @@ func _take(bi: int, fl: int) -> int:
 	var b: Belt = _bobj[bi]
 	var r: Variant = _brec[bi]
 	var seq: PackedInt32Array = r.seq
-	if seq != b.seq_last:
+	if seq != b.seq_last or r.strands != b.str_last:
 		_sync_rows(b, r, seq)
+		b.str_last = r.strands
 	_bt0[bi] = r.t0
 	_buntil[bi] = float(r.until)
 	_bet[bi] = float(r.et)
@@ -1879,7 +1893,7 @@ func _resolve() -> String:
 	_hold = float(cm.get("HOLD", 1.0))
 	var bm: Dictionary = (_batch as Script).get_script_constant_map()
 	_cargo_r = float(bm.get("CARGO_RADIUS", 0.45))
-	_far_cut = float(bm.get("FAR_CUT", 0.6))
+	_far_cut = float(bm.get("FAR_CUT", 1.0))
 	return ""
 
 

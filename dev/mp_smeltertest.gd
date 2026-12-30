@@ -52,13 +52,26 @@ func _ready() -> void:
 	await meet("up", 150.0)
 	var ms: Node = mp.world_sync.machines_sync
 	if role == "host":
-		await sleep(3.0)
-		for key in ms._nodes:
-			if ms._is_smelter(ms._nodes[key]) and str(ms._nodes[key].get("_casting_metal")) != "":
-				smelter = ms._nodes[key]
-				w("key=%s=" % key)
+		var seen := {}
+		for i in 700:   # until one of them is really at work
+			if i >= 60 and seen.values().any(func(a: Array) -> bool: return a[0].size() > 5 or a[1].size() > 5):
 				break
-	await meet("picked")
+			await sleep(0.1)
+			mp.factory_join()
+			for key in ms._nodes:
+				if ms._is_smelter(ms._nodes[key]):
+					var a: Array = seen.get_or_add(key, [{}, {}])
+					for c in 2:
+						a[c][snappedf(ms._nodes[key].clock_position([0, 2][c]), 0.1)] = true
+		var best := 0
+		for key in seen:
+			var m: int = seen[key][0].size() + seen[key][1].size()
+			w("smelter %s moves %d %d" % [key, seen[key][0].size(), seen[key][1].size()])
+			if m > best:
+				best = m
+				smelter = ms._nodes[key]
+		if smelter: w("key=%s=" % ms._key("pelletizers", smelter))
+	await meet("picked", 90.0)
 	if role == "guest":
 		smelter = ms._nodes.get(ms._local_key(FileAccess.get_file_as_string(dir + "/smelter_host.txt").get_slice("key=", 1).get_slice("=", 0)))
 	if smelter == null:

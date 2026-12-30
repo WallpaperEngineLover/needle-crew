@@ -22,7 +22,7 @@ var _scene := 0   # a new world (a save loaded, a session joined) must not count
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	var cfg := ConfigFile.new()
-	if cfg.load(PATH) == OK:
+	if mp.load_cfg(cfg, PATH):
 		for key in totals:
 			totals[key] = maxf(0.0, float(cfg.get_value("career", key, 0.0)))
 
@@ -86,9 +86,8 @@ func _add(key: String, amount: float) -> void:
 func _write() -> void:
 	if not _dirty:
 		return
-	_dirty = false
 	_save_left = SAVE_SECS
 	var cfg := ConfigFile.new()
 	for key in totals:
 		cfg.set_value("career", key, totals[key])
-	cfg.save(PATH)
+	_dirty = not mp.save_cfg(cfg, PATH)
