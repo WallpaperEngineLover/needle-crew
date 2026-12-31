@@ -8,7 +8,7 @@ const VERSION := "1.0.12"  # NEEDLE CREW, based on NEEDLE PARTY 1.3.5; other ver
 # Raise whenever what travels between PCs changes, also between test builds of one version.
 # Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
 # older guest's _rx_hello lands on another method and the version check never runs.
-const PROTOCOL := 38
+const PROTOCOL := 39
 const WIRE_VERSION := "crew-" + VERSION + "p%d" % PROTOCOL
 const CREDIT := "NEEDLE CREW, based on NEEDLE PARTY by Luna and Lolfa"
 const MAX_PEERS := 8  # players in a session, host included (Steam counts the same way)
@@ -288,7 +288,7 @@ func _warn_other_mods() -> void:
 				others.append("%s (%s)" % [key.trim_prefix("autoload/"), path])
 	if not others.is_empty():
 		push_warning("[MPMod] other mods are loaded too: %s" % ", ".join(others))
-		ui.notify("Other mods loaded: %s. Run install.bat again to remove old multiplayer mods." % ", ".join(others))
+		ui.notify(t("other_mods") % ", ".join(others))
 
 
 # One line in the trace for a message that just arrived: which one, from whom
@@ -334,6 +334,7 @@ func _process(delta: float) -> void:
 	_screen_was = loads
 	if cs != _last_scene:
 		_last_scene = cs
+		_clear_dead_belts()
 		_on_scene_changed(cs)
 	_say_host_loads()
 	# the world left the tree before the game named a new scene: we run before our children
@@ -392,7 +393,7 @@ func _keep_yard_running() -> void:
 			_pause_saved = null
 			_note_own_settings()
 	# safety net: the menu paused the tree anyway
-	if want and get_tree().paused:
+	if want and get_tree().paused and not (world_sync != null and world_sync.stands_still()):
 		var now := Time.get_ticks_msec()
 		if not is_instance_valid(_pause_menu) and now >= _pause_look_at:
 			_pause_look_at = now + 1000
@@ -538,9 +539,21 @@ func _sound_on() -> void:
 		Audio.set_world_paused(false)
 
 
+# The game's own repair of that list, should anything freed be on it all the same.
+func _clear_dead_belts() -> void:
+	var belts: Variant = _game_class("BeltPath")   # by name: without it this script would not load, and no update either
+	if belts == null or not "_awake" in belts or not belts.has_method("_mend_awake_mirror"):
+		return
+	if belts._awake.any(func(p: Variant) -> bool: return not is_instance_valid(p)):
+		trace.note("belts of a yard that is gone were still on the game's list")
+		factory_join()
+		belts._mend_awake_mirror()
+
+
 func _on_scene_changed(cs: Node) -> void:
 	_stop_world_sync()
 	_stay_last.call_deferred()
+	_watch_the_end.call_deferred()
 	_world_watch = null
 	if _bail_after_load and is_world(cs):
 		_to_menu.call_deferred()
@@ -660,13 +673,26 @@ func _start_world_sync(world: Node) -> void:
 		_wait_less(1, Time.get_ticks_msec() - _load_began)
 
 
-# On quit Godot takes the tree down from the root's last child to the first. We must go before the
-# world, to undo our changes in it (straw copies, stopped machines, frozen puppets) while it is still
-# whole: the other way round a guest crashed on every quit.
+# Our frame comes after the yard's.
 func _stay_last() -> void:
 	var root := get_tree().root
 	if get_parent() == root and get_index() != root.get_child_count() - 1:
 		root.move_child(self, root.get_child_count() - 1)
+
+
+# On the way out of the game the node added last goes first, wherever it stands: this one goes before the yard, so that
+# our changes in it (straw copies, stopped machines, frozen puppets) are undone while it is still whole. And its belts
+# spill their loads as they leave: sent on, those would be sold a second time at the host.
+var _end_watch: Node = null
+
+func _watch_the_end() -> void:
+	if is_instance_valid(_end_watch):
+		_end_watch.tree_exiting.disconnect(_stop_world_sync)
+		_end_watch.queue_free()
+	_end_watch = Node.new()
+	_end_watch.name = "MPEndWatch"
+	_end_watch.tree_exiting.connect(_stop_world_sync)
+	get_tree().root.add_child(_end_watch)
 
 
 func _exit_tree() -> void:
@@ -1543,14 +1569,18 @@ func _rx_client_ready(world_no: int) -> void:
 		return  # a newer one is on its way
 	_wait_less(id, Time.get_ticks_msec() - int(_loading_since.get(id, Time.get_ticks_msec())))
 	_loading_since.erase(id)
-	players[id]["state"] = "world" if in_world() else "lobby"
+	var here: bool = world_sync != null and not world_sync.is_going()
+	players[id]["state"] = "world" if in_world() and here else "lobby"
 	_rx_players.rpc(players)
 	_rx_rules.rpc_id(id, host_rules())   # it has just gone back to those that came with the world
-	if world_sync != null:
+	if here:
 		# its new belt module knows no row's fields yet: forget that we already sent them
 		if is_instance_valid(world_sync.belts_sync):
 			world_sync.belts_sync.stream_ask(id, false)
-		world_sync.send_full_sync(id)
+		if world_sync._shaping() or world_sync._frozen:   # it waits for the new yard like the others
+			_rx_event.rpc_id(id, "load_comes", {})
+		else:
+			world_sync.send_full_sync(id)
 	ui.refresh()
 
 
@@ -1608,8 +1638,9 @@ func _known() -> bool:
 
 
 # And is it in the world we are in? What it did before a newer one reached it does not count.
+# Nor in one that is on its way out: a belt woken there stays on the game's list and crashes the next yard.
 func _in_step() -> bool:
-	return _known() and not (is_host and _loading_since.has(multiplayer.get_remote_sender_id()))
+	return _known() and not (world_sync != null and world_sync.is_going()) and not (is_host and _loading_since.has(multiplayer.get_remote_sender_id()))
 
 
 func _loading_world() -> bool:
@@ -1657,8 +1688,21 @@ func _wait_less(id: int, load_ms: int) -> void:
 		_wait_long(id, false)
 
 
+# Not with a pile that is half there. When it is in, everybody gets the yard (_on_pile_replaced): only if that has not
+# come about it is sent from here.
+func _send_when_shaped(id: int, no: int) -> void:
+	var ws := world_sync
+	while is_instance_valid(ws) and ws == world_sync and (ws._shaping() or ws._frozen):
+		await get_tree().process_frame
+	if is_instance_valid(ws) and ws == world_sync and is_host and players.has(id) and int(_world_no.get(id, 0)) == no:
+		send_world(id)
+
+
 func send_world(id: int) -> void:
-	if world_sync == null:
+	if world_sync == null or world_sync.is_going():   # everybody gets the next one
+		return
+	if world_sync._shaping() or world_sync._frozen:
+		_send_when_shaped(id, int(_world_no.get(id, 0)))
 		return
 	factory_join()
 	world_sync._drop_needles_of(id)   # its hands are empty after the load
@@ -1831,6 +1875,9 @@ func _enter_mp_world(payload: Dictionary) -> void:
 	_own_yard = false
 	_let_yard_go()
 	_sound_on()
+	if world_sync != null and world_sync._load_held != 0:   # the screen stays up
+		world_sync._load_held = 0
+		get_tree().paused = false
 	_stop_world_sync()
 	# Coming from a world (RESYNC, a new pile): the old one stays up while the new one loads. It must
 	# not be taken for the new one, or the sync starts on it and the new one never gets its items.
@@ -2652,12 +2699,12 @@ func _rx_full_sync(i: int, n: int, piece: PackedByteArray, raw_size: int) -> voi
 
 
 @rpc("any_peer", "call_remote", "reliable", 0)
-func _rx_new_pile_request(on_credit: bool) -> void:
-	if not _known():
+func _rx_new_pile_request(pay_now: bool) -> void:
+	if not _in_step():
 		return
 	_trace("new_pile_request")
 	if is_host and world_sync != null:
-		world_sync.host_new_pile_for_client(multiplayer.get_remote_sender_id(), on_credit)
+		world_sync.take_load(pay_now, multiplayer.get_remote_sender_id())
 
 
 # Host -> everyone: what happened to a loose needle. The host decides who holds

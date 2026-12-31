@@ -783,7 +783,8 @@ func _delta(key: String, total: int) -> int:
 
 
 # counted by the belt module, which is a new one (all at 0) after every world sync
-const MINUTE_BS_KEYS := ["bytes", "st_words", "lost", "insfail", "miss", "want", "nostat", "eased", "snapped", "blinks", "words"]
+const MINUTE_BS_KEYS := ["bytes", "st_words", "lost", "insfail", "miss", "want", "nostat", "eased", "snapped", "blinks", "words",
+	"drift_n", "drift_b", "drift_f", "drift_s"]
 var _minute_bs := 0
 
 func _minute_module(bs: Object) -> void:

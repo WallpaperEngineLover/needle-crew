@@ -1,7 +1,7 @@
 # Changelog (NEEDLE CREW)
 
 ## 1.0.12 (not released yet)
-Every player needs this version (protocol 38).
+Every player needs this version (protocol 39).
 - Fixed: a guest near a smelter saw its arms and burner stand still and the pour start over again and again. The game runs
   the smelter on its factory core now, and a guest's copy read its clocks from there instead of the host's.
 - Fixed, the same cause: a guest's wrappers, pulpers, presses, fabricators and other machines on the factory core stood
@@ -245,6 +245,28 @@ Every player needs this version (protocol 38).
 - Fixed: a host who tried to join somebody lost the session even when the join was refused.
 - Fixed: a guest who was loading did not see the lamp on the delivery board being switched, nor a fire that was burning.
 - Fixed: after a guest had finished an order from the debug menu the truck could come for the next one with nothing to load.
+- Fixed: a guest with the panel (F9) open did not see how far the host is with loading. The bar is in the panel as well.
+- Fixed: a guest's game crashed or froze a second or two after the host had gone back to the title and loaded the yard
+  again. Belts of the old yard were still on the game's list of running belts. The host's game could crash the same way.
+- Fixed: what lay on a guest's copy of the sell stand's belt was sold once more when that guest left with EXIT TO TITLE or quit the
+  game.
+- Fixed: the reason why Steam cannot be used was shown in Spanish in every language.
+- Fixed: joining somebody could stop the depots or all machines of your own yard, and take back a sale there.
+- Fixed: a guest's ESC menu called the yard "Multijugador" in every language. It says the host's name for it now.
+- Fixed: hosting a second time in the same yard, after a join that had failed: guests saw none of the items that were
+  there before.
+- Fixed: the player list on Alt, the state in the panel and the note about other mods were in English in every language.
+- Fixed: F9 in your own yard while joining somebody left the mouse free, and clicking did not bring it back.
+- Fixed: changing the graphics quality with a guest near your machines left them in full detail at any distance.
+- Changed: a hay load a guest orders is ordered and paid for in the host's game, once. Before, both games booked it and
+  settled up afterwards, and when two players ordered at once or somebody left meanwhile the money came out wrong.
+  Everybody waits behind the loading screen while the load takes shape, as when you play alone. What a guest did in that
+  time was lost or there twice.
+- Fixed: with the host's ESC menu open the yard ran on while a new hay load took shape, and machines dug in half a pile.
+- Fixed: a needle handed in just as a new load had landed was there twice.
+- Fixed: two players paying off the debt at once paid it twice, or with money that was not there.
+- Fixed: a guest's fire burned on for the others after that guest had loaded the yard anew.
+- Fixed: hosting a second time in the same yard: guests did not hear a scanner find a needle any more.
 
 ## 1.0.11 (27 December 2026)
 Every player needs this version (protocol 29).

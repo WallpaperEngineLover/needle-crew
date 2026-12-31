@@ -188,6 +188,7 @@ func _ready() -> void:
 
 
 func shutdown() -> void:
+	end_load_hold()
 	if is_instance_valid(_key_ghost):
 		_key_ghost.queue_free()
 	_key_ghost = null
@@ -208,9 +209,19 @@ func shutdown() -> void:
 			hose_sync, rigs_sync, sounds_sync, doors_sync, yard_sync]:
 		if part != null:
 			part.shutdown()
+			_deaf(part)
+	_deaf(self)
 	clear_avatars()
 	if is_instance_valid(_me):
 		_me.queue_free()
+
+
+# We last until the end of the frame, and in a yard of our own what happens in it is no business of ours any more.
+func _deaf(part: Node) -> void:
+	for c: Dictionary in part.get_incoming_connections():
+		var from: Signal = c["signal"]
+		if from.is_connected(c["callable"]):
+			from.disconnect(c["callable"])
 
 
 # Take the current world as the agreed starting point (nothing to send yet).
@@ -420,10 +431,12 @@ func _process_inner(delta: float) -> void:
 		_pose_t = 0.0
 		_send_pose()
 	_tidy_build_tool()
+	if _load_held != 0:
+		get_tree().paused = true
+		if Time.get_ticks_msec() - _load_held > LOAD_HELD_MS:
+			load_off()
 	if _frozen:
 		return
-	if not bool(world.get("_receiving_load")):
-		_debt_was = GameState.debt
 	if not _tech_queue.is_empty():
 		_flush_tech()
 	_hay_t += delta
@@ -971,7 +984,7 @@ func _on_cells_redrawn(cells: PackedInt32Array) -> void:
 
 
 func _hay_tick(full: bool) -> void:
-	if field == null:
+	if field == null or _shaping():
 		return
 	var h: PackedFloat32Array = field.heights
 	if h.size() != _hay_base.size():
@@ -1039,7 +1052,7 @@ func on_hay_packed(sender: int, packed: PackedByteArray, raw_size: int) -> void:
 
 
 func on_hay(sender: int, idx: PackedInt32Array, vals: PackedFloat32Array) -> void:
-	if field == null or _frozen:
+	if field == null or _frozen or _shaping():
 		return
 	field.settle_join()
 	var h: PackedFloat32Array = field.heights
@@ -1092,7 +1105,7 @@ func _hay_block_sums() -> PackedFloat32Array:
 
 
 func _send_hay_sums() -> void:
-	if field == null:
+	if field == null or _shaping():
 		return
 	var sums := _hay_block_sums()
 	for pid in mp.players.keys():
@@ -1104,7 +1117,7 @@ func _send_hay_sums() -> void:
 # first, on the same channel, so the host has it before it answers; then ask
 # for every block that does not add up.
 func on_hay_sums(sums: PackedFloat32Array) -> void:
-	if field == null or _frozen or mp.is_host:
+	if field == null or _frozen or _shaping() or mp.is_host:
 		return
 	_hay_tick(false)
 	var mine := _hay_block_sums()
@@ -1181,7 +1194,8 @@ func _freeze_soon() -> void:
 
 func _freeze_now() -> void:
 	_freeze_due = false
-	_freeze_client_machines()
+	if mp.world_sync == self:
+		_freeze_client_machines()
 
 
 func _bkey(d: Dictionary) -> String:
@@ -1461,6 +1475,8 @@ var _kept_due := false
 
 func _note_kept() -> void:
 	_kept_due = false
+	if mp.world_sync != self:
+		return
 	if props_sync != null:
 		props_sync._watch_belts()   # they catch what has just come off the old ones at once
 	if strands_sync != null:
@@ -1764,7 +1780,7 @@ func _after_shed(money: float, stock: Dictionary) -> void:
 
 
 func on_lines(lines: Dictionary) -> void:
-	if builds == null or _frozen:
+	if builds == null or (_frozen and not mp.is_host):
 		return
 	for c in builds.conveyors + builds.water_mains:
 		if not is_instance_valid(c) or not c.is_inside_tree():
@@ -2193,6 +2209,8 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 		boards_sync.note_places()
 	_applying_builds = false
 	mp.trace.note("builds end")
+	if _load_held != 0 and _builds_dirty:   # built and paid for just before (hold_for_load)
+		_flush_builds()
 	if _is_client():
 		if _builds_dirty:   # our player has changed some meanwhile: what those have kept is still to be said
 			if belts_sync != null:
@@ -2371,9 +2389,11 @@ func on_let_out(from: int, words: Array, straws: int, belts: Array) -> void:
 	_tee_out[from] = word
 	# no setting follows where the game has put back a belt as it was, or ours is set that way already
 	await get_tree().create_timer(TEE_WAIT_S).timeout
+	while _frozen and is_inside_tree():
+		await get_tree().process_frame
 	if is_same(_tee_out.get(from), word):
 		_tee_out.erase(from)
-		if props_sync != null and not _frozen:
+		if props_sync != null:
 			_give_up_for(words)
 			_take_thin(straws, belts)
 
@@ -2462,23 +2482,28 @@ func _note_gifts(who: int, dict: Dictionary, delta: Dictionary) -> void:
 
 
 func _charge_gift(who: int, id: String, key: String) -> void:
+	var stood := 0
 	for i in 10:   # its row can still be on the way
 		await get_tree().create_timer(0.4).timeout
-		if _frozen or int(_gifts_owed.get(key, 0)) <= 0 or not builds.get(GIFTS[id][0]) is Array:
+		var since := Time.get_ticks_msec()
+		while _frozen and is_inside_tree():
+			await get_tree().process_frame
+		stood += Time.get_ticks_msec() - since
+		if int(_gifts_owed.get(key, 0)) <= 0 or not builds.get(GIFTS[id][0]) is Array:
 			break
-		_gifts_owed[key] = _charge_gifts(who, id, _gifts_owed[key])
+		_gifts_owed[key] = _charge_gifts(who, id, _gifts_owed[key], stood)
 	_gifts_owed.erase(key)
 
 
 # How many are still to be found.
-func _charge_gifts(who: int, id: String, n: int) -> int:
+func _charge_gifts(who: int, id: String, n: int, stood := 0) -> int:
 	for b in builds.get(GIFTS[id][0]).duplicate():
 		if n <= 0:
 			break
 		if not is_instance_valid(b) or b.get("gift") != true:
 			continue
 		var put: Array = _put_up.get(_bkey(b.to_dict()), [])
-		if put.is_empty() or put[1][0] != who or Time.get_ticks_msec() - put[0] > TAKEN_DOWN_MS:
+		if put.is_empty() or put[1][0] != who or Time.get_ticks_msec() - put[0] > TAKEN_DOWN_MS + stood:
 			continue
 		n -= 1
 		# (as before it stood: a free one does not count for the next one's price, but every depot does)
@@ -3571,6 +3596,12 @@ func on_state_delta(pid: int, seq: int, delta: Dictionary) -> void:
 	for f in ADD_F:
 		if delta.has(f):
 			_set_typed(f, float(GameState.get(f)) + float(delta[f]))
+	if GameState.debt < 0.0:   # paid off by two at once
+		GameState.money -= GameState.debt
+		GameState.debt = 0.0
+	if GameState.money < 0.0 and float(delta.get("debt", 0.0)) < 0.0:   # or with the same money
+		GameState.debt -= GameState.money
+		GameState.money = 0.0
 	for a in ADD_A:
 		if delta.has(a):
 			var arr: Variant = GameState.get(a)
@@ -3636,7 +3667,7 @@ func _tell_state(pid: int, snap: Dictionary) -> void:
 
 
 func on_state_change(ack: int, changed: Dictionary) -> void:
-	if mp.is_host:
+	if mp.is_host or _load_held != 0:   # paid for a load that we would not have yet
 		return
 	_host_state.merge(changed, true)
 	var snap := _host_state.duplicate(true)
@@ -3958,7 +3989,7 @@ func build_payload(pid: int) -> Dictionary:
 		"cell": Cfg.CELL,
 		"extent": Cfg.FIELD_EXTENT,
 		"meta": {
-			"name": "Multijugador",
+			"name": SaveManager.current_name if "current_name" in SaveManager and SaveManager.current_name != "" else "NEEDLE CREW",
 			"locked": false,
 			"map": SaveManager.current_map,
 			"pile_size": SaveManager.current_pile_size,
@@ -4206,74 +4237,98 @@ func freeze() -> void:
 func _on_pile_replaced() -> void:
 	if not mp.active():
 		return
-	if mp.is_host:
-		_frozen = true
-		mp.ui.notify(mp.t("new_pile_host"))
-		await get_tree().create_timer(1.5).timeout
-		if not is_inside_tree():
-			return
-		_undo_pile_charge()
-		for pid in mp.players.keys():
-			_drop_needles_of(int(pid))
-		rebaseline()
-		mp.resync_all()
-	else:
-		# We just paid for the load. Get that out before freezing stops the
-		# state tick, or the host undoes its own charge expecting ours and the
-		# pile ends up free for everyone. Say how we paid, so the host can put
-		# it back if it cannot take a new load after all.
-		var on_credit: bool = float(GameState.debt) > _debt_was + 0.5
-		# and not what the new pile did to the old one's hay and needles here: the host's own does that there
-		var cur := _capture_state()
-		for f in cur:
-			if not f in ["money", "debt", "stacks_ordered"]:
-				_st_base[f] = cur[f]
-		_state_tick()
-		_frozen = true
-		# the host owns the pile; ask it to swap its pile, it will send us the result
-		mp.ui.notify(mp.t("new_pile_client"))
-		mp.to_host(&"_rx_new_pile_request", [on_credit])
-
-
-var _debt_was := 0.0        # guest: what we owed before the load being delivered was ordered
-var _pile_charge := {}      # host: what the game adds to the debt for a load a guest has paid already
-
-func _undo_pile_charge() -> void:
-	if _pile_charge.is_empty():
+	_frozen = true
+	if not mp.is_host:   # not by an order (mp_yard _order_load): whatever it was, the pile is the host's
+		mp._rx_request_world.rpc_id(1)
 		return
-	GameState.debt = maxf(0.0, GameState.debt - _pile_charge["debt"])
-	GameState.stacks_ordered = maxi(0, GameState.stacks_ordered - _pile_charge["stacks"])
-	_pile_charge = {}
-	GameState.debt_changed.emit(GameState.debt)
-
-
-func host_new_pile_for_client(pid: int, on_credit: bool = false) -> void:
-	# The client already paid on its side (that arrives as a state delta),
-	# so undo the host-side charge of the delivery.
-	var seed_before := GameState.run_seed
-	var fee: float = GameState.credit_stack_fee() if GameState.next_stack_fee() > 0.0 else 0.0
-	# not while another guest's load is on its way in: that one's charge is still to be undone
-	var first := _pile_charge.is_empty()
-	if first:
-		_pile_charge = {"debt": fee, "stacks": 1 if fee > 0.0 else 0}
-	if world.has_method("_deliver_new_pile"):
-		await world._deliver_new_pile(false)
+	mp.ui.notify(mp.t("new_pile_host"))
+	await get_tree().create_timer(1.5).timeout
+	while is_inside_tree() and _shaping():
+		await get_tree().process_frame
 	if not is_inside_tree():
 		return
-	if GameState.run_seed == seed_before:
-		if first:
-			_pile_charge = {}
-		# The host could not take a new load right now (the landing spot is
-		# blocked, or no load may be ordered). The guest's payment already came
-		# in with its state delta: give it back, then put the guest back.
-		if GameState.stacks_ordered > 0:
-			GameState.stacks_ordered -= 1
-			if on_credit:
-				GameState.debt = maxf(0.0, GameState.debt - GameState.credit_stack_fee())
-				GameState.debt_changed.emit(GameState.debt)
-			else:
-				_give_back(GameState.next_stack_fee())
-		mp.send_world(pid)
+	for pid in mp.players.keys():
+		_drop_needles_of(int(pid))
+	# not under the new hay
+	var zone: Variant = world.get("landing_zone")
+	if is_instance_valid(zone) and zone.has_method("lift_loose"):
+		zone.lift_loose(world.get("props"), world.get("live"), field)
+	rebaseline()
+	mp.resync_all()
+
+
+# A new load is taking shape: what the pile shows meanwhile is nobody's digging.
+func _shaping() -> bool:
+	return is_instance_valid(world) and world.get("_receiving_load") == true
+
+
+# Host: somebody (0: our own player) has ordered a load. It is ordered and paid for here and nowhere else.
+func take_load(pay_now: bool, pid := 0) -> void:
+	if _frozen or _shaping():
+		return   # one is on its way to everybody
+	var seed_before := GameState.run_seed
+	world._deliver_new_pile(pay_now)   # up to its first wait
+	if not _shaping():
+		if mp.in_yard(pid):
+			mp._rx_event.rpc_id(pid, "load_refused", {})
+		return
+	_tell_yard("load_comes")
+	while is_inside_tree() and _shaping():
+		await get_tree().process_frame
+	if is_inside_tree() and GameState.run_seed == seed_before:
+		_tell_yard("load_off")
+
+
+func _tell_yard(kind: String) -> void:
+	for pid in mp.players.keys():
+		if mp.in_yard(int(pid)):
+			mp._rx_event.rpc_id(int(pid), kind, {})
+
+
+# Guest: the host's yard stands still while a load takes shape, and so does ours, as when one plays alone. What we did
+# in that time would be lost or there twice.
+var _load_held := 0
+const LOAD_HELD_MS := 180000
+
+func hold_for_load() -> void:
+	if mp.is_host or _load_held != 0 or mp.in_ending():
+		return
+	if not _frozen:   # our last words: they are paid for
+		_needle_tick()
+		flush_builds_now()
+		_flush_tech()
+		_state_tick()
+		mp.note_kit()
+		if yard_sync != null:
+			yard_sync._vac_said_at = -100000
+			yard_sync._say_vac()
+	if mp.ui._chat_box.visible:
+		mp.ui._close_chat()
+	mp.ui.close_panel()
+	_frozen = true
+	_load_held = Time.get_ticks_msec()
+	Loading.show_screen("FIND THE NEEDLE", tr("SHAPING THE PILE"))
+	get_tree().paused = true
+
+
+func stands_still() -> bool:
+	return _load_held != 0 or _shaping()
+
+
+# without a new yard
+func end_load_hold() -> void:
+	if _load_held == 0:
+		return
+	_load_held = 0
+	(Engine.get_main_loop() as SceneTree).paused = false
+	mp._sound_on()
+	Loading.hide_screen()
+
+
+func load_off() -> void:
+	if _load_held != 0:
+		end_load_hold()
+		mp._rx_request_world.rpc_id(1)   # we have missed what came meanwhile
 
 
 # ---------------------------------------------------------------- loose needles
@@ -4532,7 +4587,8 @@ func _needle_claim(idx: int) -> void:
 
 # Host: what a guest says happened to a needle.
 func on_needle_req(sender: int, kind: String, idx: int, pos: Vector3, type: int, vel := Vector3.ZERO) -> void:
-	if _frozen or idx < 0:
+	# with a new pile in we wait, but a needle handed in meanwhile is in the stock already
+	if idx < 0 or (_frozen and not kind in ["gone", "lost"]):
 		return
 	_know_needle(idx, type)
 	var h := _holder_of(idx)

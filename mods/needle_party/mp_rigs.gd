@@ -416,6 +416,9 @@ func on_drive(from: int, key: String, what: Array) -> void:
 	if what[0] == "end":
 		_stop_driver(c)
 		return
+	if mp.world_sync._shaping():
+		_drivers[c][1] = Time.get_ticks_msec()
+		return
 	if what.size() < 2 or not (what[1] is PackedFloat32Array) or what[1].size() != POSE.size():
 		return
 	var at := _pose(what[1])
@@ -439,6 +442,8 @@ func _answer(c: Node) -> void:
 
 
 func _follow_drivers(delta: float) -> void:
+	if mp.world_sync._shaping():   # no bite out of half a pile
+		return
 	for c in _drivers.keys():
 		if not is_instance_valid(c):
 			_drivers.erase(c)

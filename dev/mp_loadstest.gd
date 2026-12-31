@@ -1,7 +1,7 @@
 extends "res://mods/needle_party/mp_testlib.gd"
 # What a guest is told while the host loads: a save out of the menu, back to the title, the save again, QUICK LOAD in
 # the yard. ~100 s. Out: MP_SYNC/loads_<role>.txt, each change of what the guest sees. Needs MP_SLOT, a save of the host.
-# Pass: every line that starts with SAME says "ok", 5 for the guest.
+# Pass: every line that starts with SAME says "ok", 7 for the guest.
 var seen: Array = []   # guest: [state of the host, percent] at each change
 
 
@@ -104,6 +104,15 @@ func _ready() -> void:
 	mp.ui._last_note_text = ""
 	seen.clear()
 	await meet("feed empty")
+	if not host:   # as after a while beside belts: some are held at their end, and many sleep
+		var bs: Node = mp.world_sync.belts_sync
+		mp.factory_join()
+		for path in BeltPath._live.duplicate():
+			if bs._sw_held.size() < 40 and is_instance_valid(path) and path.is_inside_tree() and path.line == null and int(path.run.count()) == 0:
+				path._sleep()
+				if path._asleep:
+					bs._sw_held[path.get_instance_id()] = [path, bool(path.run.end_held)]
+		get_tree().current_scene.tree_exited.connect(func() -> void: bs.replay_on = true)
 	if host:
 		Loading.show_screen("FIND THE NEEDLE", "")
 		get_tree().change_scene_to_file(mp.MENU_SCENE)
@@ -116,15 +125,27 @@ func _ready() -> void:
 	await sleep(1.0)
 	if not host:
 		check("title", told().slice(-2) == ["world", "menu"] and not noticed(), [told(), noticed()])
+		check("belts", BeltPath._awake.all(func(p: Variant) -> bool: return is_instance_valid(p)), "%d of the old yard still on the game's list" % BeltPath._awake.size())
 	await meet("title seen")
 
 	seen.clear()
 	if host:
 		await out_of_menu(slot)
+	else:
+		mp.ui.open_panel()
+		var bar := []
+		var t0 := 0.0
+		while t0 < 60.0 and told().slice(-1) != ["world"]:
+			var now: int = int(mp.ui._progress.value) if mp.ui._progress.is_visible_in_tree() else -1
+			if mp.host_loads_since != 0 and (bar.is_empty() or bar[-1] != now):
+				bar.append(now)
+			await sleep(0.05)
+			t0 += 0.05
+		check("panel", bar.filter(func(v: int) -> bool: return v > 0).size() >= 5 and bar.max() >= 90, bar)
 	await sleep(3.0)
 	await in_yard()
 	if not host:
-		check("again", told() == ["menu", "loading", "world"], told())
+		check("again", told() == ["menu", "loading", "world"] and not mp.ui._progress.visible, told())
 	await sleep(2.0)
 	await meet("in again", 90.0)
 

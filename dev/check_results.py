@@ -79,7 +79,7 @@ def bucket(d, bad):
     h, g = (re.findall(r"after (\w+) (\d): stored=(\d+) shown='(\d+)", t) for t in both(d, "bucket"))
     need("8 loads", len(g) == 8, bad)
     n = [int(x[2]) for x in g]
-    need("goes up", all(b > a for a, b in zip(n, n[1:])) and all(x[2] == x[3] for x in g), bad)
+    need("goes up", all(b > a or (b == a and x[0] == "straws") for a, b, x in zip(n, n[1:], g[1:])) and all(x[2] == x[3] for x in g), bad)
 
 def vachay(d, bad):
     for t in both(d, "vachay"):

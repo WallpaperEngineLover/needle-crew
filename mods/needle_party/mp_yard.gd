@@ -48,6 +48,10 @@ func start(mp_node: Node, world_node: Node) -> void:
 	if is_instance_valid(needles) and world.has_method("_return_loose_needles") and needles.return_requested.is_connected(world._return_loose_needles):
 		needles.return_requested.disconnect(world._return_loose_needles)
 		needles.return_requested.connect(_return_needles)
+	var loads: Variant = world.get("load_panel")
+	if is_instance_valid(loads) and world.has_method("_deliver_new_pile") and loads.order_requested.is_connected(world._deliver_new_pile):
+		loads.order_requested.disconnect(world._deliver_new_pile)
+		loads.order_requested.connect(_order_load)
 	# a needle our own copy of a machine takes is not lost: the host has it, and burying another would be one too many
 	if mp.active() and not mp.is_host and world.has_method("_on_needle_lost") and GameState.needle_lost.is_connected(world._on_needle_lost):
 		GameState.needle_lost.disconnect(world._on_needle_lost)
@@ -70,6 +74,10 @@ func shutdown() -> void:
 	if is_instance_valid(needles) and needles.return_requested.is_connected(_return_needles):
 		needles.return_requested.disconnect(_return_needles)
 		needles.return_requested.connect(world._return_loose_needles)
+	var loads: Variant = world.get("load_panel") if is_instance_valid(world) else null
+	if is_instance_valid(loads) and loads.order_requested.is_connected(_order_load):
+		loads.order_requested.disconnect(_order_load)
+		loads.order_requested.connect(world._deliver_new_pile)
 	if is_instance_valid(_options) and is_instance_valid(_options._sweep_button) and _options._sweep_button.pressed.is_connected(_on_sweep):
 		_options._sweep_button.pressed.disconnect(_on_sweep)
 		_options._sweep_button.pressed.connect(_options._on_sweep_pressed)
@@ -182,6 +190,27 @@ func _on_sweep() -> void:
 	panel._say_sweep(mp.t_or("sweep_sent", "The host's game puts everything back on the pile."), Color(0.7, 0.73, 0.79))
 
 
+# A guest only asks for a new load, or it would be paid for on two PCs. It comes to everybody with the host's yard.
+func _order_load(pay_now: bool) -> void:
+	if not mp.active():
+		world._deliver_new_pile(pay_now)
+		return
+	if mp.is_host:
+		mp.world_sync.take_load(pay_now)
+		return
+	if not GameState.may_order_pile() or (pay_now and not GameState.can_afford(GameState.next_stack_fee())):
+		return
+	var zone: Variant = world.get("landing_zone")
+	if is_instance_valid(zone):
+		zone.refresh()
+		if zone.is_blocked():
+			zone.set_shown(true)
+			return
+	mp.ui.notify(mp.t("new_pile_client"))
+	mp.world_sync._state_tick()   # what we have just earned counts
+	mp.to_host(&"_rx_new_pile_request", [pay_now])
+
+
 func _sell_the_yard() -> void:
 	var ps: Node = mp.world_sync.props_sync if is_instance_valid(mp.world_sync) else null
 	if ps == null or not mp.active():
@@ -266,7 +295,7 @@ func on_event(from: int, kind: String, data: Dictionary) -> void:
 			if data.get("at") is Vector3:
 				_light(from, data["at"])
 		"fire_out":
-			_put_out(from)
+			_put_out(int(data.get("who", from)) if from == 1 else from)
 		"return_needles":
 			if mp.is_host:
 				_return_for_guest()
@@ -280,14 +309,23 @@ func on_event(from: int, kind: String, data: Dictionary) -> void:
 				mp.ui.notify(mp.t_or("sweep_by", "%s cleared the floor.") % mp.player_name(from))
 		"swept":
 			_sweep_straw()
+		"load_comes":
+			if from == 1:
+				mp.world_sync.hold_for_load()
+		"load_off":
+			if from == 1:
+				mp.world_sync.load_off()
+		"load_refused":
+			if from == 1:
+				mp.ui.notify(mp.t("load_refused"))
 		"vac":
 			if mp.is_host and data.get("hay") is int:
 				_vacs[from] = clampi(data["hay"], 0, VAC_MOST)
 				_loose[from] = clampi(data["loose"], 0, LOOSE_MOST) if data.get("loose") is int else 0
 				_note(from)
 		"take_back":
-			if from == 1 and mp.world_sync.props_sync != null:
-				mp.world_sync.props_sync.on_take_back(int(data.get("box", 0)), int(data.get("hay", 0)))
+			if (from == 1 or mp.is_host) and mp.world_sync.props_sync != null:
+				mp.world_sync.props_sync.on_take_back(int(data.get("box", 0)), int(data.get("hay", 0)), not data.has("last"))
 		"let_out":
 			if mp.is_host and data.get("words") is Array:
 				mp.world_sync.on_let_out(from, data["words"], int(data.get("straws", 0)), data["belts"] if data.get("belts") is Array else [])
@@ -509,6 +547,9 @@ func _say_vac() -> void:
 
 # Host: this guest loads the yard anew and comes back with empty hands, the vac stays as it is.
 func hands_empty(pid: int) -> void:
+	if _fires.has(pid):   # it stays behind in the yard they come from
+		_put_out(pid)
+		mp._rx_event.rpc("fire_out", {"who": pid})
 	GameState.return_hay(float(_loose.get(pid, 0)))
 	if _loose.erase(pid):
 		_note(pid)

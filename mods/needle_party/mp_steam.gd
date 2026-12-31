@@ -31,12 +31,12 @@ func setup(base_dir: String) -> Dictionary:
 	if not ClassDB.class_exists("SteamMultiplayerPeer") and not Engine.has_singleton("Steam"):
 		var path := base_dir + "/steam/godotsteam.gdextension"
 		if not FileAccess.file_exists(path):
-			return _setup_failed("no encuentro %s" % path)
+			return _setup_failed("%s is missing" % path)
 		var st: int = GDExtensionManager.load_extension(path)
 		if st != GDExtensionManager.LOAD_STATUS_OK and st != GDExtensionManager.LOAD_STATUS_ALREADY_LOADED:
-			return _setup_failed("la librería de Steam no cargó (código %d)" % st)
+			return _setup_failed("the Steam library did not load (code %d)" % st)
 	if not Engine.has_singleton("Steam"):
-		return _setup_failed("la librería cargó pero no registró Steam")
+		return _setup_failed("the Steam library loaded but did not register")
 	steam = Engine.get_singleton("Steam")
 	if _game_started_steam():
 		# initialising again under another id would point Steam at the wrong game
@@ -51,11 +51,11 @@ func setup(base_dir: String) -> Dictionary:
 			code = int(res.get("status", -1))
 			verbal = str(res.get("verbal", ""))
 		if code != 0:
-			return _setup_failed("Steam no arrancó: %s" % verbal)
+			return _setup_failed("Steam did not start: %s" % verbal)
 	steam_id = int(steam.call("getSteamID"))
 	persona = str(steam.call("getPersonaName"))
 	available = true
-	load_status = "Steam listo (%s)" % persona
+	load_status = "Steam ready (%s)" % persona
 	_tune_networking()
 	_connect_signals()
 	set_process(true)
@@ -233,7 +233,7 @@ func invite_overlay() -> void:
 
 func name_of(id: int) -> String:
 	if steam == null:
-		return "Jugador"
+		return "Player"
 	return str(steam.call("getFriendPersonaName", id))
 
 

@@ -298,7 +298,7 @@ func start(mp_node: Node, world_node: Node) -> void:
 # A depot told to send out does so by itself, held or not: on a guest it would take the shared stock a second time.
 # This comes before the factory's step.
 func _hold_depots() -> void:
-	if mp.is_host or not mp.active():
+	if mp.is_host or not mp.active() or mp.world_sync == null or mp.world_sync.is_going():
 		return
 	for group in ["wrappers", "depots"]:
 		for n in _list(group):
@@ -316,6 +316,14 @@ func _attend(n: Node, on: bool) -> void:
 
 
 func shutdown() -> void:
+	var tree := Engine.get_main_loop() as SceneTree
+	if tree.physics_frame.is_connected(_hold_depots):
+		tree.physics_frame.disconnect(_hold_depots)
+	_lod_back({})
+	# the next session in this yard counts its sales anew
+	var stand: Variant = builds.get("stand") if is_instance_valid(builds) else null
+	if is_instance_valid(stand) and stand.has_meta("mp_sale"):
+		stand.remove_meta("mp_sale")
 	if is_instance_valid(_held_stand_in):
 		for d in _list("hay_drones"):
 			if is_instance_valid(d) and "_held" in d and d.get("_held") == _held_stand_in:
@@ -850,9 +858,39 @@ func _lod_for_guests(delta: float) -> void:
 			keep[id] = true
 			if not _lod_kept.has(id):
 				_lod_kept[id] = [w, w.get("gate"), w.get("base"), w.get("offok"), w.get("reach")]
+			elif w.get("gate") != null and float(w["gate"]) != INF:   # upgraded meanwhile (refit)
+				_lod_kept[id][1] = w["gate"]
+				_lod_kept[id][2] = w.get("base")
+			_lod_regated(w, _lod_kept[id])
 			w["gate"] = INF
 			w["offok"] = false
 			w["reach"] = Vector2(INF, INF)
+	_lod_back(keep)
+
+
+# The game moves every gate by the same step when the view distance changes (regate), and gives it to the meshes too:
+# from ours they would be drawn at any distance.
+func _lod_regated(w: Dictionary, row: Array) -> void:
+	if row[1] == null or row[2] == null or w.get("base") == null or w["base"] == row[2] or float(row[1]) <= 0.0:
+		return
+	row[1] = float(row[1]) + float(w["base"]) - float(row[2])
+	row[2] = w["base"]
+	var cls := mp._game_class("MachineDrawDistance") as Script
+	var draw: Variant = cls.get("instance") if cls != null else null
+	for mi: Variant in w.get("near", []):
+		# by its note: the range itself may have been cut to the draw distance since
+		if is_instance_valid(mi) and mi.get_meta(&"machine_lod_end", 0.0) == INF:
+			mi.visibility_range_end = minf(mi.visibility_range_end, row[1])
+			mi.set_meta(&"machine_lod_end", row[1])
+			if is_instance_valid(draw) and Cfg.machine_distance_metres() > 0.0 and draw.has_method("_adopt") and "_entries" in draw and draw._entries.has(mi.get_instance_id()):
+				draw._adopt(mi, int(draw._entries[mi.get_instance_id()]["root"]))   # it has read the old note
+	var far: Variant = w.get("far")
+	if is_instance_valid(far) and far.visibility_range_begin == INF:
+		far.visibility_range_begin = row[1]
+
+
+# as the game had it, for all but these
+func _lod_back(keep: Dictionary) -> void:
 	for id in _lod_kept.keys():
 		if keep.has(id):
 			continue
@@ -860,9 +898,8 @@ func _lod_for_guests(delta: float) -> void:
 		var w: Dictionary = row[0]
 		_lod_kept.erase(id)
 		if row[1] != null:
-			# the game moves every gate by the same step when the view distance changes (regate)
-			var moved := float(w.get("base", 0.0)) - float(row[2]) if row[2] != null else 0.0
-			w["gate"] = float(row[1]) + moved
+			_lod_regated(w, row)
+			w["gate"] = row[1]
 		if row[3] == null:
 			w.erase("offok")
 		else:
@@ -3661,8 +3698,10 @@ func _play_rakes() -> void:
 
 
 func _watch_catches(n: Node) -> void:
-	if n.has_signal("caught") and not n.has_meta("mp_caught"):
-		n.set_meta("mp_caught", 0)
+	# by who listens: the mark outlives a session, and the next one in the same yard has to listen anew
+	if n.has_signal("caught") and int(n.get_meta("mp_catch_watch", 0)) != get_instance_id():
+		n.set_meta("mp_catch_watch", get_instance_id())
+		n.set_meta("mp_caught", int(n.get_meta("mp_caught", 0)))
 		n.connect("caught", func(_needle: int, _at: Vector3) -> void: n.set_meta("mp_caught", int(n.get_meta("mp_caught")) + 1))
 
 

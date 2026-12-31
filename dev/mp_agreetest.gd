@@ -167,7 +167,7 @@ func _ready() -> void:
 	var before := [GameState.money, GameState.debt, GameState.stacks_ordered, GameState.next_stack_fee()]
 	w("before the load %s, may order %s, blocked %s" % [before, [GameState.may_order_pile(), GameState.load_needs(), GameState.lot_missing()], world().landing_zone.is_blocked()])
 	if not host:
-		await world()._deliver_new_pile(true)
+		world().load_panel.order_requested.emit(true)
 	await sleep(8.0)
 	await wait_for("guest", "@loaded;", 40.0) if host else null
 	if not host:

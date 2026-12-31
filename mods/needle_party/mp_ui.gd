@@ -1173,7 +1173,16 @@ func _build_wait() -> void:
 
 # ---------------------------------------------------------------- behaviour
 
+# The game's windows and our panel work on behind its loading screen, which lets clicks through. Alone nothing can be open
+# there, but in a session a load comes at any moment.
+func _behind_screen() -> bool:
+	return mp.active() and mp.is_world(get_tree().current_scene) and Loading.has_method("is_active") and bool(Loading.call("is_active"))
+
+
 func _input(event: InputEvent) -> void:
+	if _behind_screen():
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventMouseButton and event.pressed:
 		if _chat_box.visible and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT] and not _chat_box.get_global_rect().has_point(event.position):   # back to the yard
 			_close_chat()
@@ -1294,6 +1303,11 @@ func _money_text(amount: float) -> String:
 func _world_player() -> Node:
 	if mp.world_sync != null and is_instance_valid(mp.world_sync.player):
 		return mp.world_sync.player
+	# waiting in a yard of our own until a join goes through
+	if is_inside_tree() and is_instance_valid(mp._left_alone) and mp._left_alone == get_tree().current_scene:
+		var p: Variant = mp._left_alone.get("player")
+		if is_instance_valid(p):
+			return p
 	return null
 
 
@@ -1310,9 +1324,16 @@ func _release_mouse() -> void:
 
 # The world it works on is going. It is a child of ours, not of that world.
 func drop_debug_menu() -> void:
+	var was_open := _debug_menu_open()
 	for c in get_children():
 		if c.has_meta("mp_debug_menu"):
 			c.queue_free()
+	if not was_open or not _mouse_was_captured or _root.visible or _chat_box.visible:
+		return
+	var p := _world_player()
+	if p != null and p.is_inside_tree() and p.has_method("capture_mouse"):
+		_mouse_was_captured = false
+		p.capture_mouse(true)
 
 
 func close_debug_menu() -> void:
@@ -1542,7 +1563,10 @@ func _on_ban(pid: int) -> void:
 	_update_manage()
 
 
+var _status_at := -100000
+
 func set_status(text: String) -> void:
+	_status_at = Time.get_ticks_msec()
 	_status.text = text
 
 
@@ -1703,9 +1727,9 @@ func _build_tab() -> void:
 	v.add_child(_rule())
 	# column heads
 	var cols := _hbox(12)
-	cols.add_child(_col_head("PLAYER", 0, true))
-	cols.add_child(_col_head("ROLE", 74))
-	cols.add_child(_col_head("WHERE", 120))
+	cols.add_child(_col_head(mp.t("tab_player"), 0, true))
+	cols.add_child(_col_head(mp.t("tab_role"), 74))
+	cols.add_child(_col_head(mp.t("tab_where"), 120))
 	cols.add_child(_col_head("PING", 116, false, HORIZONTAL_ALIGNMENT_RIGHT))
 	v.add_child(cols)
 	_tab_rows = _vbox(4)
@@ -1777,7 +1801,7 @@ func _fill_tab() -> void:
 		name_l.clip_text = true
 		h.add_child(name_l)
 		if id == me:
-			h.add_child(_label("(you)", 13, COL_DIM))
+			h.add_child(_label(mp.t("tab_you"), 13, COL_DIM))
 		# role pill
 		var host := id == 1
 		var pill := PanelContainer.new()
@@ -1790,13 +1814,11 @@ func _fill_tab() -> void:
 		pill.add_theme_stylebox_override("panel", ps)
 		pill.custom_minimum_size = Vector2(74, 0)
 		pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		var pl := _caps("HOST" if host else "GUEST", 11, COL_INK if host else COL_DIM, 2.0)
+		var pl := _caps(mp.t("role_host") if host else mp.t("tab_guest"), 11, COL_INK if host else COL_DIM, 2.0)
 		pl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		pill.add_child(pl)
 		h.add_child(pill)
-		var where: String = str({"world": "in the yard", "loading": "loading…", "lobby": "in the lobby",
-			"menu": "in the menu"}.get(str(p.get("state", "")), ""))
-		var wl := _label(where, 14, COL_GOOD if p.get("state", "") == "world" else COL_DIM)
+		var wl := _label(_state_name(p), 14, COL_GOOD if p.get("state", "") == "world" else COL_DIM)
 		wl.custom_minimum_size = Vector2(120, 0)
 		h.add_child(wl)
 		# ping: number and bars
@@ -1855,17 +1877,17 @@ func _update_state_pill(delta: float) -> void:
 	if not _root.visible:
 		return
 	var col := COL_OFF
-	var text := "OFFLINE"
+	var text: String = mp.t("pill_offline")
 	if mp.active():
 		if mp.is_host:
 			col = COL_GOOD
-			text = "HOSTING  ·  %d" % mp.players.size()
+			text = "%s  ·  %d" % [mp.t("pill_hosting"), mp.players.size()]
 		elif mp.in_world():
 			col = COL_GOOD
-			text = "IN PARTY"
+			text = mp.t("pill_party")
 		else:
 			col = COL_TITLE
-			text = "JOINING"
+			text = mp.t("pill_joining")
 	_state_text.text = text
 	_state_sb.bg_color = Color(col, 0.12)
 	_state_sb.border_color = Color(col, 0.55)
@@ -2063,8 +2085,24 @@ func _update_wait() -> void:
 			_wait_sig = sig
 			_write_wait(step, pct, host)
 	_wait.visible = up
+	_show_host_loads(step == Step.SAVE and _host_loads() != "")
 	# one place at a time: the card already says who we are waiting for
 	_roster_box.visible = _roster_on and not up and not _bare
+
+
+# The same in the panel, for whoever has it open meanwhile.
+var _host_bar := false
+
+func _show_host_loads(on: bool) -> void:
+	if on:
+		if Time.get_ticks_msec() - _status_at > 4000:   # time to read what has just been said there
+			_status.text = "%s %s" % [mp.t("host_loading"), _host_loads()]
+		_progress.value = float(maxi(mp.host_load_pct, 0))
+		_progress.visible = true
+	elif _host_bar:
+		_progress.visible = _progress_v >= 0.0
+		_progress.value = maxf(_progress_v, 0.0) * 100.0
+	_host_bar = on
 
 
 # how far the host is and how long it has been loading, "" when it is not

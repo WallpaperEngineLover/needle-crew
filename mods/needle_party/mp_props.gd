@@ -316,7 +316,7 @@ func shutdown() -> void:
 			_pushed[id].push_item(null)
 	_pushed.clear()
 	for it in _sinking.keys():
-		if is_instance_valid(it):
+		if is_instance_valid(it) and it.is_inside_tree():
 			_remove_copy(it)
 	_sinking.clear()
 	_boarded.clear()
@@ -326,6 +326,12 @@ func shutdown() -> void:
 			g.queue_free()
 	_rp_wait.clear()
 	_rp_shown.clear()
+	# hosted once more, this yard numbers its items anew
+	for it in props.items:
+		if is_instance_valid(it):
+			for key in ["mp_id", "mp_told", "mp_due"]:
+				if it.has_meta(key):
+					it.remove_meta(key)
 	for d in _item_tables():
 		d.clear()
 
@@ -510,7 +516,7 @@ func _put_in_yard(item: Variant) -> void:
 func _on_added(item: Node) -> void:
 	if item.get_parent() == null:
 		_put_in_yard.call_deferred(item)
-	if not _ready_map and not _busy and not mp.is_host and not item.has_meta("mp_id"):
+	if not _ready_map and not _busy and mp.active() and not mp.is_host and not item.has_meta("mp_id"):
 		_early.append(item)
 	if leaving or _busy or not _ready_map or item.has_meta("mp_id"):
 		return
@@ -832,11 +838,20 @@ func on_belt_take(id: int, kind: int, at: Vector3, seq := -1, needle := -1, stra
 
 
 # Guest: our bucket has got a load the host's belt had delivered already.
-func on_take_back(box: int, hay: int) -> void:
+func on_take_back(box: int, hay: int, again := true) -> void:
 	var it: Variant = _by_id.get(box)
+	if is_instance_valid(it) and not _mine(box):   # handed on meanwhile: its owner has to do it
+		var owner := int(_owner.get(box, 1))
+		if again and owner != _me():
+			if mp.is_host:
+				mp._rx_event.rpc_id(owner, "take_back", {"box": box, "hay": hay, "last": true})
+			else:
+				mp._rx_event.rpc_id(1, "take_back", {"box": box, "hay": hay})
+		return
 	if is_instance_valid(it) and it.has_method("take_out") and "stored" in it:
 		mp.trace.note("%d strands out of the bucket again" % it.take_out(mini(hay, int(it.stored))))
-		_box_had = int(it.stored)
+		if box == _held_box:
+			_box_had = int(it.stored)
 
 
 # The host says this item does not exist any more, in our hands or not.
@@ -894,6 +909,10 @@ var leaving := false
 func _on_removed(item: Node) -> void:
 	# EXIT TO TITLE and QUICK LOAD take the whole yard away, and every item in it says that it has gone
 	if leaving or mp.world_sync == null or mp.world_sync.is_going():
+		# but for what a belt has spilled on its way out: that has just been told as something new
+		var now := int(item.get_meta("mp_id", 0))
+		if now != 0 and mp.active() and mp.linked() and _let_out.any(func(e: Array) -> bool: return e[6] == now and e[4] == Engine.get_process_frames()):
+			mp._rx_prop_del.rpc(PackedInt64Array([now]))
 		return
 	_carry_forgets(item)
 	if not item.has_meta("mp_id"):

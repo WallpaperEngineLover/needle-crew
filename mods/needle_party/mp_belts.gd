@@ -868,7 +868,8 @@ func hold_new() -> void:
 
 func _hold_late() -> void:
 	_holds = 0   # a frame can still have some to come
-	_hold_new_now()
+	if mp.world_sync != null and mp.world_sync.belts_sync == self:
+		_hold_new_now()
 
 
 func _hold_new_now() -> void:
@@ -943,7 +944,7 @@ func _drain(all := false) -> void:
 			if _map_due():
 				_map_paths()
 			path = _paths.get(k)
-			if not is_instance_valid(path):
+			if not is_instance_valid(path) or not path.is_inside_tree():
 				continue
 		var tq := Time.get_ticks_usec()
 		var synced := _phase(path, e.get("ph"))
@@ -1678,7 +1679,7 @@ func _restore(path: Node, rows: Array, synced := false) -> void:
 	if touched:
 		run.clock_live = true
 		run.wake()
-		if path.has_method("wake"):
+		if path.has_method("wake") and path.is_inside_tree():
 			path.wake()
 
 
@@ -2859,7 +2860,9 @@ func _sw_release_all() -> void:
 	for id in _sw_held:
 		var e: Array = _sw_held[id]
 		var path: Variant = e[0]
-		if is_instance_valid(path):
+		# (a yard that has gone: waking one puts it back on the game's list of running belts, and the next yard
+		# crashes on it once it is freed)
+		if is_instance_valid(path) and path.is_inside_tree():
 			if path.has_method("_sync_run_links"):
 				path.call("_sync_run_links")   # its next belt may have come or gone since
 			else:
