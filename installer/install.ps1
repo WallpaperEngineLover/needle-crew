@@ -135,7 +135,7 @@ function Find-Game {
     if ($GameDir -ne "") { return $GameDir }
     # run from inside the game folder?
     foreach ($d in @($Here, (Split-Path -Parent $Here))) {
-        if (Test-Path (Join-Path $d "FindTheNeedle.exe")) { return $d }
+        if (Test-Path -LiteralPath (Join-Path $d "FindTheNeedle.exe")) { return $d }
     }
     $roots = @()
     foreach ($key in @("HKCU:\Software\Valve\Steam", "HKLM:\SOFTWARE\WOW6432Node\Valve\Steam")) {
@@ -151,7 +151,7 @@ function Find-Game {
         if (-not (Test-Path -LiteralPath $r)) { continue }
         $libs += $r
         $vdf = Join-Path $r "steamapps\libraryfolders.vdf"
-        if (Test-Path $vdf) {
+        if (Test-Path -LiteralPath $vdf) {
             # (no [regex]: Constrained Language Mode)
             foreach ($vl in (Get-Content -LiteralPath $vdf -Encoding UTF8)) {
                 if ($vl -match '"path"\s+"([^"]+)"') { $libs += ($Matches[1] -replace "\\\\", "\") }
@@ -161,10 +161,10 @@ function Find-Game {
     foreach ($lib in ($libs | Select-Object -Unique)) {
         if (-not (Test-Path -LiteralPath $lib)) { continue }
         $acf = Join-Path $lib "steamapps\appmanifest_$AppId.acf"
-        if (Test-Path $acf) {
-            if ((Get-Content $acf -Raw) -match '"installdir"\s+"([^"]+)"') {
+        if (Test-Path -LiteralPath $acf) {
+            if ((Get-Content -LiteralPath $acf -Raw) -match '"installdir"\s+"([^"]+)"') {
                 $d = Join-Path $lib ("steamapps\common\" + $Matches[1])
-                if (Test-Path (Join-Path $d "FindTheNeedle.exe")) { return $d }
+                if (Test-Path -LiteralPath (Join-Path $d "FindTheNeedle.exe")) { return $d }
             }
         }
     }
@@ -172,11 +172,12 @@ function Find-Game {
 }
 
 # An old multiplayer mod: any folder in mods\ that carries an mp.gd, or whose
-# name says multiplayer / coop / mp.
+# name says multiplayer / coop / mp and whose scripts do.
 function Test-OldMpMod($dir) {
     if ($dir.Name -eq $ModName) { return $false }
-    if ($dir.Name -match '(?i)multi|co-?op|^mp|netplay|online') { return $true }
-    return [bool](Get-ChildItem $dir.FullName -Recurse -Filter "mp.gd" -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($dir.Name -match '(?i)(^|[^a-z])(multi(player)?|co-?op|mp|netplay|online)([^a-z]|$)|(?-i)(Multi[pP]layer|Co-?[oO]p|Net[pP]lay|Online)([^a-z]|$)' -and
+        (Get-ChildItem -LiteralPath $dir.FullName -Recurse -Filter "*.gd" -ErrorAction SilentlyContinue | Select-String -Pattern 'multiplayer|@rpc' -List | Select-Object -First 1)) { return $true }
+    return [bool](Get-ChildItem -LiteralPath $dir.FullName -Recurse -Filter "mp.gd" -ErrorAction SilentlyContinue | Select-Object -First 1)
 }
 
 # override.cfg as an ordered list of sections, each a list of lines.
@@ -184,7 +185,7 @@ function Read-Cfg($path) {
     $sections = @()
     $cur = @{ name = ""; lines = @() }
     $sections += $cur
-    if (Test-Path $path) {
+    if (Test-Path -LiteralPath $path) {
         foreach ($line in (Read-Lines $path)) {
             if ($line -match '^\s*\[([^\]]+)\]\s*$') {
                 $cur = @{ name = $Matches[1]; lines = @() }
@@ -197,8 +198,14 @@ function Read-Cfg($path) {
     return ,$sections
 }
 
+# The game reads every section of that name and the last value wins: the later ones go into the first.
 function Get-Section($sections, $name) {
-    foreach ($s in $sections) { if ($s.name -eq $name) { return $s } }
+    $first = $null
+    foreach ($s in $sections) {
+        if ($s.name -ne $name) { continue }
+        if ($null -eq $first) { $first = $s } else { $first.lines += $s.lines; $s.lines = @() }
+    }
+    if ($null -ne $first) { return $first }
     $s = @{ name = $name; lines = @() }
     $script:sections += $s   # the caller's list (script scope: plain arrays, no ArrayList in Constrained Language Mode)
     return $s
@@ -226,7 +233,7 @@ Show-Banner
 Show-Title @("NEEDLE CREW  v$ModVersion  -  co-op for Find The Needle", "made by HyperVize", "based on NEEDLE PARTY by Luna and Lolfa", "and AleDev11's co-op mod (MIT)")
 
 $game = Find-Game
-if ($game -eq "" -or -not (Test-Path (Join-Path $game "FindTheNeedle.exe"))) {
+if ($game -eq "" -or -not (Test-Path -LiteralPath (Join-Path $game "FindTheNeedle.exe"))) {
     Say "Could not find Find The Needle. Put this folder next to FindTheNeedle.exe" "Red"
     Say "or run:  install.bat -GameDir ""C:\path\to\the\game""" "Red"
     Done 1
@@ -244,32 +251,39 @@ $cfg    = Join-Path $game "override.cfg"
 $stamp  = Get-Date -Format "yyyy-MM-dd_HH-mm-ss"
 $backup = Join-Path $game "mods_backup\$stamp"
 
-if (-not $Uninstall -and -not (Test-Path (Join-Path $Src "mp.gd"))) {
+if (-not $Uninstall -and -not (Test-Path -LiteralPath (Join-Path $Src "mp.gd"))) {
     Say "Mod files not found at $Src - keep the installer folder next to the mods folder." "Red"
     Done 1
 }
 
 # the zip unpacked straight into the game folder: the mod is in its place already, nothing to move or copy
 $target  = Join-Path $mods $ModName
-$inPlace = -not $Uninstall -and (Test-Path $target) -and ((Get-Item $target).FullName -eq (Get-Item $Src).FullName)
+$inPlace = -not $Uninstall -and (Test-Path -LiteralPath $target) -and ((Get-Item -LiteralPath $target).FullName -eq (Get-Item -LiteralPath $Src).FullName)
 
-New-Item -ItemType Directory -Force $backup | Out-Null
-if (Test-Path $cfg) { Copy-Item $cfg (Join-Path $backup "override.cfg") }
 $moved = @()   # [from, to] pairs, for the rollback
+$copied = $false
+try {
+    New-Item -ItemType Directory -Force $backup | Out-Null
+    if (Test-Path -LiteralPath $cfg) { Copy-Item -LiteralPath $cfg (Join-Path $backup "override.cfg") }
+} catch {
+    Say "This folder cannot be written: $($_.Exception.Message)" "Red"
+    Say "Nothing was changed." "Yellow"
+    Done 1
+}
 
 try {
     Step $(if ($Uninstall) { "Moving the mod to the backup" } else { "Clearing out old versions" })
     # 1. old multiplayer mods (and our own older copy, so an update starts
     #    clean) go to the backup, never straight to the bin
     $removed = @()
-    if (Test-Path $mods) {
-        foreach ($d in Get-ChildItem $mods -Directory) {
+    if (Test-Path -LiteralPath $mods) {
+        foreach ($d in Get-ChildItem -LiteralPath $mods -Directory) {
             $isOurs = $d.Name -eq $ModName
             if ($isOurs -and $inPlace) { continue }
-            if ($isOurs -or (Test-OldMpMod $d)) {
+            if ($isOurs -or (-not $Uninstall -and (Test-OldMpMod $d))) {
                 $dest = Join-Path $backup ("mods\" + $d.Name)
                 New-Item -ItemType Directory -Force (Split-Path -Parent $dest) | Out-Null
-                Move-Item $d.FullName $dest
+                Move-Item -LiteralPath $d.FullName $dest
                 $moved += ,@($d.FullName, $dest)
                 if (-not $isOurs) { $removed += $d.Name; Say "  removed old multiplayer mod: mods\$($d.Name)  (kept in backup)" "DarkGray" }
             }
@@ -277,8 +291,8 @@ try {
     }
     # older demo versions wrote this next to the exe
     $appidTxt = Join-Path $game "steam_appid.txt"
-    if (Test-Path $appidTxt) {
-        Move-Item $appidTxt (Join-Path $backup "steam_appid.txt")
+    if (Test-Path -LiteralPath $appidTxt) {
+        Move-Item -LiteralPath $appidTxt (Join-Path $backup "steam_appid.txt")
         $moved += ,@($appidTxt, (Join-Path $backup "steam_appid.txt"))
         Say "  removed old steam_appid.txt" "DarkGray"
     }
@@ -293,8 +307,10 @@ try {
         $t = $l.Trim()
         if ($t -eq "") { continue }
         $drop = $false
-        if ($t -match '^MPMod\s*=') { $drop = $true }
-        elseif ($t -match '(?i)mods/[^"]*(multi|co-?op|/mp)') { $drop = $true }
+        # ours, a multiplayer mod's we have just moved, or one's whose folder somebody has deleted by hand
+        if ($t -match '^MPMod\s*=' -and (-not $Uninstall -or $t -match "mods/$ModName/")) { $drop = $true }
+        elseif (-not $Uninstall -and $t -match '(?i)"\*?(res://)?mods/mp\.gd"') { $drop = $true }
+        elseif (-not $Uninstall -and $t -match '(?i)"\*?(?:res://)?(mods/[^"]*(?:multi|co-?op|/mp)[^"]*)"' -and -not (Test-Path -LiteralPath (Join-Path $game $Matches[1]))) { $drop = $true }
         else { foreach ($r in $removed) { if ($t.ToLower().Contains(("mods/$r/").ToLower())) { $drop = $true } } }
         if ($drop) { if ($t -notmatch 'needle_party') { Say "  removed autoload: $t" "DarkGray" } } else { $keep += $l }
     }
@@ -321,18 +337,19 @@ try {
     # 3. copy the mod
     if (-not $Uninstall -and -not $inPlace) {
         New-Item -ItemType Directory -Force $mods | Out-Null
-        Copy-Item $Src (Join-Path $mods $ModName) -Recurse -Force
+        $copied = $true
+        Copy-Item -LiteralPath $Src (Join-Path $mods $ModName) -Recurse -Force
     }
 } catch {
     Say ""
     Say "Something went wrong: $($_.Exception.Message)" "Red"
     Say "Putting everything back the way it was..." "Yellow"
-    if (-not $Uninstall -and -not $inPlace) { Remove-Item (Join-Path $mods $ModName) -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($copied) { Remove-Item -LiteralPath (Join-Path $mods $ModName) -Recurse -Force -ErrorAction SilentlyContinue }
     for ($k = $moved.Count - 1; $k -ge 0; $k--) {
-        try { Move-Item $moved[$k][1] $moved[$k][0] -Force } catch { Say "  could not restore $($moved[$k][0])" "Red" }
+        try { Move-Item -LiteralPath $moved[$k][1] $moved[$k][0] -Force } catch { Say "  could not restore $($moved[$k][0])" "Red" }
     }
     $bcfg = Join-Path $backup "override.cfg"
-    if (Test-Path $bcfg) { Copy-Item $bcfg $cfg -Force } elseif (Test-Path $cfg) { Remove-Item $cfg -Force }
+    if (Test-Path -LiteralPath $bcfg) { Copy-Item -LiteralPath $bcfg $cfg -Force } elseif (Test-Path -LiteralPath $cfg) { Remove-Item -LiteralPath $cfg -Force }
     Say "Nothing was changed. Backup folder: $backup" "Yellow"
     Done 1
 }

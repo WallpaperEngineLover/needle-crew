@@ -8,7 +8,7 @@ const VERSION := "1.0.12"  # NEEDLE CREW, based on NEEDLE PARTY 1.3.5; other ver
 # Raise whenever what travels between PCs changes, also between test builds of one version.
 # Godot numbers a node's RPCs in name order: a new @rpc here must sort after _rx_kick, or an
 # older guest's _rx_hello lands on another method and the version check never runs.
-const PROTOCOL := 34
+const PROTOCOL := 38
 const WIRE_VERSION := "crew-" + VERSION + "p%d" % PROTOCOL
 const CREDIT := "NEEDLE CREW, based on NEEDLE PARTY by Luna and Lolfa"
 const MAX_PEERS := 8  # players in a session, host included (Steam counts the same way)
@@ -59,6 +59,7 @@ func _ready() -> void:
 	trace.start(VERSION)
 	i18n = load(base_dir + "/mp_i18n.gd").new()
 	_load_settings()
+	_take_own_settings()
 	_load_cheats()
 	_mp_guard_online_services()
 	ui = _add("mp_ui.gd")
@@ -92,7 +93,7 @@ func _ready() -> void:
 		_add_dev("mp_probe.gd")
 	# all of them now: after UPDATE NOW the folder has the next version's, and the two do not fit together
 	for f in ["mp_world.gd", "mp_avatar.gd", "mp_i18n.gd", "mp_props.gd", "mp_belts.gd", "mp_belt_replay.gd",
-			"mp_machines.gd", "mp_strands.gd", "mp_contracts.gd", "mp_trace.gd", "mp_boards.gd", "mp_tables.gd", "mp_hose.gd", "mp_doors.gd"]:
+			"mp_machines.gd", "mp_strands.gd", "mp_contracts.gd", "mp_trace.gd", "mp_boards.gd", "mp_tables.gd", "mp_hose.gd", "mp_rigs.gd", "mp_sounds.gd", "mp_doors.gd", "mp_yard.gd"]:
 		var s: Script = load(base_dir + "/" + f)
 		if s == null or not s.can_instantiate():
 			push_error("[MPMod] %s failed to compile" % f)
@@ -261,8 +262,8 @@ func update_blocked() -> bool:
 func update_click() -> void:
 	match updater.state:
 		updater.State.DONE:
-			_save_own_yard()
-			get_tree().quit()
+			if _may_leave_yard():
+				get_tree().quit()
 		updater.State.FAILED:
 			open_update_page()
 		updater.State.IDLE:
@@ -281,7 +282,7 @@ func _warn_other_mods() -> void:
 		if not key.begins_with("autoload/"):
 			continue
 		var path := str(ProjectSettings.get_setting(key)).trim_prefix("*")
-		var mp_like := key == "autoload/MPMod" or RegEx.create_from_string("(?i)(multi|co-?op|/mp)").search(path) != null
+		var mp_like := key == "autoload/MPMod" or RegEx.create_from_string("(?i)(^|[^a-z])(multi(player)?|co-?op|mp)([^a-z]|$)|(?-i)(Multi[pP]layer|Co-?[oO]p)([^a-z]|$)").search(path) != null
 		if mp_like and (path.begins_with("res://mods/") or path.begins_with("mods/")):
 			if not path.trim_prefix("res://").begins_with(base_dir.trim_prefix("res://")):
 				others.append("%s (%s)" % [key.trim_prefix("autoload/"), path])
@@ -322,22 +323,39 @@ func t(key: String) -> String:
 
 func _process(delta: float) -> void:
 	_seed_seen = int(GameState.run_seed)
+	var loads := _loading_screen()
+	if loads and not _screen_was and not _mp_world_load:
+		_load_began = Time.get_ticks_msec()   # a yard of our own, before its scene is there
 	var cs := get_tree().current_scene
+	# (the same screen is up on the way back to the title: that one is no yard)
+	_from_menu = loads and (_from_menu or (not _screen_was and is_menu(cs)))
+	if _screen_was and not loads and is_host:
+		ui.refresh()
+	_screen_was = loads
 	if cs != _last_scene:
 		_last_scene = cs
 		_on_scene_changed(cs)
+	_say_host_loads()
 	# the world left the tree before the game named a new scene: we run before our children
 	if world_sync != null and (not is_instance_valid(world_sync.world) or not world_sync.world.is_inside_tree()):
 		_stop_world_sync()
-	if not _next_world.is_empty() and not _loading_world():
+	if not _next_world.is_empty() and not _loading_world() and not in_ending():
 		var next := _next_world
 		_next_world = {}
 		_enter_mp_world(next)
 	# a newer world is on its way: this one is out of date and is never played in
-	if is_instance_valid(_world_watch) and world_sync == null \
+	if is_instance_valid(_world_watch) and world_sync == null and _bail_after_load:
+		if bool(_world_watch.get("_built")):
+			_world_watch = null
+			_to_menu()
+	elif is_instance_valid(_world_watch) and world_sync == null and _world_watch != _left_alone \
 	and _next_world.is_empty() and not (_mp_world_load and not _world_rx.is_empty()):
 		if bool(_world_watch.get("_built")):
 			_start_world_sync(_world_watch)
+	if _to_menu_after_show and not in_ending():
+		_to_menu_after_show = false
+		if active() and not is_host and phase == Phase.IN_WORLD and str(players.get(1, {}).get("state", "")) != "world":
+			_host_left_yard()
 	_keep_yard_running()
 	_public_tick(delta)
 	_ping_tick(delta)
@@ -361,6 +379,7 @@ func _keep_yard_running() -> void:
 		if want:
 			if bool(cfg.get("pause_in_menu")):
 				_pause_saved = true
+				_note_own_settings()
 				cfg.set("pause_in_menu", false)
 				_tell_pause_setting(cfg, false)
 			elif _pause_saved == null:
@@ -371,6 +390,7 @@ func _keep_yard_running() -> void:
 				_tell_pause_setting(cfg, true)
 				_write_settings(cfg)
 			_pause_saved = null
+			_note_own_settings()
 	# safety net: the menu paused the tree anyway
 	if want and get_tree().paused:
 		var now := Time.get_ticks_msec()
@@ -383,6 +403,39 @@ func _keep_yard_running() -> void:
 
 # The game writes its whole settings file at many small moments (the first building of a kind, a hint
 # seen), in a session too, and then our values are in it. So once more with the player's own.
+# The game writes its settings during a session as well, with the host's rules in them. After a crash nobody would know the
+# player's own any more, so they are noted for as long as others are in force.
+const OWN_SETTINGS := "user://needle_crew_own_settings.cfg"
+
+func _note_own_settings() -> void:
+	var own := _rules_saved.duplicate()
+	if _pause_saved == true:
+		own["pause_in_menu"] = true
+	if own.is_empty():
+		if FileAccess.file_exists(OWN_SETTINGS):
+			DirAccess.remove_absolute(OWN_SETTINGS)
+		return
+	var c := ConfigFile.new()
+	for k in own:
+		c.set_value("own", k, own[k])
+	save_cfg(c, OWN_SETTINGS)
+
+
+func _take_own_settings() -> void:
+	var c := ConfigFile.new()
+	var cfg := get_node_or_null("/root/Cfg")
+	if cfg == null or not FileAccess.file_exists(OWN_SETTINGS):
+		return
+	if load_cfg(c, OWN_SETTINGS) and c.has_section("own"):
+		trace.note("the last session did not end by itself: the player's own settings are put back")
+		for k in c.get_section_keys("own"):
+			if k in cfg and cfg.get(k) != c.get_value("own", k):
+				cfg.set(k, c.get_value("own", k))
+				_rule_changed(cfg, k)
+		_write_settings(cfg)
+	DirAccess.remove_absolute(OWN_SETTINGS)
+
+
 func _write_settings(cfg: Node) -> void:
 	if cfg.has_method("save_settings"):
 		cfg.call("save_settings")
@@ -468,17 +521,38 @@ func is_menu(n: Node) -> bool:
 
 var _bail_after_load := false
 
+
+# A world that is loading or held stands still, and the menu cannot wake itself.
+func _to_menu() -> void:
+	_sent_to_menu = true
+	get_tree().paused = false
+	_sound_on()
+	get_tree().change_scene_to_file(MENU_SCENE)
+
+
+var _sent_to_menu := false   # by us, not by the player
+
+# The game's menu and a new load of hay silence the yard, and the next one would stay silent.
+func _sound_on() -> void:
+	if Audio.has_method("set_world_paused"):
+		Audio.set_world_paused(false)
+
+
 func _on_scene_changed(cs: Node) -> void:
 	_stop_world_sync()
 	_stay_last.call_deferred()
 	_world_watch = null
 	if _bail_after_load and is_world(cs):
-		get_tree().change_scene_to_file.call_deferred(MENU_SCENE)
+		_to_menu.call_deferred()
 		return
 	if is_menu(cs):
+		var sent := _sent_to_menu
+		_sent_to_menu = false
 		if _bail_after_load:
 			_bail_after_load = false
 			SaveManager.block_save = false
+			_leave_session_slot()
+			release_profile()
 		ui.hook_menu(cs)
 		if not active():
 			remind_update.call_deferred()
@@ -486,11 +560,19 @@ func _on_scene_changed(cs: Node) -> void:
 			# clients drop back to the lobby and get the world again when we return
 			_guests_to_lobby()
 			_broadcast_host_in_world(false)
-		elif phase == Phase.IN_WORLD:
-			# client walked back to the title: that ends its session
+		elif phase == Phase.IN_WORLD or (phase == Phase.LOADING and not _own_yard and not sent and not _began_in_show):
+			# client walked back to the title: that ends its session, also while the world comes in anew
 			leave(t("left_game"))
+		elif phase == Phase.LOADING and _began_in_show:   # until it is here the menu has our own saves
+			SaveManager.block_save = false
+			SaveManager.use_player_saves()
+			restore_rules()
+			release_profile()
 	elif is_world(cs):
 		_world_watch = cs
+		if not _mp_world_load:
+			_load_began = Time.get_ticks_msec()
+			_own_yard = not _is_hosts_copy()
 		# a different world from a world (a load, a new pile): guests need it too
 		if active() and is_host:
 			_guests_to_lobby()
@@ -505,14 +587,56 @@ func _guests_to_lobby() -> void:
 var _own_yard := false   # the loaded world is the player's own, not a copy of the host's
 
 # Joining takes the player out of their own yard, also when the host turns them away. Every way out of
-# a yard saves it.
-func _save_own_yard() -> void:
-	if _own_yard and in_world() and is_instance_valid(world_sync.world) and world_sync.world.has_method("save_now"):
-		world_sync.world.save_now()
+# a yard saves it. False: the game could not write it.
+func _save_own_yard() -> bool:
+	var w := get_tree().current_scene
+	if not _own_yard or not is_world(w) or not bool(w.get("_built")) or not w.has_method("save_now") \
+	or SaveManager.block_save or bool(w.get("block_save")):
+		return true
+	var intro: Variant = w.get("intro")
+	if is_instance_valid(intro) and intro.has_method("is_running") and bool(intro.is_running()):
+		return true   # a yard just begun: nothing to lose, and the game does not save it yet
+	return bool(w.save_now())
+
+
+func _leave_own_yard_alone() -> void:
+	if is_world(get_tree().current_scene):
+		_stop_world_sync()
+		_left_alone = get_tree().current_scene
+		_own_yard = not _bail_after_load   # one that still loads has had no sync yet to say so
+
+
+func _may_leave_yard(quiet := false) -> bool:
+	# (a new pile on its way in: the game saved right before it)
+	if _save_own_yard() or str(get_tree().current_scene.get("save_refused")) == "not_ready":
+		return true
+	trace.note("own yard could not be saved: not leaving it")
+	if not quiet:
+		ui.notify(t_or("yard_not_saved", "Your own yard could not be saved, so it stays open. Is the disk full?"))
+	return false
+
+
+var _left_alone: Node = null   # guest: a world that is not the host's, nothing of the session touches it
+
+# A guest in the host's world who presses QUICK LOAD gets the copy of it as it was when they came in.
+func _is_hosts_copy() -> bool:
+	return SaveManager.save_dir() == SESSION_DIR
 
 
 func _start_world_sync(world: Node) -> void:
-	_own_yard = not _mp_world_load
+	_own_yard = not _mp_world_load and not _is_hosts_copy()
+	if active() and not is_host and not _mp_world_load:
+		_left_alone = world
+		if not _own_yard:
+			SaveManager.block_save = true
+		if phase == Phase.IN_WORLD and not _own_yard:
+			if str(players.get(1, {}).get("state", "")) != "world":
+				_host_left_yard()   # meanwhile
+				return
+			trace.note("an old copy of the world was loaded: asking the host for it anew")
+			_rx_request_world.rpc_id(1)
+		return
+	_left_alone = null
 	trace.note("world sync starts (%s, %s)" % ["host" if is_host else "guest", "steam" if over_steam else "ip"])
 	world_sync = load(base_dir + "/mp_world.gd").new()
 	world_sync.name = "MPWorld"
@@ -547,15 +671,22 @@ func _stay_last() -> void:
 
 func _exit_tree() -> void:
 	_stop_world_sync()
+	# or the others wait for us until the connection times out
+	if active():
+		multiplayer.multiplayer_peer.close()
+		if steam_ready():
+			steam.leave_lobby()
 	var cfg := get_node_or_null("/root/Cfg")
 	if cfg != null and _pause_saved:
 		cfg.set("pause_in_menu", true)
 		_pause_saved = null
 		_write_settings(cfg)
 	restore_rules()
+	release_profile()
 
 
 func _stop_world_sync() -> void:
+	ui.drop_debug_menu()
 	if world_sync != null:
 		world_sync.shutdown()
 		# queue_free waits for the end of the frame, and its children would still run this
@@ -696,14 +827,18 @@ func join_steam(lobby_id: int) -> bool:
 	if not steam_ready():
 		ui.notify(t("steam_unavailable"))
 		return false
+	if lobby_id == steam.lobby_id and active():
+		return true
+	if not _may_leave_yard():
+		return false
 	if active():
 		leave()
-	_save_own_yard()
 	remind_update(true)
 	ui.notify(t("steam_entering"))
 	_steam_joining = true
 	_steam_hosting = false
 	phase = Phase.CONNECTING
+	_leave_own_yard_alone()
 	steam.join_lobby(lobby_id)
 	ui.refresh()
 	_give_up_joining()
@@ -740,9 +875,14 @@ func _on_steam_lobby_created(ok: bool, id: int) -> void:
 		return
 	var peer: MultiplayerPeer = steam.make_peer()
 	if peer == null:
+		steam.leave_lobby()   # or it stays in everybody's list with nobody behind it
 		ui.notify(t("steam_peer_failed"))
 		return
-	peer.call("host_with_lobby", id)
+	var err: Variant = peer.call("host_with_lobby", id)
+	if err is int and err != OK:
+		steam.leave_lobby()
+		ui.notify(t("peer_failed") % err)
+		return
 	multiplayer.multiplayer_peer = peer
 	over_steam = true
 	# who hosts, for a guest that Steam will not let into the lobby (see _join_host_directly)
@@ -794,8 +934,10 @@ func _join_host_directly(lobby: int) -> bool:
 		await get_tree().create_timer(2.0).timeout
 		if joining != _join_try or phase != Phase.CONNECTING:
 			return true
-	if host == 0 and int(pending_invite.get("lobby", 0)) == lobby:
-		host = int(pending_invite.get("from", 0))
+	if host == 0:
+		host = str(st.call("getLobbyData", lobby, "np_host")).to_int()
+	if host == 0 and int(_invite_taken.get("lobby", 0)) == lobby:
+		host = int(_invite_taken.get("from", 0))
 	if host == 0 or host == int(steam.steam_id):
 		return false
 	var peer: MultiplayerPeer = steam.make_peer()
@@ -807,15 +949,19 @@ func _join_host_directly(lobby: int) -> bool:
 	return true
 
 
-func _on_steam_join_requested(lobby_id: int) -> void:
+func _on_steam_join_requested(lobby_id: int, friend_id: int) -> void:
 	# invite accepted (overlay or friends list) while the game is running
+	var waiting := pending_invite
 	pending_invite = {}
-	join_steam(lobby_id)
+	_invite_taken = {"lobby": lobby_id, "from": friend_id}
+	if not join_steam(lobby_id):
+		pending_invite = waiting
 
 
 # ---------------------------------------------------------------- invites in game
 
 var pending_invite := {}  # {lobby, from, name, at} while an invite waits for an answer
+var _invite_taken := {}   # {lobby, from}: the one we are following
 const INVITE_KEEP_MS := 120000
 
 func _on_invite_received(inviter: int, lobby_id: int) -> void:
@@ -838,8 +984,10 @@ func accept_invite() -> void:
 	if not has_invite():
 		return
 	var lobby := int(pending_invite["lobby"])
+	_invite_taken = pending_invite
 	pending_invite = {}
-	join_steam(lobby)
+	if not join_steam(lobby):
+		pending_invite = _invite_taken
 
 
 # Invite one Steam friend from the in-game list.
@@ -898,18 +1046,21 @@ func host(port: int) -> bool:
 
 
 func join(ip: String, port: int) -> bool:
+	if not _may_leave_yard():
+		return false
 	if active():
 		leave()
 	var peer := ENetMultiplayerPeer.new()
+	_join_try += 1
 	var err := peer.create_client(ip, port)
 	if err != OK:
 		ui.notify(t("peer_failed") % err)
 		return false
-	_save_own_yard()
 	multiplayer.multiplayer_peer = peer
 	over_steam = false
 	is_host = false
 	phase = Phase.CONNECTING
+	_leave_own_yard_alone()
 	_save_settings()
 	remind_update(true)
 	ui.notify(t("connecting"))  # no addresses on screen: people stream this
@@ -918,19 +1069,28 @@ func join(ip: String, port: int) -> bool:
 
 
 func leave(reason: String = "") -> void:
+	_join_try += 1   # nobody waits for that one any more
 	trace.note("leave session: %s (%s)" % [reason if reason != "" else "our own doing", Phase.keys()[phase]])
 	var was_client := active() and not is_host
 	# the host's world is still loading: it arrives after we have left, see
 	# _on_scene_changed. Nothing may save until it is gone.
-	var was_loading := was_client and _mp_world_load
+	var was_loading := was_client and (_mp_world_load or _bail_after_load \
+		or (not _own_yard and is_instance_valid(_world_watch) and not bool(_world_watch.get("_built"))))
+	if was_client:
+		_save_own_yard()
+	# our own yard was never part of it: we stay there
+	var stays := was_client and not was_loading and _own_yard and is_world(get_tree().current_scene)
+	_left_alone = null
 	# without its sync too: the next copy could not be written
-	var was_in_mp_world := was_client and (in_world() or (not was_loading and is_world(get_tree().current_scene)))
+	var was_in_mp_world := was_client and not stays and (in_world() or (not was_loading and is_world(get_tree().current_scene)))
 	# the host plays on in this world: the guests' items must not stay frozen
 	# copies, their straw must go and the needles they held come back
 	if active() and is_host and world_sync != null:
 		for pid in players.keys():
 			if int(pid) != 1:
 				world_sync.forget_peer(int(pid))
+	# the ending goes to the title by itself, and that is where the rest is put right
+	var show := was_in_mp_world and in_ending()
 	if was_in_mp_world:
 		_world_going()
 	if multiplayer.multiplayer_peer != null and not (multiplayer.multiplayer_peer is OfflineMultiplayerPeer):
@@ -950,21 +1110,36 @@ func leave(reason: String = "") -> void:
 	_rules_hash = 0
 	_world_rx.clear()
 	_next_world.clear()
+	_borne.clear()
+	host_loads_since = 0
+	kit_base = null
+	ui.set_progress(-1.0)
 	_let_yard_go()
 	_mp_world_load = false
 	if world_sync != null:
 		world_sync.clear_avatars()
 	if was_client:
-		SaveManager.block_save = was_loading
-		_bail_after_load = was_loading
+		SaveManager.block_save = was_loading or show
+		_bail_after_load = was_loading or show
 		SaveManager.use_player_saves()
-	release_profile()
+	# until it stands, the host's yard still asks for its slot's countdown and gives its prize to the profile
+	if was_loading or show:
+		hold_profile()
+	else:
+		if was_client:
+			_leave_session_slot()
+		release_profile()
 	if reason != "":
 		ui.notify(reason)
 	ui.refresh()
-	if was_in_mp_world:
+	if was_in_mp_world and not show:
 		# the client's world is a borrowed copy; never let it linger or save
-		get_tree().change_scene_to_file(MENU_SCENE)
+		_to_menu()
+
+
+func _leave_session_slot() -> void:
+	if SaveManager.current_slot == SESSION_SLOT:
+		SaveManager.current_slot = 0
 
 
 func _mp_guard_online_services() -> void:
@@ -979,6 +1154,9 @@ func _mp_guard_online_services() -> void:
 # held: pending stats are saved first, then nothing. Afterwards it is read back from disk, which
 # drops the team's totals, and the yard is entered again so that solo play counts.
 var _profile_held := false
+var _slots_were := {}   # countdown and prize per save slot as they were then
+
+const SLOT_LISTS := ["countdown_spent", "forcetron_taken_slots"]
 
 
 func hold_profile() -> void:
@@ -988,23 +1166,73 @@ func hold_profile() -> void:
 	if pf == null or not ("_inert" in pf):
 		return
 	if not bool(pf.get("_inert")) and pf.has_method("save_profile"):
+		var prize: Variant = pf.get("forcetron_unlocked")
+		if _prize_was != null:
+			pf.set("forcetron_unlocked", _prize_was)
+		_no_borrowed_mark(pf)
 		pf.save_profile()
+		pf.set("forcetron_unlocked", prize)
 	pf.set("_inert", true)
 	_profile_held = true
+	_slots_were = {}
+	for f in SLOT_LISTS:
+		if pf.get(f) is Array:
+			_slots_were[f] = pf.get(f).duplicate()
+
+
+var _prize_was: Variant = null   # guest: whether the player had the clock's prize themselves. The host's yard gives it to the profile.
+
+var _mark_was: Variant = null    # guest: the same of the mark for having played in winter 2026, which the host's save has
+
+func _no_borrowed_mark(pf: Node) -> void:
+	if _mark_was != false:
+		return
+	# in that winter it is earned here and now. Who bought the game then gets it back in their own yard.
+	var wm: Variant = _game_class("WinterMark")
+	var now: bool = wm is Script and wm.get_script_method_list().any(func(m: Dictionary) -> bool: return m["name"] == "in_december") \
+		and bool(wm.call("in_december", int(Time.get_unix_time_from_system())))
+	if not now:
+		pf.set("winter_2026", false)
 
 
 func release_profile() -> void:
+	var pf := get_node_or_null("/root/Profile")
+	if pf != null and _prize_was != null:
+		pf.set("forcetron_unlocked", _prize_was)
+		_no_borrowed_mark(pf)
+	_prize_was = null
+	_mark_was = null
 	if not _profile_held:
 		return
 	_profile_held = false
-	var pf := get_node_or_null("/root/Profile")
 	if pf == null:
 		return
+	var anew := _new_games(pf)
 	pf.set("_inert", false)
 	if pf.has_method("load_profile"):
 		pf.load_profile()
+	for i in anew:
+		for f in anew[i]:
+			pf.get(f)[i] = anew[i][f]
+	if not anew.is_empty() and pf.has_method("save_profile"):
+		pf.save_profile()
 	if in_world() and bool(pf.get("_in_yard")) and pf.has_method("enter_yard"):
 		pf.enter_yard()
+
+
+# Save slots that got a new game while the profile was held: the clock only ever runs up and a prize stays taken, so
+# whatever went back was set back for one. {slot: {list: value}}
+func _new_games(pf: Node) -> Dictionary:
+	var out := {}
+	if _slots_were.size() < SLOT_LISTS.size():
+		return out
+	var clock: Array = pf.get(SLOT_LISTS[0])
+	var taken: Array = pf.get(SLOT_LISTS[1])
+	for i in mini(clock.size(), taken.size()):
+		if (i < _slots_were[SLOT_LISTS[0]].size() and clock[i] < _slots_were[SLOT_LISTS[0]][i]) \
+		or (i < _slots_were[SLOT_LISTS[1]].size() and _slots_were[SLOT_LISTS[1]][i] and not taken[i]):
+			out[i] = {SLOT_LISTS[0]: clock[i], SLOT_LISTS[1]: taken[i]}
+	return out
 
 
 const HELLO_LIMIT_S := 15.0
@@ -1028,7 +1256,7 @@ var _welcomed := false   # guest: the host has let us in
 
 # What is kept per connected player, by peer id.
 func _peer_tables() -> Array[Dictionary]:
-	return [pings, _way_out, way_ms, _behind_since, _loading_since, _world_no, _patient]
+	return [pings, _way_out, way_ms, _behind_since, _loading_since, _world_no, _patient, _build_parts]
 
 
 func _on_peer_disconnected(id: int) -> void:
@@ -1088,8 +1316,57 @@ func _broadcast_host_in_world(on: bool) -> void:
 	_public_t = PUBLIC_TICK
 	if players.has(1):
 		players[1]["state"] = "world" if on else "menu"
+	_bear_with_guests()
 	_rx_players.rpc(players)
 	ui.refresh()
+
+
+var _from_menu := false   # the loading screen went up in the menu: a save is on its way
+
+# Host: a big save takes a minute to load, and to the guests that looks like a host who has walked off.
+func _say_host_loads() -> void:
+	if not is_host or not linked() or world_sync != null or not players.has(1):
+		return
+	var on: bool = _from_menu or (is_instance_valid(_world_watch) and _world_watch != _left_alone)
+	if on != (str(players[1]["state"]) == "loading"):
+		players[1]["state"] = "loading" if on else "menu"
+		_load_pct_said = -1
+		_rx_players.rpc(players)
+		ui.refresh()
+	_bear_with_guests()
+	# as far as our own loading screen says
+	var far: Variant = Loading.get("_target") if on and Loading.get("_active") == true else null
+	if (far is float or far is int) and Time.get_ticks_msec() - _load_pct_at >= LOAD_PCT_MS:
+		var pct := clampi(int(float(far) * 100.0), 0, 100)
+		if pct != _load_pct_said:
+			_load_pct_said = pct
+			_load_pct_at = Time.get_ticks_msec()
+			_rx_load_pct.rpc(pct)
+
+
+var _borne := {}   # host: guests we do not give up while we load -> since when (msec)
+
+func _bear_with_guests() -> void:
+	if players.has(1) and str(players[1]["state"]) == "loading":
+		for id in players:
+			if id != 1 and not _borne.has(id):
+				_borne[id] = Time.get_ticks_msec()
+				_wait_long(id, true)
+	elif not _borne.is_empty():
+		for id in _borne:
+			_wait_less(id, Time.get_ticks_msec() - int(_borne[id]))
+		_borne.clear()
+
+
+const LOAD_PCT_MS := 200
+var _load_pct_said := -1
+var _load_pct_at := 0
+var host_load_pct := -1   # guest: how far the host's loading screen is
+
+@rpc("authority", "call_remote", "reliable")
+func _rx_load_pct(pct: int) -> void:
+	if not is_host and host_loads_since != 0:
+		host_load_pct = clampi(pct, 0, 100)
 
 
 func player_name(id: int) -> String:
@@ -1218,16 +1495,40 @@ func _rx_players(list: Dictionary) -> void:
 				world_sync.remove_avatar(id)
 	if not is_host and players.has(1):
 		var host_state := str(players[1].get("state", ""))
+		if host_state != "loading":
+			if host_loads_since != 0:
+				_wait_less(1, Time.get_ticks_msec() - host_loads_since)
+			host_loads_since = 0
+		elif host_loads_since == 0:
+			host_loads_since = Time.get_ticks_msec()
+			host_load_pct = -1
+			_wait_long(1, true)
+			ui.notify(t("host_loading"))
 		if phase == Phase.IN_WORLD and in_world() and host_state == "menu":
-			phase = Phase.LOBBY
-			SaveManager.block_save = false
-			SaveManager.use_player_saves()
-			ui.notify(t("host_back_menu"))
-			_world_going()
-			get_tree().change_scene_to_file(MENU_SCENE)
+			_host_left_yard()
 		elif phase == Phase.LOBBY and host_state != "world":
-			ui.set_status(t("host_in_menu"))
+			ui.set_status(t("host_loading") if host_state == "loading" else t("host_in_menu"))
 	ui.refresh()
+
+
+var host_loads_since := 0   # guest: msec we heard that the host is loading a yard, 0: it is not
+var _to_menu_after_show := false
+
+func _host_left_yard() -> void:
+	if in_ending():
+		_to_menu_after_show = true   # see _process
+		return
+	_to_menu_after_show = false
+	kit_base = null
+	phase = Phase.LOBBY
+	SaveManager.block_save = false
+	SaveManager.use_player_saves()
+	# we may play in a yard of our own until the host is back
+	restore_rules()
+	release_profile()
+	ui.notify(t("host_back_menu"))
+	_world_going()
+	_to_menu()
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -1244,6 +1545,7 @@ func _rx_client_ready(world_no: int) -> void:
 	_loading_since.erase(id)
 	players[id]["state"] = "world" if in_world() else "lobby"
 	_rx_players.rpc(players)
+	_rx_rules.rpc_id(id, host_rules())   # it has just gone back to those that came with the world
 	if world_sync != null:
 		# its new belt module knows no row's fields yet: forget that we already sent them
 		if is_instance_valid(world_sync.belts_sync):
@@ -1282,12 +1584,21 @@ var _load_began := 0
 var _world_no := {}       # host: peer id -> number of the last world sent to it
 var _world_in := 0        # guest: number of the last world that came in
 var _yard_held := false   # guest: the old yard stands still while a new world comes in
+var _began_in_show := false   # guest: the ending goes to the title by itself, and the new world waits for that
 
 
 func _let_yard_go() -> void:
 	if _yard_held:
 		_yard_held = false
-		get_tree().paused = false
+		get_tree().paused = _own_yard and _game_pauses(get_tree().current_scene)
+
+
+# Our own yard, by the ESC menu or while a new load of hay lands.
+func _game_pauses(yard: Node) -> bool:
+	if not is_world(yard):
+		return false
+	var menu := find_by_script(yard, "pause_menu.gd")
+	return (menu != null and menu.has_method("is_holding") and menu.is_holding()) or yard.get("_receiving_load") == true
 
 
 # Has the sender said hello and been let in? 0: called from here, not by a message.
@@ -1302,9 +1613,23 @@ func _in_step() -> bool:
 
 
 func _loading_world() -> bool:
-	if not _mp_world_load or Time.get_ticks_msec() - _load_began >= WORLD_LOAD_LIMIT_MS:
+	if Time.get_ticks_msec() - _load_began >= WORLD_LOAD_LIMIT_MS:
 		return false
-	return not is_instance_valid(_world_watch) or not bool(_world_watch.get("_built"))
+	# a yard of our own as well
+	if is_instance_valid(_world_watch):
+		return not bool(_world_watch.get("_built"))
+	return _mp_world_load or _bail_after_load or _loading_screen()
+
+
+var _screen_was := false
+
+func _loading_screen() -> bool:
+	var cs := get_tree().current_scene
+	if Loading.has_method("is_active") and bool(Loading.call("is_active")):
+		return true
+	# the menu fades out for a moment after a click on a save
+	var menu: Variant = cs.get("_menu") if is_menu(cs) else null
+	return is_instance_valid(menu) and menu.get("_leaving") == true
 
 
 func _still_loading(id: int) -> bool:
@@ -1336,6 +1661,12 @@ func send_world(id: int) -> void:
 	if world_sync == null:
 		return
 	factory_join()
+	world_sync._drop_needles_of(id)   # its hands are empty after the load
+	if world_sync.strands_sync != null:
+		world_sync.strands_sync.peer_gone(id)
+	if world_sync.yard_sync != null:
+		world_sync.yard_sync.hands_empty(id)
+	world_sync._peer_ack.erase(id)    # and its new yard counts its words from 1 again
 	_loading_since[id] = Time.get_ticks_msec()
 	_world_no[id] = int(_world_no.get(id, 0)) + 1
 	var got := pack(world_sync.build_payload(id))
@@ -1357,12 +1688,21 @@ func send_world(id: int) -> void:
 @rpc("authority", "call_remote", "reliable", 1)
 func _rx_world_begin(raw_size: int, packed_size: int, chunks: int, world_no: int) -> void:
 	_trace("world_begin")
+	_asked_world_at = -100000
+	# (a new pile on its way in: the game saved right before it)
+	if not _may_leave_yard(true):
+		leave(t_or("yard_not_saved", "Your own yard could not be saved, so it stays open. Is the disk full?"))
+		return
 	_world_in = world_no
 	_world_rx = {"raw": raw_size, "size": packed_size, "n": chunks, "parts": {}}
 	phase = Phase.LOADING
+	_began_in_show = in_ending()
 	# what is done in the old world from here on must not reach the new one
 	if world_sync != null:
 		world_sync.freeze()
+	# (one that still loads is held by the game itself)
+	var yard := get_tree().current_scene
+	if is_world(yard) and bool(yard.get("_built")) and not in_ending():
 		_yard_held = true
 		get_tree().paused = true
 	ui.set_status(t("receiving_world"))
@@ -1399,8 +1739,98 @@ func _rx_world_end() -> void:
 	_next_world = payload  # see _process
 
 
+# The game keeps a countdown and a prize per save slot in the player's own profile, also for a world out of our session
+# folder: so that one sits in a slot nobody has.
+var SESSION_SLOT: int = SaveManager.SLOT_COUNT - 1
+
+func _forget_slot(slot: int) -> void:
+	var pf := get_node_or_null("/root/Profile")
+	if pf == null:
+		return
+	for f in SLOT_LISTS:
+		var list: Variant = pf.get(f)
+		if list is Array and slot < list.size():
+			list[slot] = 0 if f == SLOT_LISTS[0] else false
+
+
+# The tools on a guest's bar, and the hay in its vac, are its own. A world of the host has the host's.
+var kit_base: Variant = null   # guest: the tools it was given when it came in
+
+var kit_given: Array = []      # guest: tools of its own that came with the host's world
+var _kit := {}                 # guest: its bar and its vac as last seen, in the save's own form
+var _kit_yard := 0             # guest: the host's yard that is for. After the host's QUICK LOAD it is another one.
+
+func _keep_kit(payload: Dictionary) -> void:
+	var yard := int(payload.get("mp_yard", 0))
+	kit_given = payload.get("mp_kit", []) if payload.get("mp_kit") is Array else []
+	if not payload.get("state") is Dictionary:
+		return
+	if kit_base != null and yard == _kit_yard and not _kit.is_empty():
+		payload["state"].merge(_kit, true)
+	else:
+		kit_base = null
+		_kit = {}
+		var tools: Array = Array(payload["state"].get("owned_tools", []))
+		for id in kit_given:
+			if not tools.has(id):
+				tools.append(id)
+		payload["state"]["owned_tools"] = tools
+	_kit_yard = yard
+
+
+# Several times a second (mp_yard): a QUICK LOAD of ours has gone over it before we hear of it.
+func note_kit() -> void:
+	if world_sync == null or phase != Phase.IN_WORLD:
+		return
+	_kit = {"owned_tools": GameState.owned_tools.keys()}
+	if "forcetron_taken" in GameState and GameState.forcetron_taken:
+		_kit["forcetron_taken"] = true
+	if GameState.has_method("hotbar_pins_on") and GameState.has_method("_saved_hotbar_pages"):
+		_kit["hotbar"] = GameState.hotbar_pins_on(0)
+		_kit["hotbar_pages"] = GameState._saved_hotbar_pages()
+		_kit["hotbar_page"] = GameState.hotbar_page
+	var pl: Variant = world_sync.player
+	var vac: Variant = pl.get("yard_vac") if is_instance_valid(pl) else null
+	if is_instance_valid(vac) and vac.has_method("fill"):
+		var hose: Variant = vac.get("hose")
+		var on_way := int(hose.carried()) if is_instance_valid(hose) and hose.has_method("carried") else 0
+		_kit["vac_fill"] = int(vac.fill()) + on_way
+		if "vac_outlet" in GameState:
+			_kit["vac_outlet"] = GameState.vac_outlet.duplicate()
+
+
+# Our player is watching the ending.
+func in_ending() -> bool:
+	var show: Variant = _game_class("EndingShow")
+	return show is Script and is_instance_valid(show.get("running"))
+
+
 func _enter_mp_world(payload: Dictionary) -> void:
+	# our own yard was still loading as this world began to come in, and has been played in since
+	if not _yard_held and not _may_leave_yard(true):
+		leave(t_or("yard_not_saved", "Your own yard could not be saved, so it stays open. Is the disk full?"))
+		return
+	_keep_kit(payload)
+	var old := get_tree().current_scene
+	var could_save: bool = is_world(old) and "block_save" in old and not old.block_save
+	if could_save:
+		old.block_save = true   # its autosave would write over the world we are about to load
+	SaveManager.use_scratch_dir(SESSION_DIR)
+	var path := SaveManager.slot_path(SESSION_SLOT)
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	var err := FileAccess.get_open_error() if f == null else OK
+	if f != null:
+		if not f.store_var(payload, true) or f.get_error() != OK:
+			err = ERR_FILE_CANT_WRITE
+		f.close()
+	if err != OK:
+		if could_save:
+			old.block_save = false   # we stay in a yard of our own
+		leave(t("world_write_failed") % err)
+		return
+	_own_yard = false
 	_let_yard_go()
+	_sound_on()
 	_stop_world_sync()
 	# Coming from a world (RESYNC, a new pile): the old one stays up while the new one loads. It must
 	# not be taken for the new one, or the sync starts on it and the new one never gets its items.
@@ -1408,16 +1838,15 @@ func _enter_mp_world(payload: Dictionary) -> void:
 	# before the yard loads, so splitters are built the host's way
 	apply_rules(payload.get("mp_rules"))
 	_host_game = payload.get("mp_game")
-	SaveManager.use_scratch_dir(SESSION_DIR)
-	var path := SaveManager.slot_path(0)
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	if f == null:
-		leave(t("world_write_failed") % FileAccess.get_open_error())
-		return
-	f.store_var(payload, true)
-	f.close()
+	_forget_slot(SESSION_SLOT)
+	var pf := get_node_or_null("/root/Profile")
+	if pf != null and _prize_was == null:
+		_prize_was = pf.get("forcetron_unlocked")
+		_mark_was = pf.get("winter_2026")
+	hold_profile()   # before it loads: the host's money and records would count as this player's best
 	SaveManager.block_save = false
-	SaveManager.begin_load(0)
+	SaveManager.begin_load(SESSION_SLOT)
+	_bail_after_load = false
 	_mp_world_load = true
 	# not sooner: a host that is gone before its world is all here would leave us in a paused yard for as long
 	_wait_long(1, true)
@@ -1425,6 +1854,8 @@ func _enter_mp_world(payload: Dictionary) -> void:
 	phase = Phase.LOADING
 	ui.set_status(t("loading_world"))
 	ui.close_panel()
+	if ui._chat_box.visible:
+		ui._close_chat()
 	Loading.show_screen("FIND THE NEEDLE", t("entering_yard") % player_name(1).to_upper())
 	Loading.enter_scene(GAME_SCENE)
 
@@ -1444,8 +1875,15 @@ func _rx_request_world() -> void:
 		return
 	_trace("request_world")
 	var id := multiplayer.get_remote_sender_id()
+	# pressed again before the first one got there: that one is on its way
+	if _loading_since.has(id) and Time.get_ticks_msec() - int(_loading_since[id]) < ASK_AGAIN_MS:
+		return
 	if is_host and world_sync != null:
 		send_world(id)
+
+
+const ASK_AGAIN_MS := 5000
+var _asked_world_at := -100000   # guest: until the world we asked for begins to come in
 
 
 func request_resync() -> void:
@@ -1460,9 +1898,11 @@ func request_resync() -> void:
 		for pid in ready:
 			send_world(int(pid))
 		ui.notify(t("resyncing_all"))
-	elif _loading_world() or not _world_rx.is_empty() or not _next_world.is_empty():
+	elif _loading_world() or not _world_rx.is_empty() or not _next_world.is_empty() \
+	or Time.get_ticks_msec() - _asked_world_at < ASK_AGAIN_MS:
 		ui.notify(t_or("resync_loading", "The world is still loading."))
 	else:
+		_asked_world_at = Time.get_ticks_msec()
 		_rx_request_world.rpc_id(1)
 		ui.notify(t("asking_world"))
 
@@ -1485,7 +1925,7 @@ func _rx_pose(stamp: int, pos: Vector3, yaw: float, pitch: float, tool: int, cro
 # in memory only, and a guest's own come back when the session ends.
 const RULE_KEYS := ["prop_decay", "prop_cap", "belt_cap", "belt_decay", "auto_clean",
 	"auto_clean_seconds", "always_day", "t_splitter_port_r",
-	"auto_clean_metal", "scrap_cap", "scrap_decay", "tuft_cap"]
+	"auto_clean_metal", "scrap_cap", "scrap_decay", "tuft_cap", "scrap_jams"]
 var _rules_saved := {}
 var _rules_hash := 0
 var _rules_t := 0.0
@@ -1516,11 +1956,15 @@ func apply_rules(d: Variant) -> void:
 	var cfg := get_node_or_null("/root/Cfg")
 	if cfg == null:
 		return
+	var known := _rules_saved.size()
+	for k in d:
+		if RULE_KEYS.has(k) and k in cfg and not _rules_saved.has(k):
+			_rules_saved[k] = cfg.get(k)
+	if _rules_saved.size() > known:
+		_note_own_settings()
 	for k in d:
 		if not RULE_KEYS.has(k) or not (k in cfg):
 			continue
-		if not _rules_saved.has(k):
-			_rules_saved[k] = cfg.get(k)
 		if cfg.get(k) == d[k]:
 			continue
 		cfg.set(k, d[k])
@@ -1530,7 +1974,7 @@ func apply_rules(d: Variant) -> void:
 func restore_rules() -> void:
 	_host_lets_debug = false
 	var cfg := get_node_or_null("/root/Cfg")
-	var changed := false
+	var changed := not _rules_saved.is_empty()   # the game may have written its file with the host's in it
 	if cfg != null:
 		for k in _rules_saved:
 			if cfg.get(k) != _rules_saved[k]:
@@ -1538,8 +1982,9 @@ func restore_rules() -> void:
 				_rule_changed(cfg, k)
 				changed = true
 	_rules_saved.clear()
-	if changed:
+	if changed and cfg != null:
 		_write_settings(cfg)
+	_note_own_settings()
 
 
 func _rule_changed(cfg: Node, k: String) -> void:
@@ -1566,7 +2011,8 @@ func _rules_tick(delta: float) -> void:
 @rpc("authority", "call_remote", "reliable", 0)
 func _rx_rules(rules: Dictionary) -> void:
 	_trace("rules", rules.size())
-	apply_rules(rules)
+	if phase == Phase.IN_WORLD or phase == Phase.LOADING:   # not in a yard of our own; the world brings them along
+		apply_rules(rules)
 
 
 # ---------------------------------------------------------------- ping
@@ -1709,20 +2155,10 @@ func _rx_pings(table: Dictionary) -> void:
 	pings = table
 
 
-# A guest sold something: the host's market is the real one (see mp_tables).
-@rpc("any_peer", "call_remote", "reliable", 0)
-func _rx_market_sale(sold: Dictionary, ever: Array, flat_ever: Array) -> void:
-	if not _in_step():
-		return
-	_trace("market_sale")
-	if is_host and world_sync != null and world_sync.tables_sync != null:
-		world_sync.tables_sync.on_market_sale(sold, ever, flat_ever)
-
-
 # One of the yard's side tables (paint, power tags, routes, clocks, plugs,
 # blueprint groups) changed; see mp_tables.gd.
 @rpc("any_peer", "call_remote", "reliable", 0)
-func _rx_table(table: String, packed: PackedByteArray, raw_size: int) -> void:
+func _rx_table(table: String, packed: PackedByteArray, raw_size: int, base: int) -> void:
 	if not _in_step():
 		return
 	var _t0_perf := Time.get_ticks_usec()
@@ -1731,7 +2167,7 @@ func _rx_table(table: String, packed: PackedByteArray, raw_size: int) -> void:
 		return
 	_trace("market" if table == "market" else "table " + table, data.size())
 	if world_sync != null and world_sync.tables_sync != null:
-		world_sync.tables_sync.on_table(multiplayer.get_remote_sender_id(), table, data)
+		world_sync.tables_sync.on_table(multiplayer.get_remote_sender_id(), table, data, base)
 	perf("rx_table", Time.get_ticks_usec() - _t0_perf)
 
 
@@ -1757,9 +2193,9 @@ func _rx_shop(spot: Dictionary) -> void:
 
 # Host -> guests: the time of day and moon phase (see mp_world on_day).
 @rpc("authority", "call_remote", "reliable", 0)
-func _rx_day(hour: float, phase: float) -> void:
+func _rx_day(clock: float, phase: float) -> void:
 	if world_sync != null:
-		world_sync.on_day(hour, phase)
+		world_sync.on_day(clock, phase)
 
 
 # A player started an emote; shown over their farmer's head.
@@ -1841,8 +2277,43 @@ func _init() -> void:
 	(Engine.get_main_loop() as SceneTree).node_added.connect(_on_node_added)
 
 
+const AUDIO_HOOK := """extends "%s"
+
+var mp_mod: Node
+
+func play_3d(key: String, pos: Vector3, vol_db: float = 0.0, pitch: float = 1.0) -> void:
+	if mp_mod.sounds == null or mp_mod.sounds.on_sound(key, pos, vol_db, pitch):
+		super(key, pos, vol_db, pitch)
+
+func play_3d_delayed(key: String, pos: Vector3, delay: float, vol_db: float = 0.0, pitch: float = 1.0) -> void:
+	if mp_mod.sounds != null and delay > 0.0 and not _heard_at(pos, _reach_of(key)):
+		mp_mod.sounds.on_far_sound(key, pos, delay, vol_db, pitch)
+		return
+	super(key, pos, delay, vol_db, pitch)
+"""
+var sounds: Node = null
+
+
+func _hook_audio(n: Node) -> void:
+	var base: Script = n.get_script()
+	if base == null or not n.has_method("play_3d") or not n.has_method("play_3d_delayed") \
+	or not n.has_method("_reach_of") or not n.has_method("_heard_at") \
+	or not base.get_script_constant_map().has("MIN_GAP"):
+		return
+	var hook := GDScript.new()
+	hook.source_code = AUDIO_HOOK % base.resource_path
+	if hook.reload() != OK:
+		print("[MPMod] sounds: unknown game build, guests hear less")
+		return
+	n.set_script(hook)
+	n.set("mp_mod", self)
+
+
 func _on_node_added(n: Node) -> void:
 	var tree := Engine.get_main_loop() as SceneTree
+	if n.name == "Audio" and n.get_parent() == tree.root:
+		_hook_audio(n)
+		return
 	if n.name != "Achievements" or n.get_parent() != tree.root:
 		return
 	tree.node_added.disconnect(_on_node_added)
@@ -1882,7 +2353,7 @@ func _read_cheats() -> void:
 		return
 	_cheats_read = true
 	var c := ConfigFile.new()
-	if c.load(CHEATS_PATH) == OK:
+	if load_cfg(c, CHEATS_PATH):
 		var seeds: Variant = c.get_value("runs", "seeds", [])
 		if seeds is Array:
 			for s in seeds:
@@ -1929,7 +2400,7 @@ func _mark_seed_cheated(run_seed: int) -> void:
 	_cheat_seeds[run_seed] = true
 	var c := ConfigFile.new()
 	c.set_value("runs", "seeds", _cheat_seeds.keys())
-	c.save(CHEATS_PATH)
+	save_cfg(c, CHEATS_PATH)
 
 
 # new_pile sets the new seed and then emits, so _seed_seen still holds the old one
@@ -1941,7 +2412,7 @@ func _on_new_pile() -> void:
 
 # The host's world would otherwise hand its achievements and numbers to anybody who joins.
 func guest_earns() -> bool:
-	return is_host or not active() or crew_achievements
+	return is_host or not active() or crew_achievements or (_own_yard and world_sync == null)
 
 
 func _on_achievement_heard(api: String) -> void:
@@ -2055,9 +2526,10 @@ func _rx_builds_list_ask() -> void:
 
 
 @rpc("authority", "call_remote", "reliable", 0)
-func _rx_builds_list(keys: PackedStringArray) -> void:
-	_trace("builds_list", keys.size())
-	if world_sync != null:
+func _rx_builds_list(packed: PackedByteArray, raw_size: int) -> void:
+	_trace("builds_list", packed.size())
+	var keys: Variant = unpack(packed, raw_size)
+	if world_sync != null and keys is PackedStringArray:
 		world_sync.on_builds_list(keys)
 
 
@@ -2079,14 +2551,42 @@ func _rx_tables_want() -> void:
 		world_sync.tables_sync.on_tables_want(multiplayer.get_remote_sender_id())
 
 
+# A full silo's row alone is over 100 KB, and Steam takes no message over 512.
+func send_builds(id: int, adds: Array, removes: Array) -> void:
+	var p := pack([adds, removes])
+	var n := ceili(float(p[0].size()) / WORLD_CHUNK)
+	for i in n:
+		_rx_builds.rpc_id(id, i, n, p[0].slice(i * WORLD_CHUNK, mini((i + 1) * WORLD_CHUNK, p[0].size())), p[1])
+
+
+const BUILDS_MAX := 32 << 20   # unpacked, from a guest
+var _build_parts := {}   # peer -> the pieces of its message so far
+
 @rpc("any_peer", "call_remote", "reliable", 0)
-func _rx_builds(adds: Array, removes: Array) -> void:
+func _rx_builds(i: int, n: int, piece: PackedByteArray, raw_size: int) -> void:
 	if not _in_step():
 		return
 	var _t0_perf := Time.get_ticks_usec()
-	_trace("builds", adds.size())
+	var from := multiplayer.get_remote_sender_id()
+	if i == 0:
+		_build_parts[from] = []
+	var parts: Array = _build_parts.get(from, [])
+	var limit := BUILDS_MAX if is_host else FULL_SYNC_MAX
+	if parts.size() != i or n > ceili(float(limit) / WORLD_CHUNK) or piece.size() > WORLD_CHUNK:
+		return   # its beginning was for another yard
+	parts.append(piece)
+	if i < n - 1:
+		return
+	_build_parts.erase(from)
+	var packed := PackedByteArray()
+	for part in parts:
+		packed.append_array(part)
+	var got: Variant = unpack(packed, raw_size, limit)
+	if not got is Array or got.size() != 2 or not got[0] is Array or not got[1] is Array:
+		return
+	_trace("builds", got[0].size())
 	if world_sync != null:
-		world_sync.on_builds(adds, removes, false, true)
+		world_sync.on_builds(got[0], got[1], false, true, from)
 	perf("rx_builds", Time.get_ticks_usec() - _t0_perf)
 
 
@@ -2119,14 +2619,35 @@ func _rx_tech(id: String, rank: int, paid: bool) -> void:
 		world_sync.on_tech(multiplayer.get_remote_sender_id(), id, rank, paid)
 
 
-# Packed: one full silo alone is over 100 KB in here, and Steam sends no message of over 512 KB.
+# Packed, and in pieces: one full silo alone is over 100 KB in here, and Steam sends no message of over 512 KB.
+const FULL_SYNC_MAX := 256 << 20
+var _full_parts: Array = []
+
+func send_full_sync_to(id: int, what: Array) -> void:
+	var p := pack(what)
+	var n := ceili(float(p[0].size()) / WORLD_CHUNK)
+	for i in n:
+		_rx_full_sync.rpc_id(id, i, n, p[0].slice(i * WORLD_CHUNK, mini((i + 1) * WORLD_CHUNK, p[0].size())), p[1])
+
+
 @rpc("authority", "call_remote", "reliable", 0)
-func _rx_full_sync(packed: PackedByteArray, raw_size: int) -> void:
+func _rx_full_sync(i: int, n: int, piece: PackedByteArray, raw_size: int) -> void:
 	var _t0_perf := Time.get_ticks_usec()
-	_trace("full_sync", packed.size())
-	var got: Variant = unpack(packed, raw_size)
+	_trace("full_sync", piece.size())
+	if i == 0:
+		_full_parts.clear()
+	_full_parts.append(piece)
+	if i < n - 1:
+		return
+	var packed := PackedByteArray()
+	for part in _full_parts:
+		packed.append_array(part)
+	_full_parts.clear()
+	var got: Variant = unpack(packed, raw_size, FULL_SYNC_MAX)
 	if world_sync != null and got is Array and got.size() == 4:
 		world_sync.on_full_sync(got[0], got[1], got[2], got[3])
+	else:
+		trace.note("full sync of %d KB not taken" % (raw_size / 1024))
 	perf("rx_full_sync", Time.get_ticks_usec() - _t0_perf)
 
 
@@ -2142,20 +2663,28 @@ func _rx_new_pile_request(on_credit: bool) -> void:
 # Host -> everyone: what happened to a loose needle. The host decides who holds
 # it, so two players grabbing the same needle cannot both hand it in.
 @rpc("authority", "call_remote", "reliable", 3)
-func _rx_needle(kind: String, idx: int, pos: Vector3, holder: int) -> void:
+func _rx_needle(kind: String, idx: int, pos: Vector3, holder: int, type: int, vel: Vector3) -> void:
 	_trace("needle")
 	if world_sync != null:
-		world_sync.on_needle(kind, idx, pos, holder)
+		world_sync.on_needle(kind, idx, pos, holder, type, vel)
+
+
+# Host -> guests: needles that have got a number, from this one on: [kind, where, taken, owed] each.
+@rpc("authority", "call_remote", "reliable", 3)
+func _rx_needles_new(from: int, rows: Array) -> void:
+	_trace("needles_new", rows.size())
+	if world_sync != null:
+		world_sync.on_needles_new(from, rows)
 
 
 # Guest -> host: a guest picked a needle up, put it down or used it up.
 @rpc("any_peer", "call_remote", "reliable", 3)
-func _rx_needle_req(kind: String, idx: int, pos: Vector3) -> void:
+func _rx_needle_req(kind: String, idx: int, pos: Vector3, type: int, vel: Vector3) -> void:
 	if not _in_step():
 		return
 	_trace("needle_req")
 	if is_host and world_sync != null:
-		world_sync.on_needle_req(multiplayer.get_remote_sender_id(), kind, idx, pos)
+		world_sync.on_needle_req(multiplayer.get_remote_sender_id(), kind, idx, pos, type, vel)
 
 
 # Guest -> host: a needle taken out of a scanner drawer ("take") or put back ("put"). Same channel
@@ -2270,13 +2799,13 @@ func _rx_report_mark(mark: String, why: String, unix: float) -> void:
 
 # A guest took something off a belt (see mp_props._watch_aim).
 @rpc("any_peer", "call_remote", "reliable", 0)
-func _rx_belt_take(id: int, kind: int, at: Vector3, seq: int) -> void:
+func _rx_belt_take(id: int, kind: int, at: Vector3, seq: int, needle: int, strands: int, box: int) -> void:
 	if not _in_step():
 		return
 	_trace("belt_take")
 	var p := _props()
 	if p != null and is_host:
-		p.on_belt_take(id, kind, at, seq)
+		p.on_belt_take(id, kind, at, seq, needle, strands, box, multiplayer.get_remote_sender_id())
 
 
 # The host: this item does not exist any more.
@@ -2290,13 +2819,13 @@ func _rx_prop_gone(id: int) -> void:
 
 # A bucket's old owner: what it really held as it changed hands.
 @rpc("any_peer", "call_remote", "reliable", 0)
-func _rx_prop_fill(id: int, stored: int) -> void:
+func _rx_prop_fill(id: int, stored: int, scrap: Array) -> void:
 	if not _in_step():
 		return
 	_trace("prop_fill")
 	var p := _props()
 	if p != null:
-		p.on_fill(id, stored)
+		p.on_fill(id, stored, scrap)
 
 
 # Hay a player's vac counted into their copy of a container that is not theirs.
@@ -2495,6 +3024,48 @@ func _rx_machine_fields(packed: PackedByteArray, raw_size: int) -> void:
 	perf("rx_machine_fields", Time.get_ticks_usec() - _t0_perf)
 
 
+@rpc("authority", "call_remote", "reliable", 0)
+func _rx_rigs(rows: Dictionary) -> void:
+	_trace("rigs", rows.size())
+	if world_sync != null and world_sync.rigs_sync != null:
+		world_sync.rigs_sync.on_rows(rows)
+
+
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _rx_lines(lines: Dictionary) -> void:
+	if not _in_step():
+		return
+	_trace("lines", lines.size())
+	if world_sync != null:
+		world_sync.on_lines(lines)
+
+
+@rpc("any_peer", "call_remote", "unreliable", 0)
+func _rx_sounds(rows: PackedFloat32Array) -> void:
+	var from := multiplayer.get_remote_sender_id()
+	if not _in_step() or (not is_host and from != 1):
+		return
+	_trace("sounds", rows.size())
+	if sounds != null:
+		sounds.on_rows(from, rows)
+
+
+@rpc("any_peer", "call_remote", "reliable", 0)
+func _rx_rig_drive(key: String, what: Array) -> void:
+	if not _in_step():
+		return
+	_trace("rig_drive", 1)
+	if is_host and world_sync != null and world_sync.rigs_sync != null:
+		world_sync.rigs_sync.on_drive(multiplayer.get_remote_sender_id(), key, what)
+
+
+@rpc("authority", "call_remote", "reliable", 0)
+func _rx_rig_answer(what: Array) -> void:
+	_trace("rig_answer", 1)
+	if world_sync != null and world_sync.rigs_sync != null:
+		world_sync.rigs_sync.on_answer(what)
+
+
 # A guest worked a machine's panel. The machine runs on the host, so the host
 # is the only one that acts on this; everyone else hears about it in the next
 # field tick like any other change.
@@ -2646,9 +3217,23 @@ func _rx_straw_claim(sid: int) -> void:
 var _custom_name := ""  # a name typed in the panel; empty = use the Steam name
 
 
+# ConfigFile.save() empties the file first: on a full disk everything in it would be gone.
+static func save_cfg(c: ConfigFile, path: String) -> bool:
+	# (it says OK on a full disk too)
+	if c.save(path + ".part") != OK or FileAccess.get_file_as_string(path + ".part") != c.encode_to_text():
+		DirAccess.remove_absolute(path + ".part")
+		return false
+	return DirAccess.rename_absolute(path + ".part", path) == OK
+
+
+static func load_cfg(c: ConfigFile, path: String) -> bool:
+	# (without the file: the game went down between taking the old one away and putting this one there)
+	return c.load(path if FileAccess.file_exists(path) else path + ".part") == OK
+
+
 func _load_settings() -> void:
 	var c := ConfigFile.new()
-	if c.load(SETTINGS_PATH) == OK:
+	if load_cfg(c, SETTINGS_PATH):
 		_custom_name = str(c.get_value("mp", "custom_name", ""))
 		public_told = bool(c.get_value("mp", "public_told", false))
 		belt_replay_off = bool(c.get_value("mp", "belt_replay_off", false))
@@ -2672,7 +3257,7 @@ func _save_settings() -> void:
 	c.set_value("mp", "crew_achievements", crew_achievements)
 	c.set_value("mp", "guests_debug", guests_debug)
 	c.set_value("bans", "list", bans)
-	c.save(SETTINGS_PATH)
+	save_cfg(c, SETTINGS_PATH)
 
 
 var public_told := false  # the note about public servers was read (mp_ui show_public_notice)
@@ -2897,7 +3482,9 @@ func _backup_tick(delta: float) -> void:
 
 # Returns the file written, or "" when there was nothing to keep or it failed.
 func backup_world(why: String) -> String:
-	if is_host or phase != Phase.IN_WORLD or world_sync == null or not is_instance_valid(world_sync.world):
+	# LOADING: a newer world is on its way, this one is still whole
+	if is_host or not phase in [Phase.IN_WORLD, Phase.LOADING] or _own_yard or world_sync == null \
+	or not is_instance_valid(world_sync.world):
 		return ""
 	factory_join()
 	# 0: for ourselves, with our own vac's hay and hose outlet
@@ -2910,31 +3497,36 @@ func backup_world(why: String) -> String:
 		host = t_or("backup_host_unknown", "host")
 	if payload.get("meta") is Dictionary:
 		payload["meta"]["name"] = "Co-op backup (%s)" % host
+	payload["mp_pictures"] = world_sync.board_pictures()
 	DirAccess.make_dir_recursive_absolute(BACKUP_DIR)
 	var stamp := Time.get_datetime_string_from_system(false).replace(":", "-").replace("T", "_")
 	var path := "%s/%s_%s.save" % [BACKUP_DIR, stamp, why]
-	var f := FileAccess.open(path, FileAccess.WRITE)
+	var f := FileAccess.open(path + ".part", FileAccess.WRITE)
 	if f == null:
 		trace.note("backup (%s): cannot write %s (error %d)" % [why, path, FileAccess.get_open_error()])
 		return ""
-	f.store_var(payload, true)
+	var written := f.store_var(payload, true) and f.get_error() == OK
 	f.close()
+	if not written or DirAccess.rename_absolute(path + ".part", path) != OK:
+		DirAccess.remove_absolute(path + ".part")
+		trace.note("backup (%s): could not be written whole, is the disk full?" % why)
+		return ""
 	trace.note("backup (%s): %s" % [why, path])
 	print("[MPMod] world backup written: %s" % path)
 	_prune_backups()
 	return path
 
 
-# Backup file names, oldest first (the names start with the date and time).
+# Backup file names, oldest first. By when they were written: the time in the names jumps back in autumn.
 func backup_files() -> Array:
 	var names: Array = []
 	if not DirAccess.dir_exists_absolute(BACKUP_DIR):
 		return names
 	for n in DirAccess.get_files_at(BACKUP_DIR):
 		if n.ends_with(".save"):
-			names.append(n)
+			names.append([FileAccess.get_modified_time(BACKUP_DIR + "/" + n), n])
 	names.sort()
-	return names
+	return names.map(func(e: Array) -> String: return e[1])
 
 
 func _prune_backups() -> void:
@@ -2952,14 +3544,18 @@ func restore_latest_backup() -> String:
 	if names.is_empty():
 		return t_or("backup_none", "No backups yet.")
 	var failed := t_or("backup_failed", "Could not restore the backup (%s).")
-	var path := BACKUP_DIR + "/" + str(names.back())
-	var f := FileAccess.open(path, FileAccess.READ)
-	if f == null:
-		return failed % "read"
-	var payload: Variant = f.get_var(true)
-	f.close()
+	var path := ""
+	var payload: Variant = null
+	while not payload is Dictionary and not names.is_empty():
+		path = BACKUP_DIR + "/" + str(names.pop_back())
+		var f := FileAccess.open(path, FileAccess.READ)
+		if f != null:
+			payload = f.get_var(true)
+			f.close()
 	if not (payload is Dictionary):
 		return failed % "damaged"
+	var pictures: Variant = payload.get("mp_pictures")
+	payload.erase("mp_pictures")
 	for m in ["use_player_saves", "next_free_slot", "has_save", "slot_path", "write_file"]:
 		if not SaveManager.has_method(m):
 			return failed % ("game has no " + m)
@@ -2973,5 +3569,17 @@ func restore_latest_backup() -> String:
 		SaveManager.call("_forget_summary", slot)
 	if not FileAccess.file_exists(target):
 		return failed % "write"
+	# the slot may have held a game before: its countdown and prize are not this one's
+	_forget_slot(slot)
+	var pf := get_node_or_null("/root/Profile")
+	if pf != null and pf.has_method("save_profile"):
+		pf.save_profile()
+	if pictures is Dictionary and not pictures.is_empty():
+		var dir := "user://paintings/slot_%d" % slot
+		DirAccess.make_dir_recursive_absolute(dir)
+		for key in pictures:
+			var png := FileAccess.open("%s/board_%s.png" % [dir, str(key).validate_filename()], FileAccess.WRITE)
+			if png != null and pictures[key] is PackedByteArray:
+				png.store_buffer(pictures[key])
 	trace.note("backup restored: %s -> slot %d" % [path, slot])
-	return t_or("backup_done", "Saved as a new game in slot %d. Load it with LOAD GAME, then host.") % slot
+	return t_or("backup_done", "Saved as a new game in slot %d. Load it with LOAD GAME, then host.") % (slot + 1)   # as the game counts them

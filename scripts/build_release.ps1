@@ -18,6 +18,7 @@ Copy-Item (Join-Path $root "mods\needle_party") "$stage\mods\needle_party" -Recu
 # Control blocks unsigned ones)
 if (Test-Path "$stage\mods\needle_party\native") { Remove-Item "$stage\mods\needle_party\native" -Recurse -Force }
 $never = "mp_probe*.gd", "mp_selftest*.gd", "mp_report*.gd", "mp_control*.gd", "mp_logs*.gd", "report.cfg", "ctl.cfg", "rig.dat",
+    "mp_*test.gd", "mp_testlib.gd", "mp_haylib.gd", "mp_suite.gd", "mp_shots.gd", "mp_drawprobe.gd", "mp_standprobe.gd",
     "*.dll", "*.so", "*.dylib", "*.exe", "*.np-orig"
 Get-ChildItem "$stage\mods\needle_party" -Recurse -Include $never | Remove-Item -Force
 Copy-Item (Join-Path $root "installer\install.ps1") "$stage\installer\"

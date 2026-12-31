@@ -37,7 +37,7 @@ func drawn_by_game() -> Dictionary:
 			if got.size() < 2 or got[1] < 0.0:
 				continue
 			out[q] = base + float(got[0])
-			var jam := i - first < int(st[6]) + int(st[7])
+			var jam := i < int(st[6]) + int(st[7])
 			var go := st[4] * lead if jam else st[1] * lead
 			var room := st[5] if jam else st[2]
 			off_max = maxf(off_max, absf(float(run.call("s_of", i)) + minf(go, room) - float(got[0])))

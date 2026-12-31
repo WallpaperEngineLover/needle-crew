@@ -45,8 +45,9 @@ const CLIENT_FROZEN_IF_MACHINE := ["extras", "belt_gates", "switch_boxes",
 
 # The areas a machine takes things in by, same as in mp_machines.
 const MOUTHS := ["_intake", "_hopper", "_mouth", "_mouth_area", "_wad_mouth",
-	"_brick_mouth", "_catch"]
+	"_brick_mouth", "_catch", "_scan_area", "_back", "_mouths"]
 var mouth_spots: Array = []   # guest: where they are, for mp_strands
+var put_outs: Array = []      # guest: machines that put out a part which blocks their belt, the host's do that
 
 const BUILD_ARRAYS := ["conveyors", "corners", "water_mains", "water_splitters",
 	"robotic_arms", "platforms", "stairs", "railings", "walls", "roofs", "scanners",
@@ -57,7 +58,8 @@ const BUILD_ARRAYS := ["conveyors", "corners", "water_mains", "water_splitters",
 	# not in the demo
 	"belt_gates", "switch_boxes", "hay_excavators", "skyline_cranes",
 	"belt_poles", "fixtures", "pipe_pumps", "extras"]
-const BUILD_SHAPE_KEYS := ["span", "rise", "kind", "sections", "rows", "side"]
+const BUILD_SHAPE_KEYS := ["span", "rise", "kind", "sections", "rows", "side", "tri", "tee", "cross"]
+const BUILD_WAY_KEYS := ["up", "fwd"]
 
 # Settings the game keeps in a save's meta, as { the name on Cfg: the name in the meta }. Without
 # them the guest's loader takes the defaults, and its warehouse, stand and shop end up elsewhere.
@@ -73,12 +75,11 @@ const OR_A := ["needle_taken", "discovered"]
 # the host's, and items could be taken twice
 const ADD_D := ["depot_stock", "gifts"]
 const HOST_ABS := ["run_secs", "lot_tier", "hay_initial", "money_peak", "pile_cleared",
-	"first_needle_secs", "first_clear_secs",
+	"first_needle_secs", "first_clear_secs", "complete_secs", "demo_complete_secs",
 	"mission_detour_to",
 	"has_hatch", "key_taken", "hatch_open", "completed", "case_goal", "endings"]
-# records anyone can set: the best of everybody's, both ways. The sale and how many
-# strands it was are one record.
-const SHARED_BEST := ["best_sale", "best_sale_strands", "best_combo", "best_income"]
+# records: only the host sells
+const HOST_BEST := ["best_sale", "best_sale_strands", "best_combo", "best_income"]
 const HOST_MAX := ["mission_index", "contract_index"]
 
 var avatars := {}
@@ -91,6 +92,9 @@ var strands_sync: Node  # loose straw on the ground
 var contracts_sync: Node  # the delivery truck and its contract
 var boards_sync: Node  # what is drawn on the paint boards
 var tables_sync: Node  # paint, power tags, routes, clocks, plugs, groups
+var rigs_sync: Node
+var yard_sync: Node  # doors, gates, the ending's hatch, fires, a guest's own tools
+var sounds_sync: Node
 var hose_sync: Node  # the yard vac's hose and outlet, to look at
 var doors_sync: Node  # what waits at a machine's input door
 var _pose_t := 0.0
@@ -164,7 +168,10 @@ func _ready() -> void:
 	boards_sync = _module("mp_boards.gd", "MPBoards")
 	tables_sync = _module("mp_tables.gd", "MPTables")
 	hose_sync = _module("mp_hose.gd", "MPHose")
+	rigs_sync = _module("mp_rigs.gd", "MPRigs")
+	sounds_sync = _module("mp_sounds.gd", "MPSounds")
 	doors_sync = _module("mp_doors.gd", "MPDoors")
+	yard_sync = _module("mp_yard.gd", "MPYard")
 	if field != null:
 		field.cells_redrawn.connect(_on_cells_redrawn)
 	if builds != null:
@@ -172,6 +179,8 @@ func _ready() -> void:
 	Tech.tech_changed.connect(_on_tech_changed)
 	GameState.pile_replaced.connect(_on_pile_replaced)
 	GameState.needle_found.connect(_on_needle_found)
+	get_tree().physics_frame.connect(_watch_shed)
+	GameState.needle_lost.connect(_on_needle_lost_here)
 	GameState.purchased.connect(_on_purchased)
 	rebaseline()
 	if mp.active():
@@ -188,10 +197,15 @@ func shutdown() -> void:
 		GameState.pile_replaced.disconnect(_on_pile_replaced)
 	if GameState.needle_found.is_connected(_on_needle_found):
 		GameState.needle_found.disconnect(_on_needle_found)
+	if GameState.needle_lost.is_connected(_on_needle_lost_here):
+		GameState.needle_lost.disconnect(_on_needle_lost_here)
+	var tree := Engine.get_main_loop() as SceneTree   # on the way out of the game we are off it already
+	if tree.physics_frame.is_connected(_watch_shed):
+		tree.physics_frame.disconnect(_watch_shed)
 	if GameState.purchased.is_connected(_on_purchased):
 		GameState.purchased.disconnect(_on_purchased)
 	for part: Node in [props_sync, belts_sync, machines_sync, strands_sync, contracts_sync, boards_sync,
-			hose_sync, doors_sync]:
+			hose_sync, rigs_sync, sounds_sync, doors_sync, yard_sync]:
 		if part != null:
 			part.shutdown()
 	clear_avatars()
@@ -216,8 +230,13 @@ func rebaseline() -> void:
 	_needle_put_at.clear()
 	_needle_wait.clear()
 	_holder.clear()
-	for idx in _needle_bodies():
+	var bodies := _needle_bodies()
+	for idx in bodies:
 		_needles[idx] = "free"
+		_told_at[idx] = _npos(bodies[idx])
+	_numbers_said = GameState.needle_positions.size()
+	if _is_client():
+		_note_belts()
 	_frozen = false
 
 
@@ -390,6 +409,9 @@ func _process(delta: float) -> void:
 
 
 func _process_inner(delta: float) -> void:
+	_back_was = GameState.hay_returned
+	if _is_client():
+		_straws_were = _straws_here()
 	_ease_host_key(delta)
 	if not mp.active() or not mp.linked():
 		return
@@ -400,6 +422,8 @@ func _process_inner(delta: float) -> void:
 	_tidy_build_tool()
 	if _frozen:
 		return
+	if not bool(world.get("_receiving_load")):
+		_debt_was = GameState.debt
 	if not _tech_queue.is_empty():
 		_flush_tech()
 	_hay_t += delta
@@ -415,6 +439,7 @@ func _process_inner(delta: float) -> void:
 		if _refreeze_t >= 1.0:
 			_refreeze_t = 0.0
 			_freeze_client_machines()
+			_drop_silent_avatars()
 	_needle_t += delta
 	if _needle_t >= 0.2:
 		_needle_t = 0.0
@@ -511,6 +536,9 @@ func _on_spot(kind: String, sender: int, spot: Dictionary) -> void:
 	var cur: Variant = Cfg.get(key)
 	if cur == null or (cur is Dictionary and cur == spot):
 		return
+	var seen: Variant = _spot_seen.get(kind)
+	if not mp.is_host and seen != null and cur is Dictionary and not cur.is_empty() and cur != seen:
+		return   # our player has just changed it, and that is not said yet: ours is the newer one
 	_put_spot(kind, spot)
 	Cfg.set(key, spot.duplicate(true))   # the game's calls set it too; this makes sure
 	_spot_seen[kind] = spot.duplicate(true)
@@ -544,7 +572,12 @@ func _put_spot(kind: String, spot: Dictionary) -> void:
 			return   # already there
 	if standing:
 		var down := "_take_%s_down" % kind
-		if builds.has_method(down):
+		if builds.has_method(down) and _is_client():   # what lies on its belt is the host's, and comes from there
+			var straws := _straws_out
+			_without_spill(func() -> void: builds.call(down))
+			_straws_out = straws
+			_straws_were = _straws_here()
+		elif builds.has_method(down):
 			builds.call(down)
 	if gone:
 		return
@@ -553,13 +586,15 @@ func _put_spot(kind: String, spot: Dictionary) -> void:
 		world.call(wanted, at, yaw)
 	elif world.has_method("_put_up_%s" % kind):
 		world.call("_put_up_%s" % kind, at, yaw)
+	if _is_client():
+		_note_said()   # its belt is not our player's
 
 
 # ---------------------------------------------------------------- day and night
-# The host's clock counts: it sends the hour and moon phase every DAY_TICK. A guest only steps its
-# clock when it is off by more than DAY_SLACK hours (about 4 real seconds), so the sky does not jump.
+# The host's clock counts: it sends it and the moon phase every DAY_TICK. A guest only steps its
+# clock when it is off by more than DAY_SLACK_S, so the sky does not jump.
 const DAY_TICK := 5.0
-const DAY_SLACK := 0.05
+const DAY_SLACK_S := 4.0
 const DAY_SCRIPT := "day_cycle.gd"
 var _day_t := 0.0
 var _day: Node = null
@@ -577,7 +612,7 @@ func _day_cycle() -> Node:
 
 
 func _day_tick(delta: float) -> void:
-	if not mp.is_host or mp.players.size() < 2:
+	if not mp.is_host or mp.players.size() < 2 or mp.in_ending():   # the show has a light of its own
 		return
 	_day_t += delta
 	if _day_t < DAY_TICK:
@@ -587,26 +622,85 @@ func _day_tick(delta: float) -> void:
 	if dc == null or not dc.has_method("hour") or _sun_is_held():
 		return
 	var ph: float = float(dc.call("phase")) if dc.has_method("phase") else -1.0
-	mp._rx_day.rpc(float(dc.call("hour")), ph)
+	mp._rx_day.rpc(_sky_clock(dc), ph)
+
+
+# The sandbox menu holds the sky at an hour or lets it run faster, for everybody: whoever has the menu open says so.
+const SKY_SLACK := 0.1   # hours
+var _sky: Variant = null   # [held, speed, hour] as last said or heard
+
+func _sky_now() -> Array:
+	var dc := _day_cycle()
+	if dc == null or not ("forced" in dc and "speed" in dc and dc.has_method("hour")):
+		return []
+	return [bool(dc.forced), float(dc.speed), float(dc.hour()) if dc.forced and dc.speed == 0.0 else -1.0]
+
+
+func watch_sky() -> void:
+	var now := _sky_now()
+	if now.is_empty() or mp.in_ending():
+		return
+	if _sky != null and _sky_differs(now):
+		mp._rx_event.rpc("sky", sky_word())
+		_sky_said_at = Time.get_ticks_msec()
+	_sky = now
+
+
+var _sky_said_at := -100000
+
+func _sky_differs(now: Array) -> bool:
+	return now[0] != _sky[0] or not is_equal_approx(now[1], _sky[1]) or absf(now[2] - _sky[2]) > SKY_SLACK
+
+
+func sky_word() -> Dictionary:
+	var dc := _day_cycle()
+	return {"held": bool(dc.forced), "speed": float(dc.speed), "clock": _sky_clock(dc), "phase": float(dc.phase()) if dc.has_method("phase") else -1.0}
+
+
+func on_sky(from: int, d: Dictionary) -> void:
+	if mp.is_host and from != 1 and not SaveManager.sandbox_run():
+		return
+	if not (d.get("held") is bool and d.get("speed") is float and d.get("clock") is float and is_finite(d["clock"])) or _sky_now().is_empty():
+		return
+	var dc := _day_cycle()
+	dc.forced = d["held"]
+	dc.speed = clampf(d["speed"], 0.0, 1000.0)
+	_set_sky_clock(dc, d["clock"])
+	if d.get("phase") is float and d["phase"] >= 0.0 and dc.has_method("set_phase"):
+		dc.set_phase(d["phase"])   # the moon stays as it was
+	_sky = _sky_now()
 
 
 # With "always day" on the sun stands still. Setting the hour then still lit the sky for that
 # hour, and the game put it back: the screen flickered every 5 seconds.
 func _sun_is_held() -> bool:
 	var cfg := get_node_or_null("/root/Cfg")
-	return cfg != null and "always_day" in cfg and bool(cfg.get("always_day"))
+	var dc := _day_cycle()   # (what is set in the sandbox menu goes before that option)
+	return cfg != null and "always_day" in cfg and bool(cfg.get("always_day")) and not (dc != null and dc.get("forced") == true)
 
 
-func on_day(hour: float, phase: float) -> void:
-	if mp.is_host:
+# The seconds since the first sunrise. Not the hour: the game sets that forwards only, and a clock that is a little ahead
+# would skip a whole day.
+func _sky_clock(dc: Node) -> float:
+	return float(GameState.run_secs) + float(dc.offset)
+
+
+func _set_sky_clock(dc: Node, clock: float) -> void:
+	dc.offset = clock - float(GameState.run_secs)
+	dc.relight()
+
+
+func on_day(clock: float, phase: float) -> void:
+	if mp.is_host or mp.in_ending():
 		return
 	var dc := _day_cycle()
 	if dc == null or not dc.has_method("set_hour") or _sun_is_held():
 		return
-	var mine := float(dc.call("hour"))
-	var off := absf(fposmod(mine - hour + 12.0, 24.0) - 12.0)  # across midnight too
-	if off > DAY_SLACK:
-		dc.call("set_hour", hour)
+	var now := _sky_now()
+	if Time.get_ticks_msec() - _sky_said_at < 2000 or (_sky != null and not now.is_empty() and _sky_differs(now)):
+		return   # our player has just picked another one, and the host did not know that yet
+	if absf(_sky_clock(dc) - clock) > DAY_SLACK_S:
+		_set_sky_clock(dc, clock)
 	if phase >= 0.0 and dc.has_method("set_phase") and dc.has_method("phase") \
 	and absf(float(dc.call("phase")) - phase) > 0.01:
 		dc.call("set_phase", phase)
@@ -670,10 +764,12 @@ func on_emote(id: int, emote: String) -> void:
 		return
 	var old := a.get_node_or_null("MPEmote")
 	if old != null:
+		a.remove_child(old)   # or the new one cannot have its name
 		old.queue_free()
 	var info := _emote_info(emote.substr(0, 40))
 	var bubble := Node3D.new()
 	bubble.name = "MPEmote"
+	bubble.visible = Cfg.get("no_hud") != true
 	bubble.position = Vector3(0, 2.45, 0)
 	a.add_child(bubble)
 	if info["icon"] != null:
@@ -721,11 +817,28 @@ func _hands() -> int:
 	var idx := _held_needle()
 	if idx >= 0:
 		needle = int(GameState.type_of(idx)) + 1
+		straws = 0   # count() counts the needle
 	return straws | (needle << 4)
+
+
+# Our own loose straws the host has no copy of: in the hand, on a blade, or on the ground with nobody near. The game's
+# save counts them all as well.
+func straws_carried() -> int:
+	var live := _live()
+	if live == null or strands_sync == null:
+		return 0
+	return live._active.filter(func(b: Variant) -> bool: return is_instance_valid(b) and b.is_inside_tree() \
+		and not b.has_meta("mp_ghost") and not b.has_meta("needle_index") and not strands_sync._mine.has(int(b.get_meta("mp_sid", 0)))).size()
+
+
+# by name: the game leaves it out of some builds, and this file would not load there
+func _parts_key() -> String:
+	return str((builds.get_script() as Script).get_script_constant_map().get("PAID_PARTS_KEY", "parts"))
 
 
 func on_pose(id: int, pos: Vector3, yaw: float, pitch: float, tool: int, crouch: float, moving: float, hands: int = 0, stamp: int = -1) -> void:
 	_last_at[id] = pos
+	_pose_at[id] = Time.get_ticks_msec()
 	var a: Node = avatars.get(id)
 	if not is_instance_valid(a):
 		a = _avatar_script.new()
@@ -742,6 +855,19 @@ func on_pose(id: int, pos: Vector3, yaw: float, pitch: float, tool: int, crouch:
 		# one straw is a straw; from two up the farmer holds a small ball of hay
 		var straws: int = hands & 15
 		strands_sync.set_hand(id, 0 if straws >= 2 else straws)
+
+
+# Guest: poses come twice a second at least. Without any that player is loading the yard anew, which only the host hears.
+const POSE_GONE_MS := 6000
+var _pose_at := {}   # peer -> msec of its last pose
+
+func _drop_silent_avatars() -> void:
+	if mp.is_host:
+		return
+	var now := Time.get_ticks_msec()
+	for id in avatars.keys():
+		if now - int(_pose_at.get(id, now)) > POSE_GONE_MS:
+			remove_avatar(id)
 
 
 func remove_avatar(id: int) -> void:
@@ -761,6 +887,8 @@ func clear_avatars() -> void:
 func forget_peer(id: int) -> void:
 	if mp.is_host:
 		_drop_needles_of(id)
+	if yard_sync != null:
+		yard_sync.peer_gone(id, _last_at.get(id))
 	_last_at.erase(id)
 	if props_sync != null:
 		props_sync.peer_gone(id)
@@ -781,7 +909,14 @@ func at_sell_stand(at: Vector3, reach := 0.3) -> bool:
 		return false
 	if s.has_method("payout_touches") and bool(s.call("payout_touches", at, reach)):
 		return true
-	return s.has_method("over_skirt") and bool(s.call("over_skirt", at))
+	if not s.has_method("over_skirt"):
+		return false
+	# the game takes what touches the plate around it, and an item's middle can be beside it then
+	var plate: Variant = s.get("_scale_plate")
+	if plate is Vector3:
+		var mid: Vector3 = s.to_global(plate)
+		at = at.move_toward(Vector3(mid.x, at.y, mid.z), reach)
+	return bool(s.call("over_skirt", at))
 
 
 # A payout empties the stand's pending count; this total only grows.
@@ -808,10 +943,16 @@ func watcher_spots() -> Array:
 	return out
 
 
+# The yard is being taken apart: the game is on its way to the menu or to another one.
+func is_going() -> bool:
+	var tree := Engine.get_main_loop() as SceneTree
+	return not is_instance_valid(world) or not world.is_inside_tree() or tree.current_scene != world
+
+
 func avatar_positions() -> Dictionary:
 	var out := {}
 	for id in avatars:
-		if is_instance_valid(avatars[id]):
+		if is_instance_valid(avatars[id]) and avatars[id].is_inside_tree():
 			out[id] = avatars[id].global_position
 	return out
 
@@ -1002,7 +1143,25 @@ func on_hay_want(pid: int, blocks: PackedInt32Array) -> void:
 
 var _dirty_since := 0
 
+var laid_frames := {}   # guest: frames in which our player has changed the yard, since that last went out
+
 func _on_builds_changed() -> void:
+	var ours: bool = _is_client() and (not _applying_builds or _settling)
+	if ours:
+		laid_frames[Engine.get_process_frames()] = true
+		var now := _straws_here()
+		_straws_out += maxi(0, now - _straws_were)
+		_straws_were = now
+		_fold_hay += float(GameState.hay_returned) - _back_was
+	_back_was = GameState.hay_returned
+	if _is_client() and "last_splice_fold" in builds:
+		_folded += int(builds.last_splice_fold)
+		builds.last_splice_fold = 0
+	if _is_client() and belts_sync != null:
+		belts_sync.hold_new()
+		if not _kept_due and ours:
+			_kept_due = true
+			_note_kept.call_deferred()
 	if not _applying_builds or _settling:
 		if not _builds_dirty:
 			_dirty_since = Time.get_ticks_msec()
@@ -1027,14 +1186,23 @@ func _freeze_now() -> void:
 
 func _bkey(d: Dictionary) -> String:
 	var parts := [str(d.get("type", ""))]
+	if parts[0] == "decoration":   # two flowers can stand on one spot
+		parts.append(str(d.get("id", "")))
 	for k in ["position", "a", "b"]:
 		if d.has(k):
 			parts.append(_qv(d[k]))
 	if d.has("yaw"):
 		parts.append(str(snappedf(float(d["yaw"]), 0.05)))
 	for k in BUILD_SHAPE_KEYS:
-		if d.has(k):
+		# a crane's masts are raised and lowered where it stands
+		if d.has(k) and not (k == "sections" and d.get("type") == "skyline_crane"):
 			parts.append("%s=%s" % [k, str(d[k])])
+	# the game builds a lift anew for these
+	if d.get("type") == "hay_lift":
+		parts.append("%s %s" % [d.get("down"), d.get("head_turn")])
+	for k in BUILD_WAY_KEYS:
+		if d.get(k) is Vector3:
+			parts.append("%s=%s" % [k, _qv(d[k])])
 	# A row can keep its place elsewhere: a belt gate and a belt meter have a transform (a gate's two
 	# ends are the belt's), a fixture has it in its parameter block. Without it all signs are one key.
 	if d.get("xform") is Transform3D:
@@ -1046,14 +1214,27 @@ func _bkey(d: Dictionary) -> String:
 	return "|".join(parts)
 
 
+# Two of a kind can share the point they are built from, turned to different sides: the halves of a half pipe, an area
+# and its outline, two signs back to back.
+static func facing(p: Dictionary) -> String:
+	var out := ""
+	for k in ["yaw", "roll", "pitch", "spin", "flip", "side", "s", "face_roll", "floor", "ceiling", "slack", "w", "form", "lean"]:
+		if p.has(k):
+			out += "%s%s," % [k, snappedf(p[k], 0.05) if p[k] is float else p[k]]
+	return out
+
+
 func _add_places(block: Variant, parts: Array) -> void:
 	if not (block is Dictionary):
 		return
+	parts.append(facing(block))
 	var names: Array = block.keys()
 	names.sort()
 	for k in names:
 		if block[k] is Vector3:
 			parts.append(_qv(block[k]))
+		elif block[k] is Transform3D:   # a foundation on its side
+			parts.append(_qv(block[k].origin) + _qv(block[k].basis.y) + _qv(block[k].basis.z))
 
 
 func _qv(v: Variant) -> String:
@@ -1135,6 +1316,16 @@ func flush_builds_now() -> void:
 		_flush_builds()
 
 
+var _drones_were := {}   # guest: key -> instance id, as the host knows them
+
+func _drones_here() -> Dictionary:
+	var out := {}
+	for n in builds.get("hay_drones") if builds.get("hay_drones") is Array else []:
+		if is_instance_valid(n) and not n.is_queued_for_deletion():
+			out[_bkey(n.to_dict())] = n.get_instance_id()
+	return out
+
+
 func _flush_builds() -> void:
 	_builds_dirty = false
 	var tb := Time.get_ticks_usec()
@@ -1148,7 +1339,19 @@ func _flush_builds() -> void:
 	for k in _bkeys:
 		if not cur.has(k):
 			removes.append(_bkeys[k])
-	_name_new_lines(adds)
+	# a drone taken down and put back at once: what was in its pod lies there now
+	if _is_client():
+		var drones := _drones_here()
+		for k in drones:
+			if _bkeys.has(k) and cur.has(k) and _drones_were.has(k) and _drones_were[k] != drones[k]:
+				adds.append(cur[k])
+				removes.append(_bkeys[k])
+	# a line cut in two: the pieces behind the cut stand where they stood and have a new number
+	var cut: Array = []
+	for k in cur:
+		if _bkeys.has(k) and int(cur[k].get("line", 0)) != int(_bkeys[k].get("line", 0)):
+			cut.append(cur[k])
+	_name_new_lines(adds + cut)
 	if _is_client():
 		for d in removes:
 			var k := _bkey(d)
@@ -1161,13 +1364,418 @@ func _flush_builds() -> void:
 			if _sync_due:
 				_own_news[k] = true
 	_bkeys = cur
+	if adds.is_empty() and removes.is_empty() and _is_client():   # a junction set another way: not for the next word
+		if _fold_hay >= THIN_HEAP:   # covered and uncovered again: the host's belt has kept all of it
+			GameState.hay_total -= _fold_hay
+			GameState.hay_returned -= _fold_hay
+			_back_was = GameState.hay_returned
+			GameState.set("_hay_dirty", true)
+		_note_kept()
+		var let_out: Array = props_sync.take_let_out(_tees() + _relaid()) if props_sync != null else []
+		if (not let_out.is_empty() or _straws_out > 0) and mp.active() and mp.linked():
+			mp._rx_event.rpc_id(1, "let_out", {"words": let_out, "straws": _straws_out, "belts": _relaid()})   # (the setting itself goes out after this)
+		laid_frames.clear()
+		_folded = 0
+		_fold_hay = 0.0
+		_note_belts()
+	elif _straws_out > 0 and _is_client() and mp.active() and mp.linked():   # a junction can have been turned with it
+		_note_kept()
+		# (what touches a changed piece the host lays anew itself, and bends)
+		mp._rx_event.rpc_id(1, "let_out", {"words": [], "straws": _straws_out, "belts": _relaid().filter(func(p: Dictionary) -> bool:
+			return not (adds + removes).any(func(d: Dictionary) -> bool: return _touches(p, d)))})
+	_straws_out = 0
 	if not adds.is_empty() or not removes.is_empty():
 		_flushed_at = Time.get_ticks_msec()
+		if machines_sync != null:
+			machines_sync.note_new(adds)
 		mp.trace.note("own builds out: %s added, %s removed" % [_types_of(adds), _types_of(removes)])
-		mp._rx_builds.rpc(adds, removes)
+		var word := _loads_word(adds, removes)
+		mp.send_builds(0, _saying(adds, word if removes.is_empty() else null), _saying(removes, word))
+		if _is_client():
+			_note_belts()
+		_touch_spots(adds + removes)
+		if mp.is_host:
+			var marks := _marks_of(adds)
+			_note_put_up(adds, 1)
+			for d in removes:
+				_note_taken_down(_bkey(d), d, 1, _stands_again(d, marks), null, removes.size())
 		if not adds.is_empty() and not removes.is_empty() and tables_sync != null:
 			tables_sync.say_clocks_of(adds)
+	if not cut.is_empty():
+		var lines := {}
+		for d in cut:
+			lines[_bkey(d)] = int(d["line"])
+		mp._rx_lines.rpc(lines)
 	_freeze_soon()
+
+
+# Guest: what our game has done with the loads of the belts we have just changed: kept on them, let out as items, or
+# given back as hay. To the host a belt that was turned round and one that was laid anew look the same, and a load we
+# have not seen yet is none of ours.
+func _loads_word(adds: Array, removes: Array) -> Variant:
+	if not _is_client():
+		return null
+	if removes.is_empty():   # a bend at the end of a belt that stands makes it shorter
+		_note_kept()
+		var let_out: Array = props_sync.take_let_out(adds + _relaid()) if props_sync != null else []
+		_fold_hay = 0.0
+		return [[], let_out, 0] if not let_out.is_empty() else null
+	mp.factory_join()
+	var ours := {}
+	var spots := {}   # asked first: to_dict() of every belt in the yard takes long
+	for d in adds:
+		ours[_bkey(d)] = true
+		spots[_qv(d.get("a", d.get("position")))] = true
+	var kept: Array = []
+	_note_kept()
+	for id in _kept if not adds.is_empty() else {}:
+		var p: Variant = instance_from_id(id)
+		if not is_instance_valid(p) or not p.is_inside_tree() or _kept[id].is_empty():
+			continue
+		var n: Node = p
+		while n != null and n != builds and not n.has_method("to_dict"):
+			n = n.get_parent()
+		if n == null or n == builds or not spots.has(_qv(n.a if "a" in n else n.global_position)) or not ours.has(_bkey(n.to_dict())):
+			continue
+		kept.append_array(_kept[id])
+	var word := [kept, props_sync.take_let_out(adds + removes + _relaid()) if props_sync != null else [], _folded, roundi(_fold_hay)]
+	_folded = 0
+	_fold_hay = 0.0
+	return word
+
+
+# It goes along in the first row.
+func _saying(rows: Array, word: Variant) -> Array:
+	if word == null or rows.is_empty():
+		return rows
+	var out := rows.duplicate()
+	out[0] = out[0].merged({LOADS_KEY: word})
+	return out
+
+
+# Guest: what lies on a belt that is new, or that starts elsewhere now, noted in the frame it was laid. A moment later
+# it has caught what fell off the old one, and that comes to the host as items.
+var _kept := {}         # belt instance id -> [[kind, where, needle], ...]
+var _belts_said := {}   # belt instance id -> where it started when we last looked
+var _kept_due := false
+
+func _note_kept() -> void:
+	_kept_due = false
+	if props_sync != null:
+		props_sync._watch_belts()   # they catch what has just come off the old ones at once
+	if strands_sync != null:
+		strands_sync._belts_n = -1
+	for p in BeltPath._live:
+		if not is_instance_valid(p) or not p.is_inside_tree() or not p.has_method("_relay_point"):
+			continue
+		var id: int = p.get_instance_id()
+		var start: Vector3 = p._point_at(0.0)
+		if _kept.has(id) or (_belts_said.has(id) and start.distance_squared_to(_belts_said[id]) < 0.01):
+			continue
+		var rows: Array = []
+		for i in range(int(p.run.first()), int(p.run.first()) + int(p.run.count())):
+			rows.append([int(p.run.kind_of(i)), p._relay_point(float(p.run.s_of(i))), int(p.run.needle_of(i)), 0, int(p.run.strands_of(i))])
+		_kept[id] = rows
+
+
+func _note_belts() -> void:
+	if belts_sync != null:
+		belts_sync.hold_new()
+	_kept.clear()
+	_belts_said.clear()
+	_note_said()
+	_drones_were = _drones_here()
+
+
+func _note_said() -> void:
+	for p in BeltPath._live:
+		if is_instance_valid(p) and p.is_inside_tree() and not _kept.has(p.get_instance_id()):
+			_belts_said[p.get_instance_id()] = p._point_at(0.0)
+
+
+var _fold_hay := 0.0   # guest: strands given back in the frames our player has changed the yard
+var _back_was := 0.0   # what was given back until this frame
+# Loose straws in our yard, but for the copies of other players' ones.
+func _straws_here() -> int:
+	var live := _live()
+	return live._active.size() - (strands_sync._ghost.size() if strands_sync != null else 0) if live != null else 0
+
+
+# Belts the game has laid anew without telling: a line that found no other way is put back as it was, but empty.
+func _relaid() -> Array:
+	var out: Array = []
+	for id in _kept:
+		var p: Variant = instance_from_id(id)
+		if is_instance_valid(p) and p.is_inside_tree():
+			out.append({"a": p._point_at(0.0), "b": p._point_at(p.path_length())})
+	return out
+
+
+# Whether a belt with these ends meets that piece, or is it. A bend takes up to 0.85 m off a belt.
+const TOUCH_END_M := 1.2
+const TOUCH_M := 4.0
+
+func _touches(belt: Dictionary, d: Dictionary) -> bool:
+	var type := str(d.get("type", ""))
+	if not (type.contains("conveyor") or type in ["underground_belt", "hay_lift", "hay_stairs"]):
+		return false   # a machine at its end: the host leaves that belt alone
+	for p: Vector3 in [belt["a"], belt["b"]]:
+		if d.get("a") is Vector3 and d.get("b") is Vector3:
+			if p.distance_to(Geometry3D.get_closest_point_to_segment(p, d["a"], d["b"])) < TOUCH_END_M:
+				return true
+		elif d.get("position") is Vector3 and Vector2(p.x - d["position"].x, p.z - d["position"].z).length() < TOUCH_M:
+			return true
+	return false
+
+
+# where the junctions stand whose arms can be set
+func _tees() -> Array:
+	var out: Array = []
+	for list in ["splitters", "joiners"]:
+		for n in builds.get(list) if builds.get(list) is Array else []:
+			if is_instance_valid(n) and n.is_inside_tree() and (n.has_method("set_entry") or n.has_method("set_out")):
+				out.append({"position": n.global_position})
+	return out
+
+
+var _straws_out := 0   # guest: single straws our belts let out in those frames
+var _straws_were := 0
+var _folded := 0   # guest: loads our game has given back as hay since then. Each cut counts from 0 again.
+
+
+const LOADS_KEY := "mp_loads"
+
+# Whether a removed row comes back in the same change: moved (one of its kind) or made into another kind on its spot.
+func _marks_of(adds: Array) -> Dictionary:
+	var out := {}
+	for d in adds:
+		if d is Dictionary:
+			out[d.get("type")] = true
+			out[_ends_of(d)] = true
+	return out
+
+
+func _ends_of(d: Dictionary) -> String:
+	return "@" + "|".join(["position", "a", "b"].map(func(k: String) -> String: return _qv(d.get(k))))
+
+
+func _stands_again(d: Dictionary, marks: Dictionary) -> bool:
+	return marks.has(d.get("type")) or marks.has(_ends_of(d))
+
+
+# Where somebody has built or taken down a moment ago.
+const TOUCHED_MS := 5000
+var _touched: Array = []   # [where, msec]
+
+func _touch_spots(rows: Array) -> void:
+	var now := Time.get_ticks_msec()
+	_touched = _touched.filter(func(e: Array) -> bool: return now - e[1] < TOUCHED_MS)
+	for d in rows:
+		if d is Dictionary and d.get("position") is Vector3 and _touched.size() < 500:
+			_touched.append([d["position"], now])
+
+
+func touched_lately(at: Vector3) -> bool:
+	var now := Time.get_ticks_msec()
+	return _touched.any(func(e: Array) -> bool: return now - e[1] < TOUCHED_MS and e[0].distance_to(at) < 0.1)
+
+
+# Host: two took the same building down at the same moment, and both games gave back what it cost. Or one took it down
+# and another set it down elsewhere: then it stands, and was paid back all the same.
+const TAKEN_DOWN_MS := 5000
+const REFUND_LOOKS := 40   # the exact refund is worked out for no more at once
+var _taken_down := {}   # key -> [msec, who changed it, set down elsewhere, what it gives back]
+
+# n: our copy that is about to go, null when it is gone already (or was ours to take)
+func _note_taken_down(key: String, d: Dictionary, who: int, moved: bool, n: Node3D, many: int) -> void:
+	if str(d.get("type", "")) == "candle":   # it burns down by itself, on every PC
+		return
+	var now := Time.get_ticks_msec()
+	var e: Array = _taken_down.get(key, [])
+	if n != null or who == 1:
+		if _taken_down.size() > 500:
+			for k in _taken_down.keys():
+				if now - _taken_down[k][0] > TAKEN_DOWN_MS:
+					_taken_down.erase(k)
+		_taken_down[key] = [now, [who], moved, _refund_for(key, d, n if many <= REFUND_LOOKS else null, who == 1)]
+		return
+	if e.is_empty() or now - e[0] > TAKEN_DOWN_MS or who in e[1] or (e[2] and moved):
+		return
+	e[1].append(who)
+	if SaveManager.sandbox_run():
+		return
+	mp.trace.note("%s taken down twice: one refund goes back" % str(d.get("type", "")))
+	var back: Dictionary = e[3]
+	GameState.money -= float(back["money"])
+	GameState.money_changed.emit(GameState.money)
+	if not back["parts"].is_empty():
+		take_parts(back["parts"])
+	if back["gift"] != "":
+		GameState.take_gift(back["gift"])
+	for pair in back["needles"]:
+		GameState._hold(GameState.type_of(int(pair[0])), -1)
+
+
+# Host: parts that are here twice go. A guest's own come with its next word on the stock: what is missing until then is
+# taken as soon as it is in.
+const PARTS_OWED_MS := 5000
+var _parts_owed: Array = []   # [kind, how many, msec]
+
+func take_parts(parts: Dictionary) -> void:
+	for id in parts:
+		var n: int = mini(int(parts[id]), GameState.depot_count(str(id)))
+		GameState.depot_take(str(id), n)
+		if n < int(parts[id]):
+			_parts_owed.append([str(id), int(parts[id]) - n, Time.get_ticks_msec()])
+
+
+func _take_owed() -> void:
+	var owed := _parts_owed
+	_parts_owed = []
+	for e in owed:
+		if Time.get_ticks_msec() - e[2] > PARTS_OWED_MS:
+			continue
+		var n: int = mini(e[1], GameState.depot_count(e[0]))
+		GameState.depot_take(e[0], n)
+		if n < e[1]:
+			_parts_owed.append([e[0], e[1] - n, e[2]])
+
+
+# Host: a guest's change of a piece that is not to be, because somebody else had changed it first (or in the very same way).
+# The guest has paid what the new pieces cost more than the old ones, or got back what they cost less.
+var _taken_back := {}   # key of a piece we did not let stand -> [msec, whose]
+
+func _undo_payment(made: Array, was: Array) -> void:
+	if SaveManager.sandbox_run():
+		return
+	var money := 0.0
+	var parts := {}
+	for pair in [[made, 1], [was, -1]]:
+		for d in pair[0]:
+			if not bool(d.get("gift", false)):
+				money += float(d.get("paid", 0.0)) * pair[1]
+			var bill: Variant = d.get(_parts_key())
+			for id in bill if bill is Dictionary else {}:
+				parts[id] = int(parts.get(id, 0)) + int(bill[id]) * pair[1]
+	mp.trace.note("a change undone, %.2f goes back" % money)
+	if money > 0.0:
+		_give_back(money)
+	elif money < 0.0:
+		GameState.money += money
+		GameState.money_changed.emit(GameState.money)
+	for id in parts:
+		if parts[id] > 0:
+			GameState.depot_refund({id: parts[id]})
+		elif parts[id] < 0:
+			take_parts({id: -parts[id]})
+
+
+# What our player has taken down of late, by its key: [entry of the undo list, which of its rows].
+var _undo_rows := {}
+var _undo_seen := []
+
+func _undo_row(key: String) -> Array:
+	var tool: Variant = player.get("build") if is_instance_valid(player) else null
+	var undo: Variant = tool.undo_log() if is_instance_valid(tool) and tool.has_method("undo_log") else null
+	var entries: Array = undo._entries if undo is Object and "_entries" in undo else []
+	var seen := [Engine.get_process_frames(), entries.size()]
+	if seen != _undo_seen:
+		_undo_seen = seen
+		_undo_rows.clear()
+		for j in range(entries.size() - 1, maxi(entries.size() - 6, 0) - 1, -1):
+			var rows: Array = entries[j].get("rows", [])
+			for i in rows.size():
+				if rows[i] is Dictionary:
+					_undo_rows.get_or_add(_bkey(rows[i]), [entries[j], i])
+	return _undo_rows.get(key, [])
+
+
+func _refund_for(key: String, d: Dictionary, n: Node3D, ours: bool) -> Dictionary:
+	var out := {"money": float(d.get("paid", 0.0)), "parts": {}, "gift": "", "needles": []}
+	var clock: Array = tables_sync.clock_row(d["position"]) if tables_sync != null and d.get("position") is Vector3 else []
+	if n != null and n.has_meta(&"clock_needles"):
+		out["needles"] = n.get_meta(&"clock_needles").duplicate(true)
+	elif n == null and not clock.is_empty():
+		out["needles"] = clock[2].duplicate(true)
+	# (of a belt the game works out the whole line, and belts that go with a machine have rows of their own)
+	if n != null and not "line_id" in n and builds.has_method("refund_of") and builds.pieces_going(n, true).size() == 1:
+		var r: Dictionary = builds.refund_of(n, true)
+		out["money"] = float(r.get("money", 0.0))
+		out["parts"] = r.get("parts", {})
+		if n.get("gift") == true:
+			out["gift"] = str(builds.id_of(n))
+		return out
+	if d.get(_parts_key()) is Dictionary:
+		out["parts"] = d[_parts_key()]
+	if bool(d.get("gift", false)):
+		out["money"] = 0.0
+	# what our player took down is on the game's list for taking it back, with what it gave (but for the socket)
+	var row: Array = _undo_row(key) if ours else []
+	if row.is_empty():
+		return out
+	var entry: Dictionary = row[0]
+	var costs: Array = entry.get("costs", [])
+	if entry["rows"].size() == 1:
+		out["money"] = float(entry.get("money", out["money"]))
+		out["parts"] = entry.get("parts", {})
+		var gifts: Dictionary = entry.get("gifts", {})
+		out["gift"] = str(gifts.keys()[0]) if gifts.size() == 1 else ""
+	elif not d.has("paid") and row[1] < costs.size():
+		out["money"] = float(costs[row[1]])
+	if not clock.is_empty() and clock[3] != null:
+		out["money"] += float(clock[4])
+	return out
+
+
+# Guest: when the warehouse grows, every game moves what hangs on its walls, and pays back what falls off. The host's
+# refund counts, and ours is no change of our player's to tell anybody.
+var _shed: Node = null
+var _shed_known := false
+var _shed_moves := false
+
+func _watch_shed() -> void:
+	if not _shed_known:
+		_shed_known = true
+		for c in world.find_children("*", "Node", true, false):
+			if c.get_script() is Script and String(c.get_script().get_global_name()) == "ShedFixtures":
+				_shed = c
+				break
+	if not _is_client() or not is_instance_valid(_shed) or _shed.get("_busy") != true:
+		_shed_moves = false
+		return
+	if not _shed_moves:
+		_shed_moves = true
+		flush_builds_now()
+	_after_shed.call_deferred(GameState.money, GameState.depot_stock.duplicate())
+
+
+# (the game pays within the step it is done in)
+func _after_shed(money: float, stock: Dictionary) -> void:
+	if not is_instance_valid(_shed) or _shed.get("_busy") == true:
+		return
+	_bkeys = _scan_builds()
+	_builds_dirty = false
+	if GameState.money <= money and GameState.depot_stock == stock:
+		return
+	var was := _capture_state()
+	GameState.money = minf(GameState.money, money)
+	GameState.depot_stock = stock
+	_emit_state_signals(was)
+
+
+func on_lines(lines: Dictionary) -> void:
+	if builds == null or _frozen:
+		return
+	for c in builds.conveyors + builds.water_mains:
+		if not is_instance_valid(c) or not c.is_inside_tree():
+			continue
+		var k := _bkey(c.to_dict())
+		if lines.has(k):
+			c.line_id = int(lines[k])
+			if _bkeys.has(k):
+				_bkeys[k]["line"] = int(lines[k])
+	if builds.has_method("_lines_stale"):
+		builds._lines_stale()
 
 
 # The game takes all pieces with one line number down together, and numbers its lines by counting up:
@@ -1247,7 +1855,8 @@ func _ask_for_list() -> void:
 func on_builds_list_ask(pid: int) -> void:
 	_scan_now()
 	flush_builds_now()
-	mp._rx_builds_list.rpc_id(pid, PackedStringArray(_bkeys.keys()))
+	var p: Array = mp.pack(PackedStringArray(_bkeys.keys()))
+	mp._rx_builds_list.rpc_id(pid, p[0], p[1])
 
 
 func on_builds_list(keys: PackedStringArray) -> void:
@@ -1338,7 +1947,8 @@ func _send_again(extra: Array, pairs: Array) -> bool:
 	if rows.is_empty():
 		return false
 	mp.trace.note("builds: %d of ours are not on the host, sent again" % rows.size())
-	mp.to_host(&"_rx_builds", [rows, []])
+	if mp.linked():
+		mp.send_builds(1, rows, [])
 	return true
 
 
@@ -1351,7 +1961,7 @@ func _ask_for_more() -> void:
 # One building that the two lists write differently: extra here and missing here at the same place.
 # Both go in one step, or the yard is taken down before the first one comes back.
 func _same_places(extra: Array, missing: Array) -> Array:
-	var place := func(k: String) -> String: return "|".join(k.split("|").slice(0, 2))
+	var place := func(k: String) -> String: return "|".join([k.get_slice("|", 0)] + _places_of(k))
 	var here := {}
 	for k in extra:
 		here.get_or_add(place.call(k), []).append(k)
@@ -1375,12 +1985,12 @@ func on_builds_want(pid: int, keys: PackedStringArray) -> void:
 		if _bkeys.has(k):
 			adds.append(_bkeys[k])
 	if not adds.is_empty():
-		mp._rx_builds.rpc_id(pid, adds, [])
+		mp.send_builds(pid, adds, [])
 
 
 # putting_right: our list is made the same as the host's, nobody took anything down.
 # from_net: straight from the network, where several can come in one frame.
-func on_builds(adds: Array, removes: Array, putting_right := false, from_net := false) -> void:
+func on_builds(adds: Array, removes: Array, putting_right := false, from_net := false, from := 0) -> void:
 	# a host that waits with a new pile still takes them: they are paid for already
 	if builds == null or (_frozen and not mp.is_host):
 		return
@@ -1396,12 +2006,23 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 	# anything we built locally goes out first so the rescan below can't swallow it
 	if _builds_dirty:
 		_flush_builds()
+	var said: Variant = null   # what their game did with the loads
 	var coming := {}
 	var kinds := {}
 	for a in adds:
 		if a is Dictionary:
+			if from_net:
+				a.erase("claw")   # an arm's load is the host's: it has fallen out there
+				if a.has(LOADS_KEY):
+					said = a[LOADS_KEY]
+					a.erase(LOADS_KEY)
 			coming[_spot_of(a)] = true
 			kinds[a.get("type")] = true
+	var marks := _marks_of(adds)
+	_touch_spots(adds + removes)
+	var fought := {}   # host: kinds of which somebody else has just moved or cut the very same piece: theirs stands
+	var alone := {}
+	var clashed: Array = []   # the rows they started from
 	var rows: Array = []
 	var leaving := {}
 	var gone: Array = []
@@ -1412,10 +2033,31 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 	for d in removes:
 		if not (d is Dictionary):
 			continue
+		if from_net and d.has(LOADS_KEY):
+			said = d[LOADS_KEY]
+			d.erase(LOADS_KEY)
 		var key := _bkey(d)
 		leaving[key] = true
 		_own_built.erase(key)
 		var n := _find_building(d, rows, cells)
+		if mp.is_host and from > 1:
+			var again_there := _stands_again(d, marks)
+			var e: Array = _taken_down.get(key, [])
+			var late: Array = _taken_back.get(key, [])
+			# it goes on from a piece we have just taken back, and has not heard of that yet
+			var chased: bool = n == null and not late.is_empty() and late[1] == from and Time.get_ticks_msec() - late[0] < TAKEN_DOWN_MS
+			if chased or (n == null and again_there and not e.is_empty() and Time.get_ticks_msec() - e[0] < TAKEN_DOWN_MS \
+			and e[2] and not from in e[1]):
+				clashed.append(d)
+				_taken_back.erase(key)
+				if not e.is_empty():
+					e[1].append(from)
+				if kinds.has(d.get("type")) and not d.has("line"):
+					fought[d.get("type")] = true
+			elif n != null:
+				alone[d.get("type")] = true
+			if not chased:
+				_note_taken_down(key, d, from, again_there, n, removes.size())
 		if n != null and not gone.has(n):
 			gone.append(n)
 			# our player may have made the same change already: then its row is the new one
@@ -1424,14 +2066,41 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 				again.append(n)
 			if kinds.has(d.get("type")):
 				moved.append(n)
+	# also where somebody else has just covered the same belt, or taken it down
+	var came: Array = adds.filter(func(d: Variant) -> bool: return d is Dictionary)
+	var covers: bool = mp.is_host and from > 1 and removes.any(func(d: Variant) -> bool: return d is Dictionary and came.any(_row_covers.bind(d)))
+	var stand: Array = adds.filter(func(d: Variant) -> bool: return d is Dictionary and not leaving.has(_bkey(d)) and _bkeys.has(_bkey(d)))
 	adds = adds.filter(func(d: Variant) -> bool: return d is Dictionary and (leaving.has(_bkey(d)) or not _bkeys.has(_bkey(d))))
+	# or there would be two machines for one, and two decks in each other
+	var second: Array = adds.filter(func(d: Dictionary) -> bool: return fought.has(d.get("type")) and not alone.has(d.get("type")))
+	if not second.is_empty():
+		mp.trace.note("moved or cut by two at once, the second is taken back: %s" % _types_of(second))
+		adds = adds.filter(func(d: Dictionary) -> bool: return not second.has(d))
+		mp.send_builds(0, [], second)
+		for d in second:
+			_taken_back[_bkey(d)] = [Time.get_ticks_msec(), from]
+	if not clashed.is_empty():
+		if adds.is_empty():
+			_undo_payment(second + stand, clashed)
+		elif not second.is_empty():
+			_undo_payment(second, clashed.filter(func(d: Dictionary) -> bool: return fought.has(d.get("type")) and not alone.has(d.get("type"))))
+	elif mp.is_host and from > 1:
+		_pay_back_twins(stand, from)
 	if adds.is_empty() and removes.is_empty():
+		if mp.is_host and from > 1 and said is Array and said.size() >= 3 and said[1] is Array:
+			_give_up_for(said[1])
 		_ask_for_more()
 		return
+	if mp.is_host and from > 1:
+		_note_put_up(adds, from)
 	var tables: Node = tables_sync if tables_sync != null \
 		and not gone.is_empty() and not adds.is_empty() else null
 	var kept := {}
 	if tables != null:
+		# set down elsewhere, by somebody who cannot know of the needle our player has just put in
+		for n in gone:
+			if not again.has(n) and n.has_meta(&"clock_needles"):
+				n.set_meta(&"clock_needles", tables.bank_unsaid(n, n.get_meta(&"clock_needles")))
 		tables.send_changes()
 		kept = tables.before_rebuild(gone, again)
 	_applying_builds = true
@@ -1446,11 +2115,40 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 		if builds.has_method("_jx_arm"):
 			builds._jx_arm()
 		builds.begin_sweep()
+	if mp.is_host and from > 1:
+		_fill_moved(moved, adds)
+	# host: what their game has let out. What ours lets out besides is not known there, and stays
+	var theirs: Variant = null
+	var covered: Array = []
+	var loads: Array = []   # host: what lies on the belts a guest has changed
+	_fold_sum = 0
+	var belts_were := {}
+	if mp.is_host and from > 1:
+		theirs = said[1].duplicate() if said is Array and said.size() >= 3 and said[1] is Array else []
+		covered = gone.filter(_covers.bind(adds))
+		if not covered.is_empty():   # what lay in its bends has gone back into the pile as well
+			loads.append_array(_empty_bends(covered))
+	# what stands on a deck goes before the deck, or the game refuses that
+	gone = gone.filter(func(n: Node) -> bool: return not (n is Platform or n is Roof)) + gone.filter(func(n: Node) -> bool: return n is Platform or n is Roof)
+	var gates := _gates_beside(gone)
+	if theirs is Array:
+		var pods: Array = gone.filter(func(n: Node) -> bool: return n.get("_stowed") is Array)
+		var rows_of := _pod_rows(pods, adds)
+		for n in pods:
+			_match_pod(n, theirs, rows_of.get(n))
 	for n in gone:
 		if is_instance_valid(n) and not n.is_queued_for_deletion():
-			_demolish(n, putting_right or moved.has(n))
+			if mp.is_host and from > 1 and said is Array and said.size() >= 3:
+				if belts_were.is_empty():
+					mp.factory_join()
+					for p in BeltPath._live:
+						belts_were[p] = true
+				for p in _belts_in(n):
+					loads.append_array(_fold(p._relay_take()) if _covers(n, adds) else p._relay_take())
+			var pod: bool = theirs is Array and n.get("_stowed") is Array and not n._stowed.is_empty()
+			_demolish(n, putting_right or moved.has(n), null if _covers(n, adds) else theirs, not "_carried" in n and not pod, pod)
 	if sweep and not adds_too:
-		builds.end_sweep()
+		_without_spill(builds.end_sweep, false, theirs)   # it takes the bends down as well
 	elif sweep:
 		_string_orphans()
 	mp.perf("builds.remove", Time.get_ticks_usec() - tb)
@@ -1458,14 +2156,24 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 		await _add_buildings(adds)
 	if sweep and adds_too:
 		tb = Time.get_ticks_usec()
-		builds.end_sweep()
+		_without_spill(builds.end_sweep, false, theirs)
 		mp.perf("builds.joints", Time.get_ticks_usec() - tb)
 	var stood := {}
+	if _is_client():
+		_note_said()   # what our player lays while we wait is ours
 	if not _builds_settled():
 		stood = _standing()
 		await _wait_builds_settled()
 	if tables != null:
 		tables.after_rebuild(kept)
+	for d in gates:
+		if not builds.belt_gates.any(func(g: Variant) -> bool: return is_instance_valid(g) and _bkey(g.to_dict()) == _bkey(d)):
+			_add_gate(d)
+	if not loads.is_empty():
+		_lay_loads(loads, belts_were, [said[0], theirs, said[2], said[3] if said.size() > 3 else -1])
+	if theirs is Array:
+		_give_up_for(theirs)
+		_even_fold(covers, came, said)
 	if from_net and stood.is_empty():
 		for k in leaving:
 			_bkeys.erase(k)
@@ -1485,9 +2193,559 @@ func on_builds(adds: Array, removes: Array, putting_right := false, from_net := 
 		boards_sync.note_places()
 	_applying_builds = false
 	mp.trace.note("builds end")
+	if _is_client():
+		if _builds_dirty:   # our player has changed some meanwhile: what those have kept is still to be said
+			if belts_sync != null:
+				belts_sync.hold_new()
+			var drones := _drones_here()
+			for d in came:   # and these were not our player
+				if drones.has(_bkey(d)):
+					_drones_were[_bkey(d)] = drones[_bkey(d)]
+		else:
+			_note_belts()
 	_freeze_soon()
 	if _is_client():
 		_ask_for_more()
+
+
+func _belts_in(n: Node) -> Array:
+	var out: Array = [n] if n is BeltPath else n.find_children("*", "Node3D", true, false).filter(func(c: Node) -> bool: return c is BeltPath)
+	return out.filter(func(p: Node) -> bool: return p.has_method("_relay_take"))
+
+
+# A belt that is only covered or uncovered: the game gives all its loads back.
+func _covers(n: Node, adds: Array) -> bool:
+	return n is BeltPath and n.has_method("to_dict") and adds.any(_row_covers.bind(n.to_dict()))
+
+
+func _row_covers(a: Dictionary, d: Dictionary) -> bool:
+	const BOTH := ["conveyor", "enclosed_conveyor"]
+	return BOTH.has(d.get("type")) and BOTH.has(a.get("type")) and a["type"] != d["type"] and _qv(a.get("a")) == _qv(d.get("a")) and _qv(a.get("b")) == _qv(d.get("b"))
+
+
+# What theirs let out of a drone's pod lies in a ring around the pad, and is none of the loads of a belt.
+const POD_RING := 1.75
+
+func _same_in_pod(a: Variant, b: Variant) -> bool:
+	return a is Dictionary and b is Dictionary and a.get("id") == b.get("id") and _pod_needle(a) == _pod_needle(b)
+
+
+# Which new row is which old drone, where several are moved at once: the one with the most of its load.
+func _pod_rows(pods: Array, adds: Array) -> Dictionary:
+	var out := {}
+	var pairs: Array = []
+	for n in pods:
+		var type: Variant = n.to_dict().get("type")
+		for i in adds.size():
+			if adds[i].get("type") == type:
+				var load: Array = adds[i].get("stowed", [])
+				var same := load.filter(func(r: Variant) -> bool: return n._stowed.any(_same_in_pod.bind(r))).size()
+				pairs.append([2 * same - load.size() - n._stowed.size(), n, i])
+	pairs.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
+	var used := {}
+	for p in pairs:
+		if not out.has(p[1]) and not used.has(p[2]):
+			out[p[1]] = adds[p[2]]
+			used[p[2]] = true
+	return out
+
+
+func _match_pod(drone: Node3D, theirs: Array, row: Variant) -> void:
+	if row is Dictionary and row.get("stowed") is Array:   # moved: it has its load with it, but only what is still in ours
+		var d: Dictionary = row
+		var type := str(d["type"])
+		var still: Array = []
+		for r in d["stowed"]:
+			var at: int = drone._stowed.find_custom(_same_in_pod.bind(r))
+			if at >= 0:
+				still.append(r)
+				drone._stowed.remove_at(at)
+			elif type == "depot_drone" and r is Dictionary and r.has("id"):
+				take_parts({str(r["id"]): 1})   # delivered here already
+		d["stowed"] = still
+		if type == "depot_drone":   # the game puts it into the stock, and theirs has done that
+			d.erase("stowed")
+			for r in drone._stowed:
+				if r.has("id"):
+					GameState.depot_give({str(r["id"]): 1})
+			drone._stowed.clear()
+	for rec in drone._stowed.duplicate():
+		if not rec.has("id"):
+			var idx := int(rec.get("needle", -1))
+			if _needle_bodies().has(idx) or _holder.has(idx):
+				drone._stowed.erase(rec)
+			continue
+		var state: Dictionary = rec.get("state", {})
+		var kind: int = props_sync._kind_of_item(String(rec["id"]), state)
+		if kind < 0:   # they send no word of these
+			drone._stowed.erase(rec)
+			continue
+		var best: Variant = null
+		var best_off := 0.5
+		for w in theirs:
+			if _is_load_word(w) and w[0] == kind and w[2] == int(state.get("needle", -1)):
+				var off := absf(Vector2(w[1].x - drone.global_position.x, w[1].z - drone.global_position.z).length() - POD_RING)
+				if off < best_off:
+					best_off = off
+					best = w
+		if best != null:
+			theirs.erase(best)
+			drone._stowed.erase(rec)
+
+
+static func _pod_needle(rec: Dictionary) -> int:
+	return int(rec["needle"]) if rec.has("needle") else int(rec.get("state", {}).get("needle", -1))
+
+
+static func _covered(n: Node) -> bool:
+	return String((n.get_script() as Script).get_global_name()).begins_with("Enclosed")
+
+
+func _empty_bends(lines: Array) -> Array:
+	var left: Array = []
+	mp.factory_join()
+	for c in builds.corners:
+		if not is_instance_valid(c) or not c.is_inside_tree() or not c.has_method("_relay_take"):
+			continue
+		var at: Vector3 = c.apex   # (one between a covered and an open belt is open)
+		if lines.any(func(n: Node) -> bool: return _covered(n) == _covered(c) and (at.distance_to(n.a) < 0.2 or at.distance_to(n.b) < 0.2)):
+			left.append_array(_fold(c._relay_take()))
+	return left
+
+
+var _fold_sum := 0   # host: strands on the belts and bends a guest has covered
+
+func _fold(loads: Array) -> Array:
+	var left := _not_folded(loads)
+	for e in loads:
+		if not left.has(e):
+			_fold_sum += int(e["rec"].get("strands", 0))
+	return left
+
+
+# Their game has given back what their copy showed. What has rolled on or off here since is put right.
+func _even_fold(covers: bool, adds: Array, said: Variant) -> void:
+	if not said is Array or said.size() < 4 or not said[3] is int or not (covers or int(said[2]) > 0) or adds.is_empty() \
+	or not adds.all(func(d: Dictionary) -> bool: return str(d.get("type", "")).ends_with("conveyor")):
+		return
+	var more: int = _fold_sum - said[3]
+	if more == 0:
+		return
+	mp.trace.note("covered here with %d strands on it, there with %d" % [_fold_sum, said[3]])
+	GameState.hay_total += more
+	GameState.hay_returned = maxf(0.0, GameState.hay_returned + more)
+	GameState.set("_hay_dirty", true)
+
+
+# The game folds no needle and no metal: a belt with that on it cannot be covered. It has come on here since.
+func _not_folded(loads: Array) -> Array:
+	return loads.filter(func(e: Dictionary) -> bool: return int(e["rec"].get("needle", -1)) >= 0 or int(e["rec"].get("strands", 0)) <= 0)
+
+
+# Host: for every load a guest's game has let out one of ours goes. Where there is none, theirs was only on their copy.
+func _give_up_for(words: Array) -> void:
+	mp.factory_join()
+	for w in words:
+		if not _is_load_word(w) or w[0] < 0:
+			continue
+		var strands: int = w[4] if w.size() > 4 and w[4] is int else -1
+		if props_sync.take_fallen(w[0], w[1], w[2], strands) or _take_ahead(w[0], w[1], w[2], strands):
+			continue
+		var id: int = w[3] if w.size() > 3 and w[3] is int else 0
+		if w[2] < 0 or _has_needle(w[2], id):
+			props_sync.drop_let_out(id)
+
+
+# A heap is only taken for one of about its size, or the difference would be gone or made out of nothing.
+static func same_heap(a: int, b: int) -> bool:
+	return a < 0 or b < 0 or absi(a - b) <= 5 + maxi(a, b) / 5
+
+
+# Host: what a guest's game let out as they set a junction another way. The setting comes right after it.
+func on_let_out(from: int, words: Array, straws: int, belts: Array) -> void:
+	var before: Variant = _tee_out.get(from)
+	if before != null:   # no setting has come after that one
+		_give_up_for(before[0])
+		_take_thin(before[1], before[3])
+	var word := [words, straws, Time.get_ticks_msec(), belts]
+	_tee_out[from] = word
+	# no setting follows where the game has put back a belt as it was, or ours is set that way already
+	await get_tree().create_timer(TEE_WAIT_S).timeout
+	if is_same(_tee_out.get(from), word):
+		_tee_out.erase(from)
+		if props_sync != null and not _frozen:
+			_give_up_for(words)
+			_take_thin(straws, belts)
+
+
+# Host: thin loose hay a guest's game has let fall as single straws from a belt that is here as it was. belts: [{a, b}, ...]
+func _take_thin(straws: int, belts: Array) -> void:
+	if straws <= 0 or belts.is_empty():
+		return
+	mp.factory_join()
+	for p in BeltPath._live:
+		if not is_instance_valid(p) or not p.is_inside_tree() or p.get("records_props") == false:
+			continue
+		var a: Vector3 = p._point_at(0.0)
+		var b: Vector3 = p._point_at(p.path_length())
+		if not belts.any(func(d: Variant) -> bool: return d is Dictionary and d.get("a") is Vector3 and d.get("b") is Vector3 and a.distance_to(d["a"]) < 0.1 and b.distance_to(d["b"]) < 0.1):
+			continue
+		for i in range(int(p.run.first()) + int(p.run.count()) - 1, int(p.run.first()) - 1, -1):
+			var n := int(p.run.strands_of(i))
+			if int(p.run.kind_of(i)) == BeltRun.Kind.TUFT and int(p.run.needle_of(i)) < 0 and n < THIN_HEAP and n <= straws:
+				straws -= n
+				p.take_record_at(i)
+
+
+const TEE_MS := 1000
+const TEE_WAIT_S := 0.5
+var _tee_out := {}   # guest: [words, straws, msec]
+
+func set_junction(what: Callable, from: int) -> void:
+	var out: Array = _tee_out.get(from, [[], 0, -TEE_MS, []])
+	_tee_out.erase(from)
+	if Time.get_ticks_msec() - out[2] >= TEE_MS:
+		out = [[], 0]
+	var words: Array = out[0].duplicate()
+	_without_spill(what, false, words, false, out[1])
+	_give_up_for(words)
+
+
+func _has_needle(idx: int, but: int) -> bool:
+	if _holder.has(idx) or _held_needles().has(idx) or _in_a_socket(idx):
+		return true
+	var save: Variant = SaveManager
+	if save.has_method("needles_held_in_row") and builds.every_placed().any(func(n: Variant) -> bool:
+		return is_instance_valid(n) and n.has_method("to_dict") and save.needles_held_in_row(n.to_dict()).has(idx)):
+		return true
+	return _needle_bodies().has(idx) or props_sync.has_needle(idx, but) or BeltPath._live.any(func(p: Variant) -> bool:
+		return is_instance_valid(p) and p.is_inside_tree() and range(int(p.run.first()), int(p.run.first()) + int(p.run.count())).any(func(i: int) -> bool: return int(p.run.needle_of(i)) == idx))
+
+
+# Host: who has put up what a moment ago. Two who build the very same piece both pay, and there is only one.
+var _put_up := {}   # key -> [msec, whose]
+
+func _note_put_up(adds: Array, who: int) -> void:
+	var now := Time.get_ticks_msec()
+	if _put_up.size() > 500:
+		for k in _put_up.keys():
+			if now - _put_up[k][0] > TAKEN_DOWN_MS:
+				_put_up.erase(k)
+	for d in adds:
+		_put_up[_bkey(d)] = [now, [who]]
+
+
+# Host: a guest has put up a free building that somebody else had just used: it is paid for.
+# the kinds that get dearer the more there are
+const CROWDED := ["scanners", "compressors", "pulpers", "papers", "briquette_presses", "wrappers", "silos", "pelletizers", "generators",
+	"boreholes", "tube_launchers", "piston_rakes", "hay_drones", "robotic_arms"]
+
+# What the game gives away: where it stands, and who knows its price (a free one says 0). "": its own build_cost().
+const GIFTS := {"compressor": ["compressors", "compressor_price"], "depot": ["wrappers", "depot_price"], "rake": ["piston_rakes", "rake_price"],
+	"depot_drone": ["hay_drones", "depot_drone_price"], "pole": ["power_poles", ""], "cabinet": ["cabinets", ""]}
+
+var _gifts_owed := {}   # host: guest and kind -> how many it has used that were gone
+
+func _note_gifts(who: int, dict: Dictionary, delta: Dictionary) -> void:
+	for id in delta:
+		var key := "%d %s" % [who, id]
+		var owed := int(_gifts_owed.get(key, 0))
+		if int(delta[id]) > 0 and owed > 0:   # it has taken that one down again: it never was one
+			var off := mini(owed, int(delta[id]))
+			delta[id] -= off
+			_gifts_owed[key] = owed - off
+		var short := -(int(dict.get(id, 0)) + int(delta[id]))
+		if short > 0 and GIFTS.has(id) and not SaveManager.sandbox_run():
+			_gifts_owed[key] = owed + short
+			if owed == 0:
+				_charge_gift(who, str(id), key)
+
+
+func _charge_gift(who: int, id: String, key: String) -> void:
+	for i in 10:   # its row can still be on the way
+		await get_tree().create_timer(0.4).timeout
+		if _frozen or int(_gifts_owed.get(key, 0)) <= 0 or not builds.get(GIFTS[id][0]) is Array:
+			break
+		_gifts_owed[key] = _charge_gifts(who, id, _gifts_owed[key])
+	_gifts_owed.erase(key)
+
+
+# How many are still to be found.
+func _charge_gifts(who: int, id: String, n: int) -> int:
+	for b in builds.get(GIFTS[id][0]).duplicate():
+		if n <= 0:
+			break
+		if not is_instance_valid(b) or b.get("gift") != true:
+			continue
+		var put: Array = _put_up.get(_bkey(b.to_dict()), [])
+		if put.is_empty() or put[1][0] != who or Time.get_ticks_msec() - put[0] > TAKEN_DOWN_MS:
+			continue
+		n -= 1
+		# (as before it stood: a free one does not count for the next one's price, but every depot does)
+		var price := 0.0
+		if id == "depot" and builds.has_method("depot_price_at") and builds.has_method("depot_count"):
+			price = builds.depot_price_at(maxi(0, builds.depot_count() - 1))
+		elif builds.has_method(GIFTS[id][1]):
+			price = builds.call(GIFTS[id][1])
+		b.gift = false
+		if GIFTS[id][1] == "":
+			price = b.build_cost()
+		if "paid_cost" in b:
+			b.paid_cost = price
+		var catalog: Variant = mp._game_class("BuildCatalog")
+		var bill: Variant = catalog.parts_of(id) if catalog is Script and builds.has_method("set_paid_parts") \
+			and catalog.get_script_method_list().any(func(m: Dictionary) -> bool: return m["name"] == "parts_of") else null
+		if bill is Dictionary and not bill.is_empty():
+			take_parts(bill)
+			builds.set_paid_parts(b, bill)
+		mp.trace.note("%s was free for one only: %.2f to pay" % [id, price])
+		GameState.money -= price
+		GameState.money_changed.emit(GameState.money)
+	return n
+
+
+func _pay_back_twins(stand: Array, who: int) -> void:
+	var twice: Array = []
+	for d in stand:
+		var e: Array = _put_up.get(_bkey(d), [])
+		if not e.is_empty() and not who in e[1] and Time.get_ticks_msec() - e[0] < TAKEN_DOWN_MS:
+			e[1].append(who)
+			twice.append(d)
+	if not twice.is_empty():
+		mp.trace.note("built by two at once, the second is paid back: %s" % _types_of(twice))
+		# the row of some kinds does not say what it cost
+		_undo_payment(twice.map(func(d: Dictionary) -> Dictionary:
+			var n: Node3D = _find_building(d) if not d.has("paid") else null
+			return d.merged({"paid": float(n.build_cost())}) if n != null and n.has_method("build_cost") else d), [])
+
+
+# Gates of the belts next to those that go. The game takes every gate down that touches one, but theirs stay.
+func _gates_beside(gone: Array) -> Array:
+	var out: Array = []
+	if not builds.has_method("gates_on") or not "belt_gates" in builds:
+		return out
+	for n in gone:
+		if not n is Conveyor:
+			continue
+		for g in builds.gates_on(n):
+			var home: Variant = g.get("conveyor")
+			if is_instance_valid(home) and not gone.has(home) and not gone.has(g):
+				out.append(g.to_dict())
+	return out
+
+
+# said: see _loads_word.
+func _lay_loads(loads: Array, belts_were: Dictionary, said: Array) -> void:
+	mp.factory_join()
+	var stay: Array = []
+	for w in said[0] if said[0] is Array else []:
+		var e: Variant = _load_like(loads, w)
+		if e != null:
+			e["at"] = w[1]
+			stay.append(e)
+	var out := 0
+	for w in said[1].duplicate():
+		if _load_like(loads, w) != null:
+			said[1].erase(w)
+			out += 1
+	var fresh: Array = BeltPath._live.filter(func(p: Variant) -> bool: return is_instance_valid(p) and p.is_inside_tree() and not belts_were.has(p) and p.get("records_props") != false)
+	# given back: what has no belt under it any more, then what lies nearest to an end
+	loads.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return _room_for(a, fresh)[1] < _room_for(b, fresh)[1])
+	# (as many as there, and of about the same size)
+	var back := 0
+	var most: int = said[2] if said[2] is int else 0
+	var hay: int = said[3] if said.size() > 3 and said[3] is int else -1
+	while back < most:
+		var could: Array = loads.filter(func(e: Dictionary) -> bool: return _not_folded([e]).is_empty())
+		if could.is_empty():
+			break
+		var each := maxi(hay - _fold_sum, 0) / (most - back) if hay >= 0 else -1
+		var like: Array = could.filter(func(e: Dictionary) -> bool: return same_heap(each, int(e["rec"].get("strands", 0))))
+		var e: Dictionary = like[0] if not like.is_empty() else could[0]
+		loads.erase(e)
+		_fold_sum += int(e["rec"].get("strands", 0))
+		back += 1
+	# Thin loose hay comes out as single straws there, also what has grown to a small heap here since. That is so where
+	# nothing has stayed on their belts, or no belt is under it.
+	loads = loads.filter(func(e: Dictionary) -> bool:
+		var thin: bool = int(e["rec"]["kind"]) == BeltRun.Kind.TUFT and int(e["rec"].get("strands", 0)) < THIN_HEAP and int(e["rec"].get("needle", -1)) < 0
+		return not thin or (not stay.is_empty() and _room_for(e, fresh)[0] != null))
+	var laid := {}
+	var n := 0
+	var any: Array = BeltPath._live.filter(func(p: Variant) -> bool: return is_instance_valid(p) and p.is_inside_tree() and not p.is_queued_for_deletion() and p.has_method("_relay_spill"))
+	for e in stay + loads:
+		var p: Variant = _room_for(e, fresh)[0]
+		if p != null:
+			laid.get_or_add(p, []).append(e)
+			n += 1
+		elif not any.is_empty() and not _is_loose(e["rec"]):
+			any[0]._relay_spill(e)
+		elif props_sync != null:
+			props_sync.spill_hay(e["at"], int(e["rec"].get("strands", 0)))
+	for p in laid:
+		p._relay_put_back(laid[p])
+	mp.trace.note("loads of changed belts: %d kept, %d let out, %d given back, %d they had not seen; %d on belts again" % [stay.size(), out, back, loads.size(), n])
+
+
+const END_SLACK := 0.05   # BeltPath.RELAY_END_SLACK
+
+# [the belt under it, how far it is from that one's nearer end]
+func _room_for(e: Dictionary, belts: Array) -> Array:
+	for p in belts:
+		var s: float = p._relay_s(e["at"])
+		if not is_nan(s) and s >= -END_SLACK and s <= p.path_length() + END_SLACK:
+			return [p, maxf(minf(s, p.path_length() - s), 0.0)]
+	return [null, -1.0]
+
+
+# Straw by the stalk: the game lays that out along the belt it was on.
+static func _is_loose(rec: Dictionary) -> bool:
+	return rec.get("state") is Dictionary and rec["state"].has("stalks")
+
+
+# Takes the nearest load of that kind off the list, one of about the same size if there is one. w: [kind, where, needle,
+# id, strands]. A needle in it is never taken for another.
+func _load_like(loads: Array, w: Variant, words: Array = []) -> Variant:
+	if not _is_load_word(w):
+		return null
+	var best: Variant = null
+	var best_d := 2.0 * LOAD_NEAR_M
+	var strands: int = w[4] if w.size() > 4 else -1
+	for e in loads:
+		var d: float = e["at"].distance_to(w[1])
+		if int(e["rec"]["kind"]) != w[0] or int(e["rec"].get("needle", -1)) != w[2] or d >= LOAD_NEAR_M:
+			continue
+		if not same_heap(strands, int(e["rec"].get("strands", -1))):
+			d += LOAD_NEAR_M
+		if d < best_d:
+			best_d = d
+			best = e
+	if best != null:
+		loads.erase(best)
+		words.erase(best.get("word"))
+	return best
+
+
+const THIN_HEAP := 20      # strands, twice what the game makes a heap of
+# Host: a load a guest's game has let out that has gone on to a belt that stays, here: a guest sees them a little late.
+func _take_ahead(kind: int, at: Vector3, needle: int, strands := -1) -> bool:
+	var best: Node = null
+	var row := -1
+	var best_d := AHEAD_M
+	for p in BeltPath._live:
+		if not is_instance_valid(p) or not p.is_inside_tree() or int(p.run.count()) == 0 or p.get("records_props") == false:
+			continue
+		if p._point_at(clampf(p._nearest(at)["s"], 0.0, p.path_length())).distance_to(at) > AHEAD_M:
+			continue
+		for i in range(int(p.run.first()), int(p.run.first()) + int(p.run.count())):
+			var d: float = p._point_at(float(p.run.s_of(i))).distance_to(at)
+			if d < best_d and int(p.run.kind_of(i)) == kind and int(p.run.needle_of(i)) == needle and same_heap(strands, int(p.run.strands_of(i))):
+				best_d = d
+				best = p
+				row = i
+	if best != null:
+		best.take_record_at(row)
+		mp.trace.note("a load of a guest's belt had gone on here: taken off, %.1f m further" % best_d)
+	return best != null
+
+
+const AHEAD_M := 2.5
+const LOAD_NEAR_M := 6.0   # a cut moves the first load behind it to the new end, and a guest sees all a little late
+
+# Host: what is in a machine a guest has moved, where their copy cannot know it (the bales waiting in a launcher).
+const ONLY_OURS := ["queue", "cannon_queue", "scrap", "blocks", "jam", "riders"]
+
+func _fill_moved(moved: Array, adds: Array) -> void:
+	var left := adds.duplicate()
+	for n in moved:
+		if not n is Node3D or n is BeltPath or not n.has_method("to_dict"):
+			continue
+		var d: Dictionary = n.to_dict()
+		if not ONLY_OURS.any(func(k: String) -> bool: return d.has(k)):
+			continue
+		var to: Array = left.filter(func(a: Dictionary) -> bool: return a.get("type") == d.get("type") and a.get("position") is Vector3)
+		if to.is_empty():
+			continue
+		# several at once keep their places to each other
+		var kin: Array = moved.filter(func(m: Node) -> bool: return m.get_script() == n.get_script())
+		var way := Vector3.ZERO
+		if kin.size() == to.size():
+			for m in kin:
+				way -= m.global_position / kin.size()
+			for a in to:
+				way += a["position"] / to.size()
+		var spot: Vector3 = n.global_position + way
+		to.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["position"].distance_squared_to(spot) < b["position"].distance_squared_to(spot))
+		left.erase(to[0])
+		for k in ONLY_OURS:
+			if d.has(k):
+				to[0][k] = d[k]
+			else:
+				to[0].erase(k)
+
+
+# those come out as single straws there
+func _is_thin(it: Node3D) -> bool:
+	return it is HayTuft and int(it.strands) < THIN_HEAP and int(it.needle_index) < 0
+
+
+func _is_theirs(it: Node3D, theirs: Array, thin := true) -> bool:
+	var kind: int = props_sync._kind_of_item(String(it.item_id), it.to_state())
+	var words: Array = theirs.filter(_is_load_word).map(func(w: Array) -> Dictionary: return {"rec": {"kind": w[0], "needle": w[2], "strands": w[4] if w.size() > 4 else -1}, "at": w[1], "word": w})
+	var theirs_too: bool = _load_like(words, [kind, it.global_position if it.is_inside_tree() else it.position, int(it.needle_index), 0, props_sync._strands_in(it)], theirs) != null
+	return theirs_too or (thin and _is_thin(it))
+
+
+static func _is_load_word(w: Variant) -> bool:
+	return w is Array and w.size() >= 3 and w[0] is int and w[1] is Vector3 and w[2] is int
+
+
+# What our own copy lets out as it goes, items and single straws, is not kept: whoever made the change has let it out
+# already. claw: but for the last item. theirs: what they have let out, when only that is to go (all: the rest as well).
+# most: so many single straws, those they have let out themselves.
+func _without_spill(what: Callable, claw := false, theirs: Variant = null, all := false, most := -1) -> void:
+	var ps := props_sync
+	if ps == null or ps.props == null:
+		what.call()
+		return
+	var live: Variant = ps.props.live
+	var had: Array = ps.props.items.duplicate()
+	var straws := {}
+	if live != null:   # thin loose hay comes off a belt as single straws
+		for b in live._active:
+			straws[b] = true
+	var was: bool = ps._busy
+	ps._busy = true
+	what.call()
+	if ps.props.items != had:
+		var before := {}
+		for it in had:
+			before[it] = true
+		var out: Array = ps.props.items.filter(func(x: Variant) -> bool: return not before.has(x))
+		if claw and not out.is_empty():
+			ps._on_added.call_deferred(out.pop_back())
+		for it in out:
+			var not_theirs: bool = theirs is Array and not _is_theirs(it, theirs, most < 0) and not all
+			if not_theirs and most > 0 and _is_thin(it) and int(it.strands) <= most:
+				most -= int(it.strands)
+				not_theirs = false
+			if not_theirs:
+				ps._on_added.call_deferred(it)
+			else:
+				ps._props_remove(it)
+	if live != null and strands_sync != null and live._active.size() > 0:
+		var fresh: Array = live._active.filter(func(b: Variant) -> bool: return is_instance_valid(b) and not straws.has(b) and b.is_inside_tree() and not b.has_meta("needle_index"))
+		for b in fresh if most < 0 else fresh.slice(0, most):
+			strands_sync._consume(b)
+	ps._busy = was
+
+
+# What an arm holds is the host's. A guest's copy would keep it and drop it when it is moved.
+func _without_claw(d: Dictionary) -> Dictionary:
+	d.erase("claw")
+	if d.get("type") == "depot_drone":   # the game puts that into the stock as it loads one
+		d.erase("stowed")
+	return d
 
 
 # Before the moved pole stands: end_sweep() would string its old neighbours to it, not to each other.
@@ -1680,13 +2938,14 @@ func _find_building(d: Dictionary, rows: Array = [], cells: Variant = null) -> N
 	if rows.is_empty():
 		for n in builds.every_placed():
 			if is_instance_valid(n) and not n.is_queued_for_deletion() and n.has_method("to_dict"):
-				rows.append([n, n.to_dict()])
+				var row: Dictionary = n.to_dict()
+				rows.append([n, row, _bkey(row)])
 	for e in rows:
 		var n: Node3D = e[0]
 		var nd: Dictionary = e[1]
 		if str(nd.get("type", "")) != want:
 			continue
-		if _bkey(nd) == key:
+		if e[2] == key:
 			return n
 		var err := 0.0
 		var compared := false
@@ -1695,16 +2954,33 @@ func _find_building(d: Dictionary, rows: Array = [], cells: Variant = null) -> N
 				err += d[k].distance_to(nd[k])
 				compared = true
 		# nothing to measure by: it would take the first of its type
-		if compared and err < best_err:
+		# (nor the other half of a tile, the other slope of a roof)
+		if compared and err < best_err and ["tri", "side", "id"].all(func(k: String) -> bool: return nd.get(k) == d.get(k)) and _turned_alike(nd, d):
 			best_err = err
 			best = n
 	return best
 
 
+# rest: what is in the pod still is only ours, and comes out.
+func _turned_alike(a: Dictionary, b: Dictionary) -> bool:
+	for k in ["up", "fwd"]:
+		if a.get(k) is Vector3 and b.get(k) is Vector3 and not a[k].is_equal_approx(b[k]) and a[k].distance_to(b[k]) > 0.1:
+			return false
+	return not (a.has("yaw") and b.has("yaw")) or absf(angle_difference(float(a["yaw"]), float(b["yaw"]))) < 0.1
+
+
+# theirs: what the guest has let out. all: ours goes in any case, but for hay stairs, whose load a guest's copy does not have.
 # What the other player took down goes here as well, but without giving anything back: they have got
 # the gift, the parts and the needles already, and twice would be one more of each.
-func _demolish(n: Node3D, quiet := false) -> void:
+func _demolish(n: Node3D, quiet := false, theirs: Variant = null, all := false, rest := false) -> void:
 	mp.factory_join()
+	if not quiet and tables_sync != null and n.has_meta(&"clock_needles"):
+		tables_sync.bank_unsaid(n, n.get_meta(&"clock_needles"))
+	# hay that is only a number in it, in an arm's claw or before a rake: the guest's copy has none to give back
+	if mp.is_host:
+		for f in ["_credit_the_undrawn", "_let_go_of_scraps"]:
+			if n.has_method(f):
+				n.call(f)
 	# All this reaches us as a change of the shared state. Needles in its drawer are lost: that does
 	# not, so each side notes it, unless the machine is only moved or built anew.
 	var back := {}
@@ -1721,28 +2997,43 @@ func _demolish(n: Node3D, quiet := false) -> void:
 			n.remove_meta(held)
 	# What the building holds comes out where it is taken down. They have let it
 	# out already and it reaches us as items, so ours would make it all twice.
-	var ps := props_sync
-	var had: Array = []
-	if ps != null:
-		had = ps.props.items.duplicate()
-		ps._busy = true
+	# But for what an arm or a drone has in its claw: only ours has it.
+	var claw: bool = mp.is_host and (("_claw_rec" in n and not n._claw_rec.is_empty()) or (n.has_method("_holds_record") and n._holds_record()))
 	# a drone lets its pod out, and the item clean-up below does not catch needles or depot stock.
 	# The list itself is emptied: restore_stowed() of a depot drone gives stock back.
 	var pod: Variant = n.get("_stowed")
-	if pod is Array:
+	if pod is Array and not rest:
 		pod.clear()
-	if not _takes_more(n) and builds.has_method("demolish_blocked_reason") and str(builds.demolish_blocked_reason(n)) == "":
-		builds.demolish(n)
-	if is_instance_valid(n) and not n.is_queued_for_deletion():
-		builds._demolish_one(n)
-	if ps != null:
-		if ps.props.items != had:
-			var before := {}
-			for it in had:
-				before[it] = true
-			for it in ps.props.items.filter(func(x: Variant) -> bool: return not before.has(x)):
-				ps._props_remove(it)
-		ps._busy = false
+	# The game gives back the price of the dearest of its kind and lets that one have this one's. Not for one that is
+	# only moved, nor where the price comes from whoever took it down.
+	var prices := {}
+	for list in CROWDED:
+		var arr: Variant = builds.get(list)
+		if arr is Array and Array(arr, TYPE_NIL, &"", null).has(n):   # a typed list complains about any other kind
+			if quiet or (machines_sync != null and "paid_cost" in n and machines_sync.price_is_said(n)):
+				for m in arr:
+					if is_instance_valid(m) and m != n and m.get("paid_cost") != null:
+						prices[m] = m.paid_cost
+			break
+	# a door, or a hatch in a roof: the piece that fills the gap comes as a row of its own
+	var closes: bool = "hatch_close_off" in builds and not builds.hatch_close_off
+	if closes:
+		builds.hatch_close_off = true
+	_without_spill(func() -> void:
+		if not _takes_more(n) and builds.has_method("demolish_blocked_reason") and str(builds.demolish_blocked_reason(n)) == "":
+			builds.demolish(n)
+		if is_instance_valid(n) and not n.is_queued_for_deletion():
+			builds._demolish_one(n), claw, theirs, all)
+	for m in prices:
+		if is_instance_valid(m):
+			m.paid_cost = prices[m]
+	if closes:
+		builds.hatch_close_off = false
+	# a deck or a roof with something on it, that has only lost a tile: its pieces are on their way
+	if quiet and is_instance_valid(n) and not n.is_queued_for_deletion() and (n is Platform or n is Roof):
+		(builds.platforms if n is Platform else builds.roofs).erase(n)
+		n.get_parent().remove_child(n)
+		n.queue_free()
 	if back.keys().any(func(f: String) -> bool: return GameState.get(f) != back[f]):
 		var said := _capture_state()
 		for f in back:
@@ -1765,7 +3056,7 @@ const BUILD_EXTRAS := ["demo_withheld"]
 # clear() also resets these tables. An empty stand-in takes that: a real reset can hand the needles
 # in a socket back out.
 const CLEARED_TABLES := ["clocks", "machine_paint", "tags", "routes", "plugs", "groups"]
-const TABLE_ROWS := ["machine_clocks", "machine_paint", "power_tags", "power_plugs",
+const TABLE_ROWS := ["paint", "machine_clocks", "machine_paint", "power_tags", "power_plugs",
 	"blueprint_groups", "splitter_routes"]
 
 
@@ -1844,6 +3135,8 @@ func _any_belt_side(nodes: Array) -> bool:
 # from_array() below, for game builds without add_rows(), starts with clear(): what it empties has
 # to be put aside first, and the yard's own colours are still lost there. add_rows() clears nothing.
 func _add_rows(dicts: Array) -> void:
+	if _is_client():
+		dicts = dicts.map(func(d: Variant) -> Variant: return _without_claw(d.duplicate()) if d is Dictionary and d.get("type") == "depot_drone" else d)
 	if builds.has_method("add_rows"):
 		var t0 := Time.get_ticks_usec()
 		builds.add_rows(dicts)
@@ -1971,6 +3264,7 @@ func _freeze_client_machines() -> void:
 	var clock := _factory_clock()
 	var clock_stops: bool = clock != null and clock.has_method("set_machine_on")
 	mouth_spots.clear()
+	put_outs.clear()
 	for a in CLIENT_FROZEN + CLIENT_FROZEN_IF_MACHINE:
 		var arr: Variant = builds.get(a)
 		if not (arr is Array):
@@ -1992,12 +3286,17 @@ func _freeze_client_machines() -> void:
 				n._core_leave()
 			elif n.has_method("core_hold"):
 				n.core_hold(true)
-			if "low_fuel_minutes" in n:
-				_no_fuel_watch(n)
+			if n.has_method("core_slow"):
+				_no_slow_look(n)
+			if n.has_method("_put_out_blocker"):
+				put_outs.append(n)
 			_close_mouths(n)
 			if n.has_meta("mp_stopped"):
 				continue
 			n.set_meta("mp_stopped", true)
+			# another recipe hands out what it holds, on every PC that hears of it: only the host's does
+			if n.has_method("set_recipe") and "props" in n:
+				n.set("props", null)
 			n.set_process(false)
 			n.set_physics_process(false)
 			# not process_mode: a disabled node has no collision body and no smoke or fire
@@ -2006,9 +3305,9 @@ func _freeze_client_machines() -> void:
 			_still_animations(n)
 
 
-# Once a second the game works out how long a generator's fuel lasts, which a held one does not burn: it would wipe
-# the host's answer.
-func _no_fuel_watch(n: Node) -> void:
+# Once a second the game looks at a machine, held or not: how long a generator's fuel lasts (it would wipe the host's
+# answer), what waits before an assembler and has to be put out, the bale that has fallen against a panel press.
+func _no_slow_look(n: Node) -> void:
 	var core: Script = mp._game_class("FactoryCore")
 	if core != null and core.has_script_method("slow"):
 		core.call("slow", n, false)
@@ -2017,15 +3316,24 @@ func _no_fuel_watch(n: Node) -> void:
 # A held machine still takes in what its mouth sees, so the guest's mouths see nothing: the host's
 # machine takes the item. Asked again every second, an upgrade makes a new area.
 func _close_mouths(n: Node) -> void:
-	for mouth in MOUTHS:
-		var a: Variant = n.get(mouth)
-		# an Area3D, or the game's own LooseVolume (silo, smelter), which is none but works alike
-		if not (a is Node3D) or not a.has_method("get_overlapping_bodies"):
-			continue
-		if int(a.get("collision_mask")) != 0:
-			a.set("collision_mask", 0)
+	# a launcher still sees our own farmer, see mp_rigs.gd
+	var sees: int = Cfg.L_PLAYER if n is TubeLauncher else 0
+	for a in mouths_of(n, MOUTHS):
+		if int(a.get("collision_mask")) != sees:
+			a.set("collision_mask", sees)
 		if a.is_inside_tree():
 			mouth_spots.append(a.global_position)
+
+
+# An Area3D each, or the game's own LooseVolume (silo, smelter), which is none but works alike.
+static func mouths_of(n: Node, names: Array) -> Array:
+	var out: Array = []
+	for mouth in names:
+		var v: Variant = n.get(mouth)
+		for a in v if v is Array else [v]:
+			if is_instance_valid(a) and a is Node3D and a.has_method("get_overlapping_bodies"):
+				out.append(a)
+	return out
 
 
 func _on_core(n: Object) -> bool:
@@ -2107,6 +3415,8 @@ func _dict_delta(c: Variant, b: Variant) -> Dictionary:
 
 
 # sums deltas without clamping (pending changes may be negative)
+var _gifts_short := {}   # guest: free buildings used that were gone already
+
 func _dict_add_signed(target: Dictionary, delta: Dictionary) -> void:
 	for k in delta:
 		target[k] = int(target.get(k, 0)) + int(delta[k])
@@ -2142,7 +3452,9 @@ func _show_host_key(xf: Variant) -> void:
 		return
 	var own: Variant = world.get("hatch_key")
 	if own is Node3D and is_instance_valid(own):
-		return  # a real one here already
+		# the game makes a real one out of a save with the key in it
+		own.queue_free()
+		world.set("hatch_key", null)
 	var cls: Script = mp._game_class("HatchKey")
 	if cls == null or not cls.get_script_method_list().any(func(m: Dictionary) -> bool: return m["name"] == "build_parts"):
 		return
@@ -2165,7 +3477,7 @@ func _ease_host_key(delta: float) -> void:
 func _state_tick() -> void:
 	if mp.is_host:
 		var snap := _capture_state()
-		for f in HOST_ABS + HOST_MAX + SHARED_BEST:
+		for f in HOST_ABS + HOST_MAX + HOST_BEST:
 			snap[f] = GameState.get(f)
 		# it only moves when something sells and is read as a total over a minute
 		if Time.get_ticks_msec() - _income_sent_at >= 2000:
@@ -2212,19 +3524,11 @@ func _state_tick() -> void:
 			delta[a] = bits
 	for a in ADD_D:
 		var dd := _dict_delta(cur.get(a), _st_base.get(a))
+		if a == "gifts" and not _gifts_short.is_empty():
+			_dict_add_signed(dd, _gifts_short)
+			_gifts_short.clear()
 		if not dd.is_empty():
 			delta[a] = dd
-	var best := {}
-	for f in SHARED_BEST:
-		var v: Variant = GameState.get(f)
-		if v != null and float(v) > float(_best_sent.get(f, -1.0)):
-			best[f] = v
-			_best_sent[f] = v
-	if best.has("best_sale") or best.has("best_sale_strands"):
-		best["best_sale"] = GameState.get("best_sale")
-		best["best_sale_strands"] = GameState.get("best_sale_strands")
-	if not best.is_empty():
-		delta["best"] = best
 	_st_base = cur
 	if delta.is_empty():
 		return
@@ -2262,22 +3566,8 @@ func _income_from_ages(ages: Array) -> void:
 	log.assign(rebuilt)
 
 
-var _best_sent := {}  # guest: the records we last told the host about
-
-func _merge_best(theirs: Dictionary) -> void:
-	if float(theirs.get("best_sale", -1.0)) > float(GameState.get("best_sale")):
-		GameState.set("best_sale", theirs["best_sale"])
-		if theirs.has("best_sale_strands"):
-			GameState.set("best_sale_strands", theirs["best_sale_strands"])
-	for f in ["best_combo", "best_income"]:
-		if float(theirs.get(f, -1.0)) > float(GameState.get(f)):
-			GameState.set(f, theirs[f])
-
-
 func on_state_delta(pid: int, seq: int, delta: Dictionary) -> void:
 	var before := _capture_state()
-	if delta.get("best") is Dictionary:
-		_merge_best(delta["best"])
 	for f in ADD_F:
 		if delta.has(f):
 			_set_typed(f, float(GameState.get(f)) + float(delta[f]))
@@ -2301,10 +3591,28 @@ func on_state_delta(pid: int, seq: int, delta: Dictionary) -> void:
 		if delta.has(a) and delta[a] is Dictionary:
 			var dict: Variant = GameState.get(a)
 			if dict is Dictionary:
+				if a == "gifts":
+					_note_gifts(pid, dict, delta[a])
 				_dict_add(dict, delta[a])
 				_drop_used_gifts(a, dict)
+	if not _parts_owed.is_empty() and not SaveManager.sandbox_run():
+		_take_owed()
+	_note_times(before)
 	_peer_ack[pid] = seq
 	_emit_state_signals(before)
+
+
+# Host: the game notes these times where a needle is found or put into the cabinet, and that was at a guest's.
+func _note_times(before: Dictionary) -> void:
+	if not "run_timed" in GameState or not GameState.run_timed:
+		return
+	var known: Variant = before.get("discovered")
+	if GameState.first_needle_secs < 0.0 and known != null:
+		for i in GameState.discovered.size():
+			if GameState.discovered[i] == 1 and (i >= known.size() or known[i] != 1):
+				GameState.first_needle_secs = GameState.run_secs
+				break
+	GameState._latch_finish()
 
 
 # Only what changed since the last word goes out, and everything once to a guest that comes in.
@@ -2362,6 +3670,8 @@ func on_state_change(ack: int, changed: Dictionary) -> void:
 		var nb: float = float(snap[f]) + float(pend.get(f, 0.0))
 		_st_base[f] = nb
 		_set_typed(f, nb + unsent)
+		if f == "hay_returned":
+			_back_was += nb + unsent - float(before[f])
 	for a in ADD_A:
 		if not snap.has(a) or snap[a] == null:
 			continue
@@ -2386,6 +3696,10 @@ func on_state_change(ack: int, changed: Dictionary) -> void:
 			continue
 		var s: PackedByteArray = snap[a]
 		var c: Variant = before[a]
+		if a == "needle_taken" and c != null:
+			# one of us can have numbered a needle out of the cabinet the other has not heard of yet
+			var n: int = GameState.needle_positions.size()
+			s = s.slice(0, n) + c.slice(s.size(), n)
 		if c == null or c.size() != s.size():
 			GameState.set(a, s.duplicate())
 			_st_base[a] = s.duplicate()
@@ -2409,28 +3723,39 @@ func on_state_change(ack: int, changed: Dictionary) -> void:
 		if pend.get(a) is Dictionary:
 			_dict_add(nb, pend[a])
 		var nv: Dictionary = nb.duplicate(true)
-		_dict_add(nv, _dict_delta(before.get(a), _st_base.get(a)))
+		var unsent := _dict_delta(before.get(a), _st_base.get(a))
+		for k in unsent if a == "gifts" else {}:   # somebody else has just used it as well: the host has to know
+			_gifts_short[k] = int(_gifts_short.get(k, 0)) + mini(0, int(nv.get(k, 0)) + int(unsent[k]))
+		_dict_add(nv, unsent)
 		_st_base[a] = nb
 		var live: Variant = GameState.get(a)
 		if live is Dictionary:
 			live.clear()
 			live.merge(nv)
 			_drop_used_gifts(a, live)
+	if GameState.pile_cleared:
+		snap["pile_cleared"] = true   # we have noticed first: not all of it again when the host does
+	var cleared: bool = bool(snap.get("pile_cleared", false)) and not GameState.pile_cleared
+	var ran: float = GameState.run_secs
 	for f in HOST_ABS:
 		if snap.has(f) and snap[f] != null:
 			GameState.set(f, snap[f])
+	var dc := _day_cycle()
+	if dc != null and dc.get("forced") == true and dc.get("speed") == 0.0:   # a sky that is held stays where it is
+		dc.offset -= GameState.run_secs - ran
 	for f in HOST_MAX:
 		if snap.has(f):
 			GameState.set(f, maxi(int(GameState.get(f)), int(snap[f])))
-	_merge_best(snap)
-	for f in SHARED_BEST:
-		if snap.has(f):
-			_best_sent[f] = snap[f]  # what the host has, not what we have
+	for f in HOST_BEST:   # only the host sells: what our own stand has added is wrong
+		if snap.get(f) != null:
+			GameState.set(f, snap[f])
 	if changed.get("income_log") is Array:
 		_income_from_ages(snap["income_log"])
 	if snap.has("key_xf"):
 		_show_host_key(snap["key_xf"])
 	_emit_state_signals(before)
+	if cleared:
+		GameState.pile_emptied.emit()   # the game's own check finds it cleared already and says nothing
 
 
 # A free building nobody has left has no row at all in the game's own list.
@@ -2497,13 +3822,32 @@ func _on_tech_changed(id: String, rank: int) -> void:
 	_tech_queue[id] = rank
 
 
+var _own_ranks := {}   # guest: bought before the full sync came
+
 func _on_purchased(kind: String, id: String) -> void:
 	if kind == "card":
 		_tech_paid[id] = true
+	elif kind == "tool":
+		# worn things are cards of the shop
+		var db: Script = mp._game_class("ItemDb")
+		if db != null and WORN.has(id):
+			_tech_paid[db.call("unlock_of", id)] = true
+
+
+const WORN := ["jetpack", "flashlight"]
+
+func _worn_price(tech: String) -> float:
+	var db: Script = mp._game_class("ItemDb")
+	for id in WORN:
+		if db != null and str(db.call("unlock_of", id)) == tech:
+			return float(db.call("price", id))
+	return 0.0
 
 
 func _flush_tech() -> void:
 	for id in _tech_queue:
+		if _is_client() and _sync_due:
+			_own_ranks[id] = int(_tech_queue[id])
 		mp._rx_tech.rpc(String(id), int(_tech_queue[id]), bool(_tech_paid.get(id, false)))
 	_tech_queue.clear()
 	_tech_paid.clear()
@@ -2526,6 +3870,8 @@ func on_tech(sender: int, id: String, rank: int, paid: bool = false) -> void:
 		# host puts the second payment back into the shared money.
 		if mp.is_host and paid and sender != 1:
 			var cost := float(TechTree.cost_at(id, rank - 1))
+			if cost <= 0.0:
+				cost = _worn_price(id)
 			if cost > 0.0:
 				_give_back(cost)
 			# the parts it took from the depot too
@@ -2565,11 +3911,29 @@ func build_payload(pid: int) -> Dictionary:
 	var belts: Dictionary = {}
 	if world.has_method("_belts_to_dict"):
 		belts = world._belts_to_dict()
+		if pid != 0:   # what hay stairs hold is the host's: a guest's stand still, and would drop it when taken down
+			for k in belts:
+				if k != "paths" and belts[k] is Array:
+					belts[k] = []
+	# the list of needles on the ground is the game's last save's
+	if world.has_method("_gather_loose_needles"):
+		world._gather_loose_needles()
 	# our own vac's hay and hose outlet are not for a guest
 	var gs: Dictionary = GameState.to_dict()
 	gs.erase("vac_fill")
 	if pid != 0:
+		if yard_sync != null:
+			gs["vac_fill"] = yard_sync.vac_of(pid)
+			if yard_sync.prize_of(pid):
+				gs["forcetron_taken"] = true
 		gs.erase("vac_outlet")
+		# those are in somebody's hand
+		var out_now := PackedInt32Array()
+		for idx in gs.get("needle_out", PackedInt32Array()):
+			if not _lent.has(idx):
+				out_now.append(idx)
+		gs["needle_out"] = out_now
+		_add_held(gs, _lent.keys())   # or the game takes them for lost and hides others in the pile
 	else:
 		_real_missions(gs)
 		var vac: Variant = player.get("yard_vac")
@@ -2583,12 +3947,14 @@ func build_payload(pid: int) -> Dictionary:
 		"state": gs,
 		"heights": field.heights,
 		"player": xf,
-		"buildings": builds.to_array(),
+		"buildings": builds.to_array().map(_without_claw) if pid != 0 else builds.to_array(),
 		"props": props_arr,
 		"belts": belts,
 		"tech": Tech.to_dict(),
 		"mp_rules": mp.host_rules(),  # the host's yard options, see mp.gd
 		"mp_game": {"build": mp.game_build(), "text": mp.game_text()},
+		"mp_yard": world.get_instance_id(),
+		"mp_kit": yard_sync.kit_of(pid) if yard_sync != null and pid != 0 else [],
 		"cell": Cfg.CELL,
 		"extent": Cfg.FIELD_EXTENT,
 		"meta": {
@@ -2627,7 +3993,69 @@ func build_payload(pid: int) -> Dictionary:
 	var rules: Variant = sm_script.get_script_constant_map().get("RULES_STAGES") if sm_script != null else null
 	if rules is String and not meta.has("rules"):
 		meta["rules"] = rules
+	if pid == 0:
+		_complete_backup(out)
 	return out
+
+
+# What a guest's yard shows a little differently than the host's, put right for a save of its own.
+func _complete_backup(out: Dictionary) -> void:
+	var gs: Dictionary = out["state"]
+	# straws lying about go back into the pile, as in the game's own save
+	var live := _live()
+	var loose: float = live.call("active_count") if live != null and live.has_method("active_count") else 0.0
+	for d in [gs, out["meta"]]:
+		for f in ["hay_total", "hay_returned"]:
+			if d.has(f):
+				d[f] = float(d[f]) + loose
+	if bool(gs.get("key_taken", false)) and is_instance_valid(_key_ghost) and _key_ghost.is_inside_tree():
+		gs["key_at"] = _key_ghost.global_position
+	_add_held(gs, _needles.keys().filter(func(idx: int) -> bool: return _needles[idx] == "away"))
+	if out["belts"].get("paths") is Array:
+		_space_rows(out["belts"]["paths"])
+
+
+# A needle in somebody else's hand has no body here: in a save it lies where that player stands.
+func _add_held(gs: Dictionary, numbers: Array) -> void:
+	if not (gs.get("needle_loose") is PackedInt32Array and gs.get("needle_loose_at") is PackedVector3Array and gs.get("needle_loose_on") is Array):
+		return
+	var which: PackedInt32Array = gs["needle_loose"].duplicate()
+	var where: PackedVector3Array = gs["needle_loose_at"].duplicate()
+	var rode: Array = gs["needle_loose_on"].duplicate()
+	for idx in numbers:
+		if which.has(idx):
+			continue
+		var by: Variant = avatars.get(int(_away_with.get(idx, 1)))
+		var spot: Node3D = by if is_instance_valid(by) and by.is_inside_tree() else player
+		which.append(idx)
+		where.append(spot.global_position + Vector3.UP * 0.5)
+		rode.append(PackedVector3Array())
+	gs["needle_loose"] = which
+	gs["needle_loose_at"] = where
+	gs["needle_loose_on"] = rode
+
+
+# Our rows are where the host's word, rounded, has them. In a queue that is a hair too close, and the game puts such
+# a load on the floor when it loads the save. It asks for the back one's reach plus the larger of the two.
+const ROW_GAP := 0.0005
+
+func _space_rows(paths: Array) -> void:
+	var lengths := {}
+	for p in BeltPath._live:
+		if is_instance_valid(p) and p.is_inside_tree() and p._line.size() >= 2:
+			lengths[[p._line[0], p._line[p._line.size() - 1]]] = float(p.path_length())
+	for path: Dictionary in paths:
+		var most := float(lengths.get([path.get("a"), path.get("b")], INF))
+		var ahead := 0.0
+		for row: Dictionary in path.get("records", []):
+			if not row.has("s") or not row.has("reach"):
+				break
+			var reach := float(row["reach"])
+			if ahead > 0.0:
+				most -= reach + maxf(reach, ahead) + ROW_GAP
+			row["s"] = minf(float(row["s"]), most)
+			most = float(row["s"])
+			ahead = reach
 
 
 # Whatever the game keeps in a save and build_payload does not list, from the game's own save
@@ -2656,31 +4084,74 @@ func _fill_from_game_save(out: Dictionary) -> void:
 		mp.trace.note("world from the game's save adds: %s" % ", ".join(added))
 
 
+# Building a board's row has just written its file.
+func board_pictures() -> Dictionary:
+	var out := {}
+	for b in builds.get("paint_boards") if "paint_boards" in builds else []:
+		if is_instance_valid(b) and b.has_method("picture_path") and str(b.get("pic_key")) != "":
+			var png := FileAccess.get_file_as_bytes(b.picture_path())
+			if not png.is_empty():
+				out[b.pic_key] = png
+	return out
+
+
 func send_full_sync(pid: int) -> void:
 	mp.factory_join()
 	# loose needles the late joiner missed: [index, position, who holds it]
 	var needles: Array = []
 	var bodies := _needle_bodies()
 	for idx in bodies:
-		needles.append([idx, _npos(bodies[idx]), _holder_of(idx)])
+		needles.append([idx, _npos(bodies[idx]), _holder_of(idx), _needle_type(idx)])
 	for idx in _holder:
 		if not bodies.has(idx):
-			needles.append([idx, Vector3.ZERO, int(_holder[idx])])
+			needles.append([idx, Vector3.ZERO, int(_holder[idx]), _needle_type(idx)])
 	_told.erase(pid)
-	var p: Array = mp.pack([field.heights, builds.to_array(), Tech.to_dict(), needles])
-	mp._rx_full_sync.rpc_id(pid, p[0], p[1])
-	for part: Node in [props_sync, belts_sync, boards_sync, tables_sync, machines_sync, doors_sync]:
+	# numbers given out while it was loading
+	var from := maxi(0, GameState.needle_positions.size() - 50)
+	mp._rx_needles_new.rpc_id(pid, from, _number_rows(from))
+	mp.send_full_sync_to(pid, [field.heights, builds.to_array().map(_without_claw), Tech.to_dict(), needles])
+	for part: Node in [props_sync, belts_sync, boards_sync, tables_sync, machines_sync, doors_sync, yard_sync]:
 		if part != null:
 			part.send_all(pid)
+	# moved while the guest was loading
+	for kind: String in SPOTS:
+		var spot: Variant = Cfg.get(SPOTS[kind])
+		if spot is Dictionary and not spot.is_empty():
+			if kind == "stand":
+				mp._rx_stand.rpc_id(pid, spot)
+			else:
+				mp._rx_shop.rpc_id(pid, spot)
 
 
 func on_full_sync(heights: PackedFloat32Array, host_builds: Array, tech: Dictionary, needles: Array = []) -> void:
 	# what we spent or earned since the last state tick goes out before the new baseline below
 	if _is_client():
+		_flush_tech()
 		_state_tick()
+	var known := _needle_news.duplicate()   # what we heard of these since is newer than this list
 	for n in needles:
+		if _needle_news.has(int(n[0])):
+			continue
 		var holder := int(n[2])
-		on_needle("claim" if holder != 0 else "spawn", int(n[0]), n[1], holder)
+		known[int(n[0])] = true
+		on_needle("claim" if holder != 0 else "spawn", int(n[0]), n[1], holder, int(n[3]))
+	# handed in since the host's last save
+	var bodies := _needle_bodies()
+	for idx in bodies:
+		if not known.has(idx) and not _held_needles().has(idx) and _live() != null:
+			_live().consume_needle(bodies[idx])
+			_needles.erase(idx)
+	_needle_news.clear()
+	# upgrades and what we count our own changes from: before the buildings, which can take a while
+	_tech_mute = true
+	Tech.from_dict(tech)
+	for id in _own_ranks:
+		if _own_ranks[id] > int(Tech.ranks.get(id, 0)):
+			Tech.ranks[id] = _own_ranks[id]
+			Tech.tech_changed.emit(id, _own_ranks[id])
+	_own_ranks.clear()
+	_tech_mute = false
+	_st_base = _capture_state()
 	if field != null and heights.size() == field.heights.size():
 		var idx := PackedInt32Array()
 		var vals := PackedFloat32Array()
@@ -2709,6 +4180,13 @@ func on_full_sync(heights: PackedFloat32Array, host_builds: Array, tech: Diction
 		for k in have:
 			if not want.has(k) and _own_news.get(k) != true:
 				removes.append(have[k])
+		# a line cut in two while we loaded: its pieces stand where they stood
+		var lines := {}
+		for k in want:
+			if have.has(k) and int(want[k].get("line", 0)) != int(have[k].get("line", 0)):
+				lines[k] = int(want[k]["line"])
+		if not lines.is_empty():
+			on_lines(lines)
 		if not _own_news.is_empty():
 			mp.trace.note("full sync: %d of our own builds are newer" % _own_news.size())
 		_sync_due = false
@@ -2718,10 +4196,6 @@ func on_full_sync(heights: PackedFloat32Array, host_builds: Array, tech: Diction
 			await on_builds(adds, removes, true)
 		if not _builds_dirty:
 			_bkeys = _scan_builds()
-	_tech_mute = true
-	Tech.from_dict(tech)
-	_tech_mute = false
-	_st_base = _capture_state()
 
 
 func freeze() -> void:
@@ -2738,6 +4212,9 @@ func _on_pile_replaced() -> void:
 		await get_tree().create_timer(1.5).timeout
 		if not is_inside_tree():
 			return
+		_undo_pile_charge()
+		for pid in mp.players.keys():
+			_drop_needles_of(int(pid))
 		rebaseline()
 		mp.resync_all()
 	else:
@@ -2745,7 +4222,12 @@ func _on_pile_replaced() -> void:
 		# state tick, or the host undoes its own charge expecting ours and the
 		# pile ends up free for everyone. Say how we paid, so the host can put
 		# it back if it cannot take a new load after all.
-		var on_credit: bool = float(GameState.debt) > float(_st_base.get("debt", 0.0)) + 0.5
+		var on_credit: bool = float(GameState.debt) > _debt_was + 0.5
+		# and not what the new pile did to the old one's hay and needles here: the host's own does that there
+		var cur := _capture_state()
+		for f in cur:
+			if not f in ["money", "debt", "stacks_ordered"]:
+				_st_base[f] = cur[f]
 		_state_tick()
 		_frozen = true
 		# the host owns the pile; ask it to swap its pile, it will send us the result
@@ -2753,21 +4235,34 @@ func _on_pile_replaced() -> void:
 		mp.to_host(&"_rx_new_pile_request", [on_credit])
 
 
+var _debt_was := 0.0        # guest: what we owed before the load being delivered was ordered
+var _pile_charge := {}      # host: what the game adds to the debt for a load a guest has paid already
+
+func _undo_pile_charge() -> void:
+	if _pile_charge.is_empty():
+		return
+	GameState.debt = maxf(0.0, GameState.debt - _pile_charge["debt"])
+	GameState.stacks_ordered = maxi(0, GameState.stacks_ordered - _pile_charge["stacks"])
+	_pile_charge = {}
+	GameState.debt_changed.emit(GameState.debt)
+
+
 func host_new_pile_for_client(pid: int, on_credit: bool = false) -> void:
 	# The client already paid on its side (that arrives as a state delta),
 	# so undo the host-side charge of the delivery.
-	var money: float = GameState.money
-	var debt: float = GameState.debt
-	var stacks: int = GameState.stacks_ordered
 	var seed_before := GameState.run_seed
+	var fee: float = GameState.credit_stack_fee() if GameState.next_stack_fee() > 0.0 else 0.0
+	# not while another guest's load is on its way in: that one's charge is still to be undone
+	var first := _pile_charge.is_empty()
+	if first:
+		_pile_charge = {"debt": fee, "stacks": 1 if fee > 0.0 else 0}
 	if world.has_method("_deliver_new_pile"):
-		world._deliver_new_pile(false)
-	GameState.money = money
-	GameState.debt = debt
-	GameState.stacks_ordered = stacks
-	GameState.money_changed.emit(money)
-	GameState.debt_changed.emit(debt)
+		await world._deliver_new_pile(false)
+	if not is_inside_tree():
+		return
 	if GameState.run_seed == seed_before:
+		if first:
+			_pile_charge = {}
 		# The host could not take a new load right now (the landing spot is
 		# blocked, or no load may be ordered). The guest's payment already came
 		# in with its state delta: give it back, then put the guest back.
@@ -2821,36 +4316,71 @@ func _held_needle() -> int:
 	return -1
 
 
+# Needles our player has: in the hand, in the vac, where the body goes along unseen, or on a blade.
+func _held_needles() -> Dictionary:
+	var out := {}
+	var idx := _held_needle()
+	if idx >= 0:
+		out[idx] = true
+	var vac: Variant = player.get("yard_vac") if is_instance_valid(player) else null
+	var inside: Variant = vac.get("_needles") if is_instance_valid(vac) else null
+	for b in inside if inside is Array else []:
+		if is_instance_valid(b):
+			out[int(b.get_meta("needle_index", -1))] = true
+	# or on the spade or the fork
+	for load in strands_sync._blade_loads(player) if strands_sync != null and is_instance_valid(player) else []:
+		for id in load:
+			var b := instance_from_id(id) as Node
+			if b != null and b.has_meta("needle_index"):
+				out[int(b.get_meta("needle_index"))] = true
+	return out
+
+
+const NEEDLE_MOVED_M := 0.6
+var _told_at := {}   # host: needle -> where we last said it lies
+
 func _needle_tick() -> void:
 	var cur := _needle_bodies()
-	var held := _held_needle()
+	var held := _held_needles()
 	for idx in cur:
 		_needle_put_at.erase(idx)
 		_needle_wait.erase(idx)
+		_lost_here.erase(idx)
 		var st: String = _needles.get(idx, "")
 		if st == "away":
+			if held.has(idx):   # out of a socket that somebody else has just emptied: theirs
+				_live().consume_needle(cur[idx])
 			continue
 		if st == "":
 			# a new needle here: the host's own pile uncovered it, or one of our
 			# tools lifted it out (the shovel does); either way everyone sees it
+			if _is_fresh(idx):
+				_fresh_out[idx] = GameState.type_of(idx)
 			_needles[idx] = "free"
 			st = "free"
 			if mp.is_host:
 				_needle_out("spawn", idx, _npos(cur[idx]), 0)
 			else:
-				mp.to_host(&"_rx_needle_req", ["spawn", idx, _npos(cur[idx])])
-		if idx == held and st == "free":
+				mp.to_host(&"_rx_needle_req", ["spawn", idx, _npos(cur[idx]), _needle_type(idx), Vector3.ZERO])
+		if held.has(idx) and st == "free":
 			_needles[idx] = "held"
 			_needle_claim(idx)
-		elif idx != held and st == "held":
+		elif mp.is_host and st == "free" and _told_at.has(idx) and _npos(cur[idx]).distance_to(_told_at[idx]) > NEEDLE_MOVED_M \
+		and cur[idx].linear_velocity.length() < 0.2:
+			_needle_out("spawn", idx, _npos(cur[idx]), 0)   # pushed or fallen since
+		elif not held.has(idx) and st == "held":
 			_needles[idx] = "free"
 			if mp.is_host:
 				_holder.erase(idx)
-				_needle_out("spawn", idx, _npos(cur[idx]), 0)
+				_needle_out("spawn", idx, _npos(cur[idx]), 0, cur[idx].linear_velocity)
 			else:
-				mp.to_host(&"_rx_needle_req", ["drop", idx, _npos(cur[idx])])
+				mp.to_host(&"_rx_needle_req", ["drop", idx, _npos(cur[idx]), _needle_type(idx), cur[idx].linear_velocity])
+	_numbers_seen = GameState.needle_positions.size()
+	if mp.is_host and _numbers_said < _numbers_seen:
+		mp._rx_needles_new.rpc(_numbers_said, _number_rows(_numbers_said))
+		_numbers_said = _numbers_seen
 	for idx in _needles.keys():
-		if _needles[idx] == "away" or cur.has(idx):
+		if _needles[idx] == "away" or cur.has(idx) or _revealing.has(idx):
 			continue
 		var was: String = _needles[idx]
 		_needles.erase(idx)
@@ -2858,16 +4388,36 @@ func _needle_tick() -> void:
 			# the host's copy is the one that counts
 			_holder.erase(idx)
 			_needle_out("gone", idx, Vector3.ZERO, 0)
-		elif was == "held":
-			# ours, and we used it up (handed it in)
-			mp.to_host(&"_rx_needle_req", ["gone", idx, Vector3.ZERO])
+		elif _lost_here.has(idx):
+			# our copy of the stand took it: the host's game counts it as lost and buries another
+			mp.to_host(&"_rx_needle_req", ["lost", idx, Vector3.ZERO, _needle_type(idx), Vector3(_lost_here[idx], 0, 0)])
+			_lost_here.erase(idx)
+		elif was == "held" or _in_a_socket(idx):
+			# ours, and we used it up (handed it in, or it flew into a machine's socket)
+			mp.to_host(&"_rx_needle_req", ["gone", idx, Vector3.ZERO, _needle_type(idx), Vector3.ZERO])
 		else:
 			# a loose needle vanished here only (our physics lost it): that is
 			# no reason to take it off everybody, ask the host where it is
 			if _needle_held_back(idx):
 				_needles[idx] = was
 				continue
-			mp.to_host(&"_rx_needle_req", ["want", idx, Vector3.ZERO])
+			mp.to_host(&"_rx_needle_req", ["want", idx, Vector3.ZERO, _needle_type(idx), Vector3.ZERO])
+
+
+var _lost_here := {}   # guest: needle -> why, since our own game has just lost it
+
+func _on_needle_lost_here(_type: int, _paid: float, cause: int) -> void:
+	if _is_client() and int(GameState.lost_index) >= 0:
+		_lost_here[int(GameState.lost_index)] = cause
+
+
+func _in_a_socket(idx: int) -> bool:
+	for group in ["pulpers", "compressors", "pelletizers", "scanners", "papers", "briquette_presses", "wrappers", "boreholes", "robotic_arms", "piston_rakes", "hay_excavators", "skyline_cranes"]:
+		var list: Variant = builds.get(group)
+		for m in list if list is Array else []:
+			if is_instance_valid(m) and m.has_meta(&"clock_needles") and m.get_meta(&"clock_needles").any(func(pair: Array) -> bool: return int(pair[0]) == idx):
+				return true
+	return false
 
 
 # The game can refuse a needle it counts as there already, and we would ask the host for it on every
@@ -2891,38 +4441,108 @@ func _needle_held_back(idx: int) -> bool:
 func _holder_of(idx: int) -> int:
 	if _holder.has(idx):
 		return int(_holder[idx])
-	return 1 if mp.is_host and idx == _held_needle() else 0
+	return 1 if mp.is_host and _held_needles().has(idx) else 0
 
 
-func _needle_out(kind: String, idx: int, pos: Vector3, holder: int) -> void:
-	mp._rx_needle.rpc(kind, idx, pos, holder)
+# A needle the game buries again, or lets out of the cabinet, gets a new number on one PC. The host says each of its own,
+# with the place: guests dig for it, and their detector and radar look for it.
+var _numbers_said := 0   # host
+
+func _number_rows(from: int) -> Array:
+	var rows: Array = []
+	for i in range(from, GameState.needle_positions.size()):
+		rows.append([GameState.type_of(i), GameState.needle_positions[i], int(GameState.needle_taken[i]), GameState.needle_owed.has(i)])
+	return rows
+
+
+func on_needles_new(from: int, rows: Array) -> void:
+	if _frozen or mp.is_host or from < 0 or rows.size() > NEW_NEEDLES_MAX or from - GameState.needle_positions.size() > NEW_NEEDLES_MAX:
+		return
+	for i in rows.size():
+		var idx := from + i
+		var r: Array = rows[i]
+		if _is_fresh(idx):
+			continue   # ours of the same number: the host's answer to our claim settles that
+		while GameState.needle_positions.size() <= idx:
+			GameState.needle_taken[GameState.register_needle(Vector3.ZERO, null, 0)] = 1
+		GameState.needle_positions[idx] = r[1]
+		GameState.needle_type[idx] = int(r[0])
+		GameState.needle_taken[idx] = int(r[2])
+		if bool(r[3]) and not GameState.needle_owed.has(idx):
+			GameState.needle_owed.append(idx)
+	# the host's word, no change of ours to tell
+	var base: Variant = _st_base.get("needle_taken")
+	if base is PackedByteArray:
+		for idx in range(base.size(), GameState.needle_taken.size()):
+			base.append(GameState.needle_taken[idx])
+		for i in rows.size():
+			if from + i < base.size():
+				base[from + i] = GameState.needle_taken[from + i]
+		_st_base["needle_taken"] = base
+
+
+# but: who let it go, there it is under way already
+func _needle_out(kind: String, idx: int, pos: Vector3, holder: int, vel := Vector3.ZERO, but := 0) -> void:
+	if kind == "spawn":
+		_told_at[idx] = pos
+	else:
+		_told_at.erase(idx)
+	if but == 0:
+		mp._rx_needle.rpc(kind, idx, pos, holder, _needle_type(idx), vel)
+		return
+	for pid in mp.players:
+		if pid != 1 and pid != but:
+			mp._rx_needle.rpc_id(pid, kind, idx, pos, holder, _needle_type(idx), vel)
 
 
 # We picked a needle up. The host decides: first come, first served.
+# Two who take a needle out of a cabinet at the same moment give it the same number. The first to be heard keeps it, the
+# other one's goes back into the stock.
+var _fresh_out := {}   # number -> kind: ours out of the cabinet, the host has not answered yet
+var _numbers_seen := 0   # how many needle numbers there were at our last look
+
+func _is_fresh(idx: int) -> bool:
+	return _fresh_out.has(idx) or (idx >= _numbers_seen and idx == _held_needle() and GameState.needle_out.has(idx))
+
+
+func _give_back_twin(idx: int, type: int) -> void:
+	if not _is_fresh(idx):
+		return
+	GameState.return_needle(int(_fresh_out.get(idx, GameState.type_of(idx))))
+	_fresh_out.erase(idx)
+	if type >= 0 and idx < GameState.needle_type.size():
+		GameState.needle_type[idx] = type % FROM_CABINET
+	mp.trace.note("needle %d is somebody else's too: ours is back in the cabinet" % idx)
+
+
 func _needle_claim(idx: int) -> void:
 	if not mp.is_host:
-		mp.to_host(&"_rx_needle_req", ["claim", idx, Vector3.ZERO])
+		mp.to_host(&"_rx_needle_req", ["claim", idx, Vector3.ZERO, _needle_type(idx), Vector3.ZERO])
 		return
 	var h := int(_holder.get(idx, 0))
 	if h != 0 and h != 1:
 		# a guest's claim got here first: it is theirs
+		_give_back_twin(idx, -1)
 		_apply_needle("claim", idx, Vector3.ZERO, h)
 		return
+	_fresh_out.erase(idx)
 	_holder[idx] = 1
 	_needle_out("claim", idx, Vector3.ZERO, 1)
 
 
 # Host: what a guest says happened to a needle.
-func on_needle_req(sender: int, kind: String, idx: int, pos: Vector3) -> void:
+func on_needle_req(sender: int, kind: String, idx: int, pos: Vector3, type: int, vel := Vector3.ZERO) -> void:
 	if _frozen or idx < 0:
 		return
+	_know_needle(idx, type)
 	var h := _holder_of(idx)
 	match kind:
 		"claim":
 			if h != 0 and h != sender:
 				# somebody else has it: tell the guest who, so it lets go
-				mp._rx_needle.rpc_id(sender, "claim", idx, Vector3.ZERO, h)
+				mp._rx_needle.rpc_id(sender, "claim", idx, Vector3.ZERO, h, _needle_type(idx), Vector3.ZERO)
 				return
+			_give_back_twin(idx, type)
 			_holder[idx] = sender
 			_apply_needle("claim", idx, Vector3.ZERO, sender)
 			_needle_out("claim", idx, Vector3.ZERO, sender)
@@ -2930,14 +4550,25 @@ func on_needle_req(sender: int, kind: String, idx: int, pos: Vector3) -> void:
 			if h != sender:
 				return
 			_holder.erase(idx)
-			_apply_needle("spawn", idx, pos, 0)
-			_needle_out("spawn", idx, pos, 0)
+			_apply_needle("spawn", idx, pos, 0, vel)
+			_needle_out("spawn", idx, pos, 0, vel, sender)
 		"gone":
 			if h != sender and h != 0:
 				return
 			_holder.erase(idx)
 			_apply_needle("gone", idx, Vector3.ZERO, 0)
+			if type < FROM_CABINET:
+				_note_cabinet(idx, false)   # handed in, not only put into something
 			_needle_out("gone", idx, Vector3.ZERO, 0)
+		"lost":
+			# nobody holds it and it is not here: our own stand has taken it, or another guest's was first
+			if h != sender and (h != 0 or not _needle_bodies().has(idx)):
+				return
+			_holder.erase(idx)
+			_apply_needle("gone", idx, Vector3.ZERO, 0)
+			_needle_out("gone", idx, Vector3.ZERO, 0)
+			# (what the stand paid for it comes with the guest's money)
+			GameState.lose_needle(idx, GameState.type_of(idx), 0.0, int(vel.x))
 		"spawn":
 			if h != 0 or _needle_bodies().has(idx):
 				return
@@ -2946,37 +4577,100 @@ func on_needle_req(sender: int, kind: String, idx: int, pos: Vector3) -> void:
 		"want":
 			var body: Variant = _needle_bodies().get(idx)
 			if h != 0:
-				mp._rx_needle.rpc_id(sender, "claim", idx, Vector3.ZERO, h)
+				mp._rx_needle.rpc_id(sender, "claim", idx, Vector3.ZERO, h, _needle_type(idx), Vector3.ZERO)
 			elif body != null:
-				mp._rx_needle.rpc_id(sender, "spawn", idx, _npos(body), 0)
+				mp._rx_needle.rpc_id(sender, "spawn", idx, _npos(body), 0, _needle_type(idx), Vector3.ZERO)
 			else:
-				mp._rx_needle.rpc_id(sender, "gone", idx, Vector3.ZERO, 0)
+				mp._rx_needle.rpc_id(sender, "gone", idx, Vector3.ZERO, 0, _needle_type(idx), Vector3.ZERO)
 
 
-func on_needle(kind: String, idx: int, pos: Vector3, holder: int = 0) -> void:
+# A needle taken out of the cabinet gets a new number on that PC only. Back in there it is no new find, whoever brings
+# it: the game keeps a list of these, so a needle's type says over the wire that it is on it.
+const NEW_NEEDLES_MAX := 1000
+const FROM_CABINET := 1000
+
+func _needle_type(idx: int) -> int:
+	var out: Variant = GameState.get("needle_out")
+	return GameState.type_of(idx) + (FROM_CABINET if out is PackedInt32Array and out.has(idx) and not _lent.has(idx) else 0)
+
+
+# Host: a needle in a guest's hand has no body here, and the game's save knows neither where it is nor that it is out: it
+# would be gone. On the list of those out of the cabinet it goes into the stock when that save is loaded.
+var _lent := {}   # number -> true: on that list for this only
+
+func _lend(idx: int, on: bool) -> void:
+	if on == _lent.has(idx) or not mp.is_host or not "needle_out" in GameState:
+		return
+	if not on:
+		_lent.erase(idx)
+		_note_cabinet(idx, false)
+	elif not GameState.needle_out.has(idx):
+		_lent[idx] = true
+		_note_cabinet(idx, true)
+
+
+func _note_cabinet(idx: int, on: bool) -> void:
+	var out: Variant = GameState.get("needle_out")
+	if not out is PackedInt32Array or out.has(idx) == on:
+		return
+	if on:
+		out.append(idx)
+	else:
+		out.remove_at(out.find(idx))
+	GameState.set("needle_out", out)
+
+
+# ours: the host's answer to our own claim, we may have handed it in since
+func _know_needle(idx: int, type: int, ours := false) -> void:
+	if type < 0 or idx - GameState.needle_positions.size() > NEW_NEEDLES_MAX:
+		return
+	while GameState.needle_positions.size() <= idx:
+		var i: int = GameState.register_needle(Vector3.ZERO, null, type % FROM_CABINET)
+		GameState.needle_taken[i] = 1
+	if type >= FROM_CABINET and not ours:
+		_note_cabinet(idx, true)
+
+
+var _needle_news := {}   # guest: needles we heard of before the full sync was here
+
+func on_needle(kind: String, idx: int, pos: Vector3, holder: int = 0, type := -1, vel := Vector3.ZERO) -> void:
 	if _frozen:
 		return
-	_apply_needle(kind, idx, pos, holder)
+	if _sync_due and _is_client():
+		_needle_news[idx] = true
+	_know_needle(idx, type, holder == multiplayer.get_unique_id())
+	if kind == "gone" and type < FROM_CABINET:
+		_note_cabinet(idx, false)
+	if kind == "claim":
+		if holder != multiplayer.get_unique_id():
+			_give_back_twin(idx, type)
+		_fresh_out.erase(idx)
+	_apply_needle(kind, idx, pos, holder, vel)
 
 
-func _apply_needle(kind: String, idx: int, pos: Vector3, holder: int) -> void:
+var _away_with := {}   # needle index -> who has it in the hand
+
+func _apply_needle(kind: String, idx: int, pos: Vector3, holder: int, vel := Vector3.ZERO) -> void:
 	var live := _live()
 	if live == null:
 		return
+	_lend(idx, false)
 	var me := multiplayer.get_unique_id()
 	var body: RigidBody3D = _needle_bodies().get(idx)
 	match kind:
 		"spawn":
-			if idx == _held_needle():
+			if _held_needles().has(idx):
 				return  # our claim is on its way; the host will settle it
 			if body != null:
 				body.global_position = pos
-				body.linear_velocity = Vector3.ZERO
+				body.linear_velocity = vel
 			elif _needle_leaving(live, idx):
 				# the game still counts the old body, freed this frame, and would refuse a new one
 				_reveal_soon(idx, pos)
 			else:
-				live.reveal_needle(idx, pos)
+				var made: RigidBody3D = live.reveal_needle(idx, pos)
+				if made != null:
+					made.linear_velocity = vel
 				if not mp.is_host:
 					_needle_put_at[idx] = Time.get_ticks_msec()
 			_needles[idx] = "free"
@@ -2989,6 +4683,9 @@ func _apply_needle(kind: String, idx: int, pos: Vector3, holder: int) -> void:
 			if body != null:
 				live.consume_needle(body)
 			_needles[idx] = "away"
+			_away_with[idx] = holder
+			_lend(idx, true)
+			return
 		"gone":
 			if body != null:
 				live.consume_needle(body)
@@ -3002,7 +4699,15 @@ func _needle_leaving(live: Object, idx: int) -> bool:
 	return false
 
 
+var _revealing := {}
+
 func _reveal_soon(idx: int, pos: Vector3) -> void:
+	_revealing[idx] = true
+	await _reveal_later(idx, pos)
+	_revealing.erase(idx)
+
+
+func _reveal_later(idx: int, pos: Vector3) -> void:
 	for i in 3:
 		await get_tree().process_frame
 		var live := _live()
@@ -3046,6 +4751,9 @@ func on_event(id: int, kind: String, data: Dictionary) -> void:
 		"hatch_hay":
 			if machines_sync != null:
 				machines_sync.on_hatch_hay(data)
+		_:
+			if yard_sync != null:
+				yard_sync.on_event(id, kind, data)
 
 
 func toast(text: String, seconds: float = 3.5) -> void:

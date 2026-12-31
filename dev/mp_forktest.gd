@@ -188,9 +188,9 @@ func state(tag: String) -> void:
 	var ss: Node = ws.get("strands_sync")
 	var ms: Variant = ws.get("machines_sync")
 	var s := stand()
-	w("%s %s: own stand sold %d times, %s strands, $%.4f (taken back here: %s); shared hay_sold=%s money=%.4f" % [
+	w("%s %s: own stand sold %d times, %s strands, $%.4f (taken back here: %s); shared hay_sold=%s money=%.4f returned=%.0f" % [
 		role, tag, own_sales, own_strands, own_amount, ms.get("guest_sales_undone") if ms != null else "?",
-		GameState.get("hay_sold"), float(GameState.money)])
+		GameState.get("hay_sold"), float(GameState.money), GameState.hay_returned])
 	var keys := ["fork_boards", "fork_glides", "glide_sent", "glide_strands", "caught_boards", "belt_check_took", "belt_check_gone"]
 	var cs := []
 	for k in keys:

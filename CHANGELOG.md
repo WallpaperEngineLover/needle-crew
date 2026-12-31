@@ -1,7 +1,7 @@
 # Changelog (NEEDLE CREW)
 
 ## 1.0.12 (not released yet)
-Every player needs this version (protocol 34).
+Every player needs this version (protocol 38).
 - Fixed: a guest near a smelter saw its arms and burner stand still and the pour start over again and again. The game runs
   the smelter on its factory core now, and a guest's copy read its clocks from there instead of the host's.
 - Fixed, the same cause: a guest's wrappers, pulpers, presses, fabricators and other machines on the factory core stood
@@ -17,13 +17,174 @@ Every player needs this version (protocol 34).
   looked stopped while it took its bales in.
 - Fixed: what a silo, a wrapper or a paper machine holds stayed on a guest as it was when they joined. A paper machine with
   slabs in it could show "NO PULP SLABS" there.
+- Fixed: a guest who drove the skyline crane drove only their own copy. A bite took 15,000 strands out of the pile and
+  they never came anywhere. The guest's crane is the host's now, for one driver at a time. Raising and lowering its masts
+  cost a guest parts and did nothing for the others.
+- Fixed: a guest did not see the hay on an excavator's belts, stood in front of a turret that was somewhere else, and
+  heard nothing of cranes, excavators, launchers and radars. A launcher throws a guest who jumps in, like the host.
+- Fixed: a digester that was fed before a guest joined said "NO WRAPPED BALES" there instead of "BURNS FASTER THAN IT IS
+  FED".
+- Fixed: a smelter more than 32 m away from a guest moved its arms two seconds late, up to four. It keeps time now.
+- Fixed: a panel press more than 40 m away from a guest counted as stopped there while it ran.
+- Fixed: a guest did not hear hay and bricks land, loads go into machines, silos drop hay, robotic arms at the hay, rake
+  engines, and next to nothing of a scanner. The host passes on what only its game makes a sound of.
+- Fixed: nobody heard what a guest threw or dropped come down but that guest.
+- Fixed, your own save: joining out of your own yard could write the host's rules, countdown or world into it. Your yard
+  is saved before you join and left alone after that. If it cannot be saved you stay in it, and you also stay in it when
+  the join fails.
+- Fixed: QUICK LOAD by a guest loaded an old copy of the host's world. It asks the host for the world now.
+- Fixed: a session that ended while the world was loading could leave a menu that did not react.
+- Fixed: a guest's bucket or Forcetron took hay off a belt that stayed on the host's belt, so there were two of it.
+- Fixed: bales and bricks in a wheelbarrow stayed behind when a guest took it.
+- Fixed: a load of hay a guest ordered could be charged twice, also when two guests order at once. The same goes for a
+  crane's mast two players pressed for in the same moment, up or down.
+- Fixed: scrap a guest sold together with hay was not paid.
+- Fixed: hay of a guest that touched only the edge of the plate around the scale was taken and not paid.
+- Fixed: a pile a guest swept onto a belt right after it had grown lost the new hay.
+- Fixed: a needle taken out of the cabinet or a clock could be of another kind for the others, or come back. Put back by
+  another player it counted as a new find, and the host's save could give out one more of it.
+- Fixed: a machine whose clock one player took the needle out of went on overclocked on the host.
+- Fixed: hosting after you had been a guest, without a restart in between: a load on a belt vanished for a guest who put
+  one of their own on it.
+- Fixed: joining somebody while your own yard was still loading. The game crashed when the join came to nothing.
+- Fixed: a guest kept the host's clean-up rules in a yard of their own while the host was back in the menu.
+- Fixed: loose straw of another player that a spade or a fork scooped up fell through the ground when it was dumped. The
+  toy shovel left it lying for the others as well.
+- Fixed: a stroke on a paint board was missing for one player when another joined while somebody was drawing.
+- Fixed: a clock's socket, a pulled plug, a colour changed by two players at once and a cut belt line did not reach
+  everyone.
+- Fixed: two players changed colours, clocks, tags, plugs or depot limits in the same moment and one change was lost for
+  everybody. With clocks the needle that had just been put into a socket was gone for good.
+- Fixed: needles in a clock's socket were not drawn for the others, and whoever painted with a colour of their own was
+  put back on the first swatch each time somebody else changed a colour.
+- Fixed: two players who took a needle out of a cabinet at the same moment ended up with one needle.
+- Fixed: money, parts and needles came out wrong when two players did the same thing within half a second: took one
+  building down, or one took it down while the other set it down elsewhere, put a socket on or took it off, pressed
+  UPGRADE. It is paid once now.
+- Fixed: the parts paid for an upgrade were lost when another player took the machine down, and in the host's save.
+- Fixed: a lamp that falls off when the warehouse grows was paid back once per player.
+- Fixed: two players who took one deck apart tile by tile got two decks in each other, and two who carried the same machine
+  off to different places got two machines. The first change stands, the other is undone and settled.
+- New: guests are told when the host starts to load a yard, and see how far it is and how long it has been loading. Until
+  now that looked like a host still in the menu.
+- Fixed: loose hay a guest threw onto the feed deck of a machine (compressor, pulper, pelletizer) or into a scanner never
+  reached the host: it lay on the guest's screen only. The same with a wad thrown into a scanner, with parts thrown at
+  an assembler and with loose hay poured into the open end of a covered conveyor.
+- Fixed: hay a guest forked onto the sell stand's belt or a conveyor was partly lost, and the rest often not sold: when
+  the straws beside the belt became a pile, the host took a pile off the belt for it.
+- Fixed: a single straw of a guest that found no place on the sell stand's belt was gone without pay.
+- Fixed: when a guest turned a loaded belt round, cut it or put a splitter into it, everything on it was gone.
+- Fixed: ingots and other goods without hay that reached the sell stand on a belt were paid once for every player, and
+  with a debt each hay sale could pay it off once for every player.
+- Fixed: the load in the claw of an arm or a drone was gone when a guest took it down or moved it.
+- Fixed: thin loose hay on a belt could be there twice after somebody had taken the belt down.
+- Fixed: hay that had just joined a pile was lost when the pile changed hands.
+- Fixed: a guest's bucket took thin loose hay off a belt again and again, while the host's belt kept it.
+- Fixed: the hay in the vac of a guest who leaves lies in the yard now, and if the host leaves first the guest has it
+  again next time.
+- Fixed: in a yard with more belt loads than the game's limit, loads near a guest blinked and hay was given back twice.
+- Fixed: loads in a bend were there once per player after somebody had taken the belt down or turned it round.
+- Fixed: bales waiting in a tube launcher and scrap in an excavator were gone when a guest moved the machine.
+- Fixed: what a guest sold at the stand counted twice on the market, so prices fell too early.
+- Fixed: a tile taken out of a deck with something on it came back for everybody, with a second deck in the first.
+- Fixed: after a door, a window or a roof hatch had been taken out, the others had two walls in that spot.
+- Fixed: a hay lift whose direction or head a guest changed went on running the old way.
+- Fixed: a belt gate at a bend was gone when a guest changed the belt behind the bend.
+- Fixed: what a guest set on a machine in the first seconds after putting it up or moving it jumped back.
+- Fixed: a belt pole made taller, the glass of a water pipe moved along and the price of a taller pillar or ladder or a
+  door in a wall did not reach the others; the bends of a painted belt kept their colour there.
+- Fixed: SELL in the shop could sell the bucket another player had in the hands, and FETCH brought it to your feet.
+- Fixed: when somebody moved a machine, another of its kind could lose part of its price.
+- Fixed: after a pole in the middle of a power line had been taken down, a new one there was joined to one side only.
+- Fixed: the times of the first needle and of the full collection were wrong when a guest had found them, and a guest
+  could see the celebration for the empty pile twice.
+- Fixed: the host's game could crash on the way back to the title while machines were at work.
+- Fixed: a guest who left with EXIT TO TITLE or pressed QUICK LOAD took what they carried or pushed out of the yard for
+  everybody, and the host's QUICK LOAD took all loose items out of the guests' yards until the new one was there.
+- Fixed: of several foundations put up on their side only the first one reached the others.
+- Fixed: of two ramps, quarter pipes, leaning walls or markings built from the same point the second did not reach the
+  others and turned the first one round there; of two triangles in one tile only one could be painted for all.
+- Fixed: a second corner of a leaning wall that faced the same way moved the first one to its place on the other PCs.
+- Fixed: when two players took the same triangle out of a tile at once, the other half went too.
+- Fixed: of two signs back to back on one spot the second did not reach the others and turned the first one round there.
+- Fixed: the same with a tight and a loose cable between the same two points, two marking lines of different width and
+  two walls in one panel; of two gates on one post only one opened for the others.
+- Fixed: a load that reached a bend or the end of a belt just as a guest turned the line round or joined the next belt to
+  it was gone, or there twice.
+- Fixed: loads fell off twice, once per player, where a belt had lost its next one and where the arms of a loaded
+  T-junction were set by hand, and hay in a bend was there twice after a guest had covered the line.
+- Fixed: what hay stairs were carrying was gone when a guest took them down.
+- Fixed: in a sandbox yard the time of day set in the menu, held or faster, was not the same for all: the sky jumped.
+- Fixed: a guest's vac hose outlet was gone after every new pile and every RESYNC.
+- Fixed: the chat box opened over the shop or the tech tree, whose keys then heard what was typed; a click into the yard
+  left it open while the letters moved the farmer; and typing in the crane's seat moved the crane.
+- Fixed: pictures of photo mode showed the names, the chat and a second, headless farmer, and typing in the chat there
+  moved the camera.
+- Fixed: looking down in a session showed two bodies, the game's and the mod's; the mod's is only for builds without one.
+- Fixed: a candle that had burned down cost its price once more for every guest.
+- Fixed: the lamp on the delivery board was switched for one player only.
+- Fixed: a chat box that was open during a RESYNC let the letters move the farmer.
+- Fixed: with a part that blocked an assembler's belt, the guest's game could put it out a second time.
+- Fixed: a needle lost on the sell stand could be buried again more than once.
+- Fixed: the delivery truck took a wanted item out of a guest's hands or wheelbarrow when the guest only walked past it.
+- Fixed: a needle that was put back into the stack could not be found again, and a guest's radar and detector did not
+  see it.
+- Fixed: a needle a guest threw stopped in mid-air, and one thrown into a machine's clock socket existed twice.
+- Fixed: a guest on a direct connection could lose the host while the host loaded a big yard.
+- New: the warehouse door, the yard gate and gates built into fences are open or shut for everybody.
+- New: the others see and hear a fire somebody lights, and a guest's lighter burns heaps that are somebody else's.
+- Fixed: guests could not take part in the ending. The hatch in the floor stayed shut for them.
+- Fixed: a guest lost the tools it had bought or picked up, and the hay in its vac, at every RESYNC and new load. When a
+  guest leaves, those tools stay in the yard.
+- Fixed: a needle out of the pile that a guest held when the host saved and quit was gone. It is in the cabinet now.
+- Fixed: buckets, barrows and tools a guest sold in the clearance sale came back.
+- Fixed: the vac and the broom passed over loose straw of another player, a guest's broom over the host's bales and bricks,
+  and the host's arms, drones and rakes over hay and scrap a guest had left lying.
+- Fixed: a painted machine went back to its factory colours for the others when somebody upgraded it.
+- Fixed: CLEAR THE FLOOR and RETURN NEEDLES TO THE STACK did nothing for a guest, or buried a second needle.
+- Fixed: a needle in a player's vac still lay on the pile for the others.
+- Fixed: what a guest built over came back inside the new building.
+- Fixed: a guest's profile took over the host's clock prize, winter mark and richest yard.
+- Fixed: two blueprints placed at the same time: one of them fell apart into loose pieces.
+- Fixed: a cable laid along a wall around a corner carried no power for the others.
+- Fixed: what a light panel is set to, and legs taken out from under a machine, did not reach the others.
+- Fixed: the delivery board said nothing of the truck on its way on a guest, and a guest was not shown what a finished
+  order unlocks.
+- Fixed: the fire and dials of new machines stopped following the host on a guest after hours of building.
+- Fixed over Steam: several full silos moved or taken down at once never reached the others.
+- Fixed: a guest who built, bought or found something in the first second after coming in lost it.
+- Fixed: bales in a wheelbarrow stood tilted after a guest put it down, and floated beside it while somebody pushed it.
+- Fixed: a guest pouring hay beside a belt could make the host take hay off that belt.
+- Fixed: after a session was closed, hay that landed on a belt in the same yard froze there.
+- Fixed: a pile that had grown on a belt gave a guest who picked it up the hay it had before.
+- Fixed: hay a guest threw onto a belt near its end was invisible for a moment, belts turned round showed their hay in
+  the wrong place for up to two seconds, new belts could be empty for a second, and a queue in front of a jam slid into it.
+- Fixed: a drawing out of a player's own sketchbook could replace the picture everybody was painting on.
+- Fixed: pressing F8 several times loaded the yard several times.
+- Fixed: a full disk could empty the career totals, the settings and the ban list, and a guest whose own yard could not be
+  saved lost it when the host's came in.
+- Fixed: a guest who presses QUICK LOAD while the host goes back to the menu, or while the session ends, was left in a dead
+  copy of the yard.
+- Fixed: a restored backup took over the countdown and prize of an older game in that slot, and the panel named the slot
+  one too low.
+- Fixed: INVITE FRIENDS on the page of public servers did nothing where the Steam overlay does not work.
+- Fixed: a server whose Steam connection failed stayed in the public list.
+- The installer puts sections that stand twice in override.cfg together, and says why when it cannot work.
+- An update waits for the end of the session.
+- Fixed: two half decks on one spot counted as one for the others.
+- A crew with a very big factory can join and be brought back in step: the state goes over in pieces.
+- Backups are written completely or not at all, and hold the pictures on the boards too.
+- Fixed: a world restored from a guest's backup had hay from full belts lying on the floor (54 of about 1000 loads in a
+  big factory), and a needle somebody else held in the hand when the host went away was gone. Loose straws count now too.
+- The installer works in folders with brackets in their name, puts back the old version if an update fails, and only
+  removes its own files.
 - Fixed: a guest did not hear much of what the machines do: a wrapper's ring, a silo's motor, the start and the finished
   part of presses, pulpers, wrappers, fabricators and the like, rakes, robotic arms, and a scanner that finds a needle.
 - The game stutters much less when another player moves or changes a building: a rake took 46 ms and takes 18 now, a power
   pole 54 -> 27, a water pipe 36 -> 7, a splitter with its belts 53 -> 34. All the yard's belt joints were worked out again
   each time.
-- Signs like "NO HAY" and "OUTFEED BLOCKED" come and go on a guest within about a tenth of a second of the host's. They
-  were up to a second off.
+- Signs like "NO HAY" and "OUTFEED BLOCKED" come and go on a guest within about a tenth of a second of the host's,
+  out to 90 m. They were up to a second off.
 - Machines near a guest are shown about 0.26 s behind the host instead of 0.4 on a good line, and on a bad one as far
   back as the belts, so hay and machine stay together. Drones are shown about 0.6 s behind instead of 0.75.
 - Machines jump and stop much less for a guest over Steam (measured on a bad line, per 100 s of movement: jumps 21 -> 3,
@@ -32,6 +193,58 @@ Every player needs this version (protocol 34).
   the others, and a pause of a machine no longer counts as a slow line.
 - Machine parts travel in a third of the space and in fewer messages, and of a silo's list only what left it and what
   came: over Steam a guest gets about 110 KB/s instead of 130 to 150 in a yard with 560 buildings.
+- Fixed: hay lay in the yard twice when a guest covered one belt and took another loaded one down in the same moment.
+- Fixed: a guest who turned a running belt round several times, or took it down, could make bales and heaps out of
+  nothing: their game let out loads the host's belts did not have. A bale with a needle in it could exist twice.
+- Fixed: what rolled on to a belt, a bend or a T-splitter in the moment a guest covered it, cut it or set it another way
+  was lost, needles and metal as well. The same goes for what a drone had just put into its pod.
+- Fixed: a bale could drop to the floor, or loose straw turn up at another belt, where a guest cut a loaded belt.
+- Fixed: a depot drone that was carrying parts as a guest came in put them into the stock twice.
+- Fixed: covering a belt with a refused bale waiting at its end gave back hay that still lay there.
+- Fixed: a belt two players covered at once, or one player covered and uncovered at once, gave its hay back twice.
+- Fixed: a guest who moved or took down drones, or set a T-splitter another way, could double or lose what was on them.
+- Fixed: a leg taken out from under a belt, a pipe or a deck stayed there for everybody else.
+- Fixed: a cancelled Steam join could cut off the next join by IP.
+- Fixed: a guest who moved a machine whose belt found no other way, or took a loaded belt down and put it back at once, had
+  every load on it twice.
+- Fixed: a guest's own settings could keep the host's yard options after a session, for good after a crash. They are put
+  back when the session ends or at the next start.
+- Fixed: two players who built the same thing on the same spot in the same moment both paid for it.
+- Fixed: two players who used the same free building in the same moment both had it for nothing.
+- Fixed: a guest could take the clock's prize again after every RESYNC and every new load of hay.
+- Fixed: of two decorations on the same spot the other players saw only one.
+- Fixed: a guest's game stood still for a moment when a big group of pieces was taken down.
+- Fixed: a drone a guest took down and put back at once had everything in its pod twice.
+- Fixed: a guest's loose straw beside another player was gone when they left with EXIT TO TITLE or used QUICK LOAD.
+- Fixed: taking the sell stand down or moving it could double what lay on its belt with three or more players.
+- Fixed: what a guest sold in the first two seconds after the sell stand was put up was paid twice.
+- Fixed: a sell stand or shop a guest took down and put back at once could vanish again for everybody.
+- Fixed: a guest who took a load off a belt the host had just delivered could destroy the bale beside it, needle and all,
+  and hay scooped into a bucket that way was there twice.
+- Fixed: who joined while somebody pushed a wheelbarrow saw the bales float beside it.
+- Fixed: the installer left the line of an old multiplayer mod in override.cfg when its folder had been deleted by hand.
+- Fixed: what you did in your own yard while the host's world was still coming in could be missing from your save.
+- Fixed: the host's game stood still for a moment when somebody took down hundreds of pieces at once.
+- Fixed: depot parts of a machine two players took down in the same moment were paid back twice.
+- Fixed: two guests with the same name both got the hay and the tools noted for that name, also somebody who came back
+  after a crash while the old connection was still open. Each has a note of their own now.
+- Fixed: RETURN NEEDLES TO THE STACK made two needles of one that was in a bale a guest carried.
+- Fixed: a needle a guest had in the hand when the host saved could count as found twice, if the host then played on alone
+  and the game crashed.
+- Fixed: a yard option the host changed while a guest was loading did not hold for that guest.
+- Fixed: the best sale, the best minute and the best combo came out too high with guests in the yard.
+- Fixed: a guest who emptied the vac right before a RESYNC left that hay in the yard a second time when they went.
+- Fixed: what hay stairs held was gone when a guest took them down and covered a belt in the same moment.
+- Fixed: a guest's loose straw, on the ground, in the hand or on the spade or fork, was lost when that guest left or
+  loaded the yard anew.
+- Fixed: something a guest made or bought within seconds of a RESYNC could vanish.
+- Fixed: joining while a new load of hay was coming into your own yard said the disk was full and used up the invite.
+- Fixed: joining with the ESC menu open left the host's yard without sound until you were back at the title. When such a
+  join failed, your own yard ran on behind the menu.
+- Fixed: a guest who went back to the title while a RESYNC was coming in was pulled into the yard again.
+- Fixed: a host who tried to join somebody lost the session even when the join was refused.
+- Fixed: a guest who was loading did not see the lamp on the delivery board being switched, nor a fire that was burning.
+- Fixed: after a guest had finished an order from the debug menu the truck could come for the next one with nothing to load.
 
 ## 1.0.11 (27 December 2026)
 Every player needs this version (protocol 29).

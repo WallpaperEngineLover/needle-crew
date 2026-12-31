@@ -54,6 +54,7 @@ var _state_t := 0.0
 var _census_t := 0.0
 var _held_t := 0.0
 var _hidden := {}   # mp id -> the layer a hidden copy had, while it is hidden
+var _off_truck := {}   # mp id -> the layer a carried copy had, while the truck is not to see it
 var _held := {}     # mp id -> true while its owner says they're carrying it
 var _pushed := {}   # mp id -> avatar placing that copy in its hands
 var _boarded := {}  # mp id -> where one of ours got on a belt, guest only
@@ -97,6 +98,8 @@ func session_started() -> void:
 # the host keeps the floor tidy: the cap is lifted while we are a guest and put back when we leave.
 const NO_CAP := 1000000
 var _cap_was: Variant = null
+const PILE_CAPS := ["tuft_cap", "scrap_cap"]
+var _pile_caps_were := {}
 
 # Every frame: the host's rules set the cap again whenever one of them changes.
 func _lift_floor_cap() -> void:
@@ -105,6 +108,14 @@ func _lift_floor_cap() -> void:
 		return
 	_cap_was = cfg.get("prop_cap")
 	cfg.set("prop_cap", NO_CAP)
+	for f in PILE_CAPS:
+		if cfg.get(f) != null:
+			_pile_caps_were[f] = cfg.get(f)
+			cfg.set(f, NO_CAP)
+	# nor may our belts drop the host's loads
+	if cfg.get("belt_decay") == true:
+		_pile_caps_were["belt_decay"] = true
+		cfg.set("belt_decay", false)
 
 
 # Over the floor cap the host's game folds loose items away but for the ones near its own player. So
@@ -117,15 +128,26 @@ const KEEP_HOLD_S := 1.5   # outlasts a few ticks; lapses on its own once nobody
 var _keep_t := 0.0
 # The Forcetron passes over an item on hold, so what the host's Forcetron can reach gets no mark and
 # loses ours (_kept), never a hold the game set itself. The keep distance around the host spares it.
-const KEEP_FORCE_REACH := 10.0   # FORCE_REACH plus a little slack
 const KEEP_FORCE_CONE := 0.5     # wider than FORCE_CONE: the game's own cone is not known
 var _kept := {}   # mp id -> the hold_until we last put on it
 var keep_spared := 0   # test counter: marks left off or taken off for the host's Forcetron
+
+# Before the floor is cleared on somebody's word: our marks are for the clean-up nobody asked for.
+func drop_marks() -> void:
+	for id in _kept:
+		var it: Variant = _by_id.get(id)
+		if is_instance_valid(it) and is_equal_approx(float(it.get_meta(HOLD_META, 0.0)), float(_kept[id])):
+			it.remove_meta(HOLD_META)
+	_kept.clear()
+
 
 func _keep_near_players() -> void:
 	var spots: Array = mp.world_sync.watcher_spots()
 	if spots.is_empty() and _kept.is_empty():
 		return
+	# a machine cannot push a bale on hold out of its way: only while the clean-up has something to fold
+	if _by_id.size() <= int(Cfg.prop_cap):
+		spots = []
 	var aim := _force_aim()
 	var until := _yard_now() + KEEP_HOLD_S
 	var r2 := KEEP_M * KEEP_M
@@ -134,7 +156,7 @@ func _keep_near_players() -> void:
 			_kept.erase(id)
 	for id in _by_id:
 		var it: Variant = _by_id[id]
-		if not is_instance_valid(it) or not it.is_inside_tree():
+		if not is_instance_valid(it) or not it.is_inside_tree() or it is HayTuft:   # piles have a clean-up of their own
 			continue
 		var at: Vector3 = it.global_position
 		if not aim.is_empty() and _in_force_reach(at, aim):
@@ -167,7 +189,7 @@ func _force_aim() -> Array:
 func _in_force_reach(at: Vector3, aim: Array) -> bool:
 	var to: Vector3 = at - aim[0]
 	var d := to.length()
-	return d <= KEEP_FORCE_REACH and (d < 0.01 or to.normalized().dot(aim[1]) >= KEEP_FORCE_CONE)
+	return d <= _force_reach() + 1.0 and (d < 0.01 or to.normalized().dot(aim[1]) >= KEEP_FORCE_CONE)
 
 
 # ---------------------------------------------------------------- game functions by name
@@ -262,6 +284,10 @@ func _restore_floor_cap() -> void:
 	# leaving a session has put the player's own cap back before this, _cap_was is the host's
 	if cfg != null and int(cfg.get("prop_cap")) == NO_CAP:
 		cfg.set("prop_cap", _cap_was)
+		for f in _pile_caps_were:
+			if f == "belt_decay" or int(cfg.get(f)) == NO_CAP:
+				cfg.set(f, _pile_caps_were[f])
+	_pile_caps_were.clear()
 	_cap_was = null
 
 
@@ -283,6 +309,8 @@ func shutdown() -> void:
 			if _hidden.has(id):
 				it.collision_layer = int(_hidden[id])
 				it.visible = true
+			if _off_truck.has(id):
+				it.collision_layer = int(_off_truck[id])
 	for id in _pushed:
 		if is_instance_valid(_pushed[id]):
 			_pushed[id].push_item(null)
@@ -352,8 +380,8 @@ func _adopt(item: Node, id: int, owner: int) -> void:
 
 # Everything kept per item, by mp id.
 func _item_tables() -> Array[Dictionary]:
-	return [_by_id, _owner, _sent, _sent_at, _told_flight, _hash, _held, _hidden, _carrying, _flying, _poured,
-		_goal, _track, _behind, _shown_at, _apart]
+	return [_by_id, _owner, _sent, _sent_at, _told_flight, _hash, _held, _hidden, _off_truck, _carrying, _flying, _poured,
+		_goal, _track, _behind, _shown_at, _apart, _rides]
 
 
 func _forget(id: int) -> void:
@@ -375,6 +403,10 @@ func _puppet(item: Node) -> void:
 	if not item.has_meta("mp_copy"):
 		_note_told(item)
 	item.set_meta("mp_copy", true)
+	if item.has_method("claim") and "on_hay" in item:
+		item.claim()   # scrap out of the pile sinks after a while: only its owner's does
+	if "_blocks" in item and not item.get("_blocks").is_empty():
+		_leave_blocks(item)
 	item.set_meta(PropManager.META_CLAIM, get_instance_id())
 	item.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
 	item.freeze = true
@@ -417,6 +449,12 @@ func _mine(id: int) -> bool:
 
 # How an item moves and what it holds is by its last owner's word: that goes with the owner.
 func _set_owner(id: int, owner: int) -> void:
+	if _pushed.has(id) and _owner.get(id) != owner:
+		var av: Variant = _pushed[id]   # or the farmer goes on holding it where it is not any more
+		_pushed.erase(id)
+		if is_instance_valid(av):
+			av.push_item(null)
+	_rides.erase(id)
 	_owner[id] = owner
 	_end_playback(id)
 	_held.erase(id)
@@ -426,6 +464,10 @@ func _set_owner(id: int, owner: int) -> void:
 
 # It is ours from now on, and everybody hears it.
 func _claim(id: int, it: Variant) -> void:
+	if is_instance_valid(it) and it.has_method("takes_blocks") and bool(it.call("takes_blocks")):
+		_claim_blocks(it)
+	if is_instance_valid(it) and it is HayTuft and not _mine(id):
+		_note_fill(id, it)
 	_set_owner(id, _me())
 	if is_instance_valid(it):
 		_release(it)
@@ -442,7 +484,7 @@ func host_take(item: Variant) -> bool:
 		return false
 	var id := int(item.get_meta("mp_id"))
 	# theirs to carry for as long as they are carrying it
-	if _mine(id) or bool(_held.get(id, false)):
+	if _mine(id) or bool(_held.get(id, false)) or (_rides.has(id) and bool(_held.get(_rides[id][0], false))):
 		return false
 	_iev(id, "handover", item, " to=host via=mouth")
 	_claim(id, item)
@@ -468,6 +510,8 @@ func _put_in_yard(item: Variant) -> void:
 func _on_added(item: Node) -> void:
 	if item.get_parent() == null:
 		_put_in_yard.call_deferred(item)
+	if not _ready_map and not _busy and not mp.is_host and not item.has_meta("mp_id"):
+		_early.append(item)
 	if leaving or _busy or not _ready_map or item.has_meta("mp_id"):
 		return
 	# the game can add an item to its list that could not get into the tree yet
@@ -475,12 +519,19 @@ func _on_added(item: Node) -> void:
 		if not item.tree_entered.is_connected(_on_added.bind(item)):
 			item.tree_entered.connect(_on_added.bind(item), CONNECT_ONE_SHOT)
 		return
-	var id := _new_id()
+	var id := int(item.get_meta("mp_due", 0))   # said already, see take_let_out
+	if id == 0:
+		id = _new_id()
 	_adopt(item, id, _me())
 	_sent[id] = item.global_transform
 	var st := _state_of(item)
 	_hash[id] = st.hash()
 	mp._rx_prop_add.rpc(id, String(item.item_id), item.global_transform, st)
+	_let_out.append([_kind_of_item(String(item.item_id), item.to_state()), item.global_position, Time.get_ticks_msec(), item.get_instance_id(), Engine.get_process_frames(), int(item.needle_index), id])
+	if _let_out.size() > _let_out_most:   # (a whole hall can come down in one frame)
+		var now := Time.get_ticks_msec()
+		_let_out = _let_out.filter(func(e: Array) -> bool: return now - e[2] < LET_OUT_MS or mp.world_sync.laid_frames.has(e[4]))
+		_let_out_most = maxi(500, _let_out.size() * 2)
 	# Belt contents are records: taking one off a belt makes a new item in our hand, and the host's
 	# belt has to lose the record too, or it exists twice. Only the record we aimed at: an item of its
 	# kind, made where it was. Other items can be made in the same moment.
@@ -489,16 +540,96 @@ func _on_added(item: Node) -> void:
 		var k := _kind_of_item(String(item.item_id), item.to_state())
 		var aim_at: Variant = _aim.get("at")
 		took = k != NOT_A_RIDE and k == int(_aim.get("kind", NOT_A_RIDE)) and aim_at is Vector3 \
-			and item.global_position.distance_to(aim_at) <= AIM_NEAR_M
-	_iev(id, "spawn", item, (" from=belt seq=%d" % int(_aim.get("seq", -1))) if took else "")
+			and item.global_position.distance_to(aim_at) <= AIM_NEAR_M and _row_is_gone(_aim)   # or a pile has formed beside it
+	var from := _aim
+	if not mp.is_host and not took and _takes_rows():
+		var row := _row_that_went(_kind_of_item(String(item.item_id), item.to_state()), item.global_position)
+		if not row.is_empty():
+			from = row
+			took = true
+	_iev(id, "spawn", item, (" from=belt seq=%d" % int(from.get("seq", -1))) if took else "")
 	if took:
-		mp.trace.act("ev=belt_take id=%d kind=%s seq=%d" % [_iid(id), item.item_id, int(_aim.get("seq", -1))])
-		mp.trace.bump("belt_take")
-		var hseq := _host_seq(_aim)
-		mp.to_host(&"_rx_belt_take", [id, int(_aim["kind"]), _aim["at"], hseq])
-		if _belts() != null:
-			_belts().note_taken(hseq)
+		_let_out.pop_back()   # said by itself
+		mp.trace.act("ev=belt_take id=%d kind=%s seq=%d" % [_iid(id), item.item_id, int(from.get("seq", -1))])
+		_say_row_taken(id, from)
 		_aim_at = -100000
+
+
+# Items made here a moment ago, [kind, where, msec, instance id, frame, needle]: what a belt let out as it was taken
+# down is among them.
+var _let_out_most := 500
+var _let_out: Array = []
+const LET_OUT_MS := 1500
+
+# Host: a guest's game has let out a load that has just fallen off the same belt here. One of the two goes.
+func take_fallen(kind: int, at: Vector3, needle: int, strands := -1) -> bool:
+	var now := Time.get_ticks_msec()
+	for i in range(_let_out.size() - 1, -1, -1):
+		var e: Array = _let_out[i]
+		if now - e[2] >= LET_OUT_MS:
+			break
+		var it: Variant = instance_from_id(e[3])
+		if e[0] == kind and e[5] == needle and e[1].distance_to(at) < FALLEN_M and is_instance_valid(it) and it.has_meta("mp_id") and _mine(int(it.get_meta("mp_id"))) and not it.is_held() \
+		and mp.world_sync.same_heap(strands, _strands_in(it)):
+			_let_out.remove_at(i)
+			_props_remove(it)
+			return true
+	return false
+
+
+const BESIDE_BELT_M := 1.5
+const BESIDE_END_M := 4.0   # a junction there can turn, and lets go of what is on its other arms
+const BESIDE_M := 5.0       # at any height: a hay lift
+
+const HOLDS_NOTHING := ["platform", "roof", "wall", "support_leg", "stair", "railing", "fixture", "decoration", "belt_pole", "power_pole",
+	"candle", "yard_light", "light_panel", "work_lamp", "paint_board", "needle_cabinet", "power_box", "switch_box", "wall_outlet", "yard_fan",
+	"water_main", "underground_pipe", "water_splitter", "pipe_pump", "pipe_valve", "bubba_statue", "belt_gate", "belt_meter", "needle_radar"]
+
+func _beside(at: Vector3, rows: Array) -> bool:
+	return rows.any(func(d: Dictionary) -> bool:
+		if HOLDS_NOTHING.has(d.get("type")):
+			return false
+		if d.get("a") is Vector3 and d.get("b") is Vector3:
+			return at.distance_to(Geometry3D.get_closest_point_to_segment(at, d["a"], d["b"])) < BESIDE_BELT_M \
+				or minf(at.distance_to(d["a"]), at.distance_to(d["b"])) < BESIDE_END_M
+		return d.get("position") is Vector3 and Vector2(at.x - d["position"].x, at.z - d["position"].z).length() < BESIDE_M)
+
+
+func _strands_in(it: Variant) -> int:
+	return int(it.hay_strands()) if is_instance_valid(it) and it.has_method("hay_strands") else -1
+
+
+# Host: nothing here has been given up for what a guest's belt or machine let out: it was only on their copy.
+func drop_let_out(id: int) -> void:
+	var it: Variant = _by_id.get(id)
+	if not is_instance_valid(it):
+		if id != 0:
+			_dead_note(id)   # still on its way
+	elif not in_hands(it):
+		mp.trace.note("a load only a guest's copy had: %s goes" % it.item_id)
+		_props_remove(it)
+
+
+func has_needle(idx: int, but: int) -> bool:
+	return props.items.any(func(it: Variant) -> bool: return is_instance_valid(it) and int(it.needle_index) == idx and int(it.get_meta("mp_id", 0)) != but)
+
+
+const FALLEN_M := 3.0
+
+# rows: the pieces of that change. A heap that has formed by itself in that frame lies elsewhere.
+func take_let_out(rows: Array) -> Array:
+	var laid: Dictionary = mp.world_sync.laid_frames   # made in the very frame of a change: no bale out of a hand
+	var out: Array = _let_out.filter(func(e: Array) -> bool: return e[0] != NOT_A_RIDE and laid.has(e[4]) and _beside(e[1], rows)).map(func(e: Array) -> Array: return [e[0], e[1], e[5], e[6], _strands_in(instance_from_id(e[3]))])
+	laid.clear()
+	_let_out.clear()
+	for it in props.items if _ready_map else []:   # what the game has not got into the yard yet
+		if is_instance_valid(it) and not it.has_meta("mp_id") and not _early.has(it):
+			var kind := _kind_of_item(String(it.item_id), it.to_state())
+			if kind != NOT_A_RIDE:
+				if not it.has_meta("mp_due"):
+					it.set_meta("mp_due", _new_id())
+				out.append([kind, it.global_position if it.is_inside_tree() else it.position, int(it.needle_index), int(it.get_meta("mp_due"))])
+	return out
 
 
 # The host's number for the record we took (our belt may have it under its own, see
@@ -516,9 +647,117 @@ const AIM_NEAR_M := 1.0 # a picked record appears where it was; in AIM_MS a belt
 const NOT_A_RIDE := -1  # what the game answers for things that never ride as records
 var _aim := {}          # guest: the record under our crosshair: {kind, at, seq, path}
 var _aim_at := -100000  # ...and when we last saw it
+var _aim_was := {}      # the one before it: once a row is taken the crosshair is on the next
 
 # Guest only, every frame. What the game itself would pick up right now. It is
 # gone from our belt by the time the new item appears, so look before that.
+func _say_row_taken(id: int, row: Dictionary, box := 0) -> void:
+	mp.trace.bump("belt_take")
+	var hseq := _host_seq(row)
+	mp.to_host(&"_rx_belt_take", [id, int(row["kind"]), row["at"], hseq, int(row.get("needle", -1)), int(row.get("strands", -1)), box])
+	if _belts() != null:
+		_belts().note_taken(hseq)
+
+
+# Guest: the Forcetron, a bucket held into a load and a hand at loose stalks take rows off our belt without the
+# crosshair being on them. So the rows near these are kept in mind from frame to frame.
+const ROWS_HAND_M := 4.0
+var _rows_seen: Array = []   # {kind, at, seq, path, strands, loose}
+var _box_had := -1
+var _hand_had := 0
+var _rows_at := 0
+const ROWS_IDLE_MS := 100   # nothing is being taken yet: looked at less often
+
+# Whether a new item here can be a row off a belt: the Forcetron pulls, or a bucket is being filled that has no room for a
+# whole load (the game then lays the load on the belt and takes a part of it). Hay poured beside a belt is none.
+func _takes_rows() -> bool:
+	var tool: Variant = _forcetron()
+	if tool != null and tool.has_method("is_pulling") and bool(tool.call("is_pulling")):
+		return true
+	var pl: Variant = _player()
+	var carry: Variant = _carry_tool()
+	return pl != null and carry != null and _is_a(carry.call("held"), "HayContainer") \
+		and not (pl.has_method("pour_intent") and bool(pl.call("pour_intent")))
+
+func _watch_rows() -> void:
+	var pl: Variant = _player()
+	var carry: Variant = _carry_tool()
+	if pl == null or carry == null:
+		return
+	var held: Variant = carry.call("held")
+	var box: Variant = held if is_instance_valid(held) and _is_a(held, "HayContainer") else null
+	var hand: Variant = pl.get("hand")
+	var straws := int(hand.count()) if is_instance_valid(hand) and hand.has_method("count") else 0
+	var had := int(box.get("stored")) if box != null else -1
+	if box != null and _box_had >= 0 and had > _box_had:
+		var got := had - _box_had
+		var gone: Array = _rows_seen.filter(func(r: Dictionary) -> bool: return r["strands"] > 0 and box.global_position.distance_to(r["at"]) < ROWS_HAND_M and _row_is_gone(r))
+		var one: Array = gone.filter(func(r: Dictionary) -> bool: return r["strands"] == got)
+		if not one.is_empty():
+			gone = [one[0]]
+		# or several at once
+		if gone.reduce(func(sum: int, r: Dictionary) -> int: return sum + int(r["strands"]), 0) == got:
+			for r in gone:
+				_rows_seen.erase(r)
+				_say_row_taken(0, r, int(box.get_meta("mp_id", 0)))
+	if straws > _hand_had:
+		# the game takes the very row under the crosshair, and straw out of the pile fills the hand as well
+		var aimed: Array = [_aim, _aim_was].filter(func(a: Dictionary) -> bool: return Time.get_ticks_msec() - int(a.get("ms", -100000)) <= AIM_MS)
+		_row_eaten(func(r: Dictionary) -> bool: return r["loose"] and aimed.any(func(a: Dictionary) -> bool: return a["seq"] == r["seq"]))
+	_box_had = had
+	_hand_had = straws
+	# a click takes them in the same step, before we look again: so also while nothing is pressed yet
+	var tool: Variant = _forcetron()
+	var force: bool = tool != null and tool.has_method("is_active") and bool(tool.call("is_active"))
+	var busy: bool = box != null or Input.is_action_pressed("primary")
+	var now := Time.get_ticks_msec()
+	if not busy and now - _rows_at < ROWS_IDLE_MS:
+		return
+	_rows_at = now
+	_rows_seen.clear()
+	var reach := _force_reach() + 1.0 if force else (ROWS_HAND_M if busy or not is_instance_valid(held) else 0.0)
+	if reach <= 0.0:
+		return
+	var eye: Vector3 = pl.eye_position()
+	for path in BeltPath._live:
+		if not is_instance_valid(path) or not path.is_inside_tree() or int(path.run.count()) == 0:
+			continue
+		var line: Variant = path.get("_line")   # the node itself is at the origin
+		if line == null or line.is_empty() or line[0].distance_to(eye) > reach + float(path.path_length()) + 1.0:
+			continue
+		var run: Variant = path.run
+		var f := int(run.first())
+		for i in range(f, f + int(run.count())):
+			var at: Vector3 = run.pose_of(i).origin
+			if at.distance_to(eye) <= reach:
+				_rows_seen.append({"kind": int(run.kind_of(i)), "at": at, "seq": int(run.seq_of(i)), "path": path,
+					"needle": int(run.needle_of(i)), "strands": int(run.strands_of(i)), "loose": run.state_of(i) is Dictionary and run.state_of(i).has("stalks")})
+
+
+func _row_that_went(kind: int, at: Vector3) -> Dictionary:
+	var best := {}
+	var best_d := AIM_NEAR_M
+	for r in _rows_seen:
+		var d: float = at.distance_to(r["at"])
+		if r["kind"] == kind and d < best_d and _row_is_gone(r):
+			best_d = d
+			best = r
+	_rows_seen.erase(best)
+	return best
+
+
+func _row_is_gone(r: Dictionary) -> bool:
+	return is_instance_valid(r["path"]) and _record_where(r["seq"]).is_empty()
+
+
+func _row_eaten(fits: Callable) -> void:
+	for r in _rows_seen:
+		if fits.call(r) and _row_is_gone(r):
+			_rows_seen.erase(r)
+			_say_row_taken(0, r)
+			return
+
+
 func _watch_aim() -> void:
 	var carry: Variant = _carry_tool()
 	# out of the tree it asks for a world that is not there, which crashes the engine
@@ -534,8 +773,11 @@ func _watch_aim() -> void:
 	var where: Dictionary = path.record_where(int(rec.get("seq", -1)))
 	if where.is_empty():
 		return
+	if int(rec.get("seq", -1)) != int(_aim.get("seq", -1)):
+		_aim_was = _aim
 	_aim = {"kind": int(rec.get("kind", NOT_A_RIDE)), "at": where["pose"].origin,
-		"seq": int(rec.get("seq", -1)), "path": path}
+		"seq": int(rec.get("seq", -1)), "path": path, "ms": Time.get_ticks_msec(),
+		"needle": int(rec.get("needle", -1)), "strands": int(rec.get("strands", -1))}
 	_aim_at = Time.get_ticks_msec()
 
 
@@ -545,7 +787,8 @@ func _watch_aim() -> void:
 const TAKE_RINGS := [0.0, 0.2, 0.4, 0.7, 1.0, 1.4]
 const TAKE_NEAR := 0.25
 
-func on_belt_take(id: int, kind: int, at: Vector3, seq := -1) -> void:
+# needle, strands: what is in it there, and box: the bucket it went into. A neighbour that is something else stays.
+func on_belt_take(id: int, kind: int, at: Vector3, seq := -1, needle := -1, strands := -1, box := 0, from := 0) -> void:
 	mp.factory_join()
 	# the very record first, by its number: the guest's belt can show it up to a belt or so from ours,
 	# and a neighbour of the same kind would be the wrong one
@@ -569,7 +812,8 @@ func on_belt_take(id: int, kind: int, at: Vector3, seq := -1) -> void:
 			for i in (1 if float(r) == 0.0 else 8):
 				var spot := at + Vector3(cos(i * TAU / 8.0), 0.0, sin(i * TAU / 8.0)) * float(r)
 				var hit: Dictionary = belt.record_in(spot, TAKE_NEAR)
-				if hit.is_empty() or int(hit["record"].get("kind", NOT_A_RIDE)) != kind:
+				if hit.is_empty() or int(hit["record"].get("kind", NOT_A_RIDE)) != kind or int(hit["record"].get("needle", -1)) != needle \
+				or not mp.world_sync.same_heap(strands, int(hit["record"].get("strands", -1))):
 					continue
 				if (hit["path"].take_record_at(int(hit["row"])) as Dictionary).is_empty():
 					mp.trace.bump("take_refused")
@@ -579,8 +823,20 @@ func on_belt_take(id: int, kind: int, at: Vector3, seq := -1) -> void:
 				return
 	mp.trace.note("belt take: nothing left of kind %d" % kind)
 	mp.trace.bump("take_none")
+	if id == 0:   # it went into a bucket or a hand
+		if box != 0 and strands > 0 and from > 1:
+			mp._rx_event.rpc_id(from, "take_back", {"box": box, "hay": strands})
+		return
 	mp._rx_prop_gone.rpc(id)
 	on_gone(id)
+
+
+# Guest: our bucket has got a load the host's belt had delivered already.
+func on_take_back(box: int, hay: int) -> void:
+	var it: Variant = _by_id.get(box)
+	if is_instance_valid(it) and it.has_method("take_out") and "stored" in it:
+		mp.trace.note("%d strands out of the bucket again" % it.take_out(mini(hay, int(it.stored))))
+		_box_had = int(it.stored)
 
 
 # The host says this item does not exist any more, in our hands or not.
@@ -636,17 +892,19 @@ func _forcetron_lets_go(it: Node) -> void:
 var leaving := false
 
 func _on_removed(item: Node) -> void:
-	if leaving:
+	# EXIT TO TITLE and QUICK LOAD take the whole yard away, and every item in it says that it has gone
+	if leaving or mp.world_sync == null or mp.world_sync.is_going():
 		return
 	_carry_forgets(item)
 	if not item.has_meta("mp_id"):
 		return
 	var id := int(item.get_meta("mp_id"))
 	var mine := _mine(id)
+	var theirs := not mine and in_hands(item)
 	var belted := bool(_belted.get(id, false))
 	_belted.erase(id)
 	_forget(id)
-	if _busy:
+	if _busy or not mp.active():
 		return
 	if mine and _boarded.has(id):
 		# our belt took it, but the host's belts are the real ones: hand it over
@@ -675,6 +933,13 @@ func _on_removed(item: Node) -> void:
 			mp._rx_prop_del_why.rpc(PackedInt64Array([id]), why)
 		else:
 			mp._rx_prop_del.rpc(PackedInt64Array([id]))
+	elif theirs and _folded(item) and not _sold_by_me(item):
+		# somebody carries it: the spot of a new machine is not cleared of that
+		if item.has_method("hay_strands"):
+			var hay := float(item.hay_strands())
+			GameState.hay_total -= hay
+			GameState.hay_returned -= hay
+		_want[id] = 0
 	elif mp.is_host or _taken_by_me(item) or _sold_by_me(item):
 		_gone(id, item, _why_gone(item))
 		# Used up here for good: something on the host took a guest's item (the delivery truck), or our
@@ -682,23 +947,45 @@ func _on_removed(item: Node) -> void:
 		# it be loaded or sold again and again.
 		mp._rx_prop_claim.rpc(id)
 		mp._rx_prop_del.rpc(PackedInt64Array([id]))
+	elif _folded(item):
+		_settle_fold.call_deferred(id)
 	else:
 		# a local machine ate a copy far from us: ask for it back
 		_want[id] = 0
 
 
-# Our stand's hay sales are taken back (mp_machines), so a hay item it ate must go to the host's
-# stand or nobody is paid. Items without hay and tools stay sold here. The stand counts an item
+# Guest: a copy folded away here. Where our player has just built, the game cleared the floor under it and gave back the
+# hay: that is so for everybody. The clean-up of our own floor is not.
+func _settle_fold(id: int) -> void:
+	if mp.world_sync != null and mp.world_sync._builds_dirty:
+		mp._rx_prop_claim.rpc(id)
+		mp._rx_prop_del.rpc(PackedInt64Array([id]))
+	else:
+		_want[id] = 0
+
+
+# Our stand's sales are taken back (mp_machines), so an item it ate must go to the host's
+# stand or nobody is paid. Tools stay sold here. The stand counts an item
 # before it takes it out; one picked up beside the stand does not raise the count.
 var _stand_seen := 0.0
+var _stand_due := 0.0   # what it is about to pay, for what has no hay in it
+
+func _stand_owes() -> float:
+	var s: Node = mp.world_sync.sell_stand()
+	return float(s.get("_pending")) if s != null and "_pending" in s else 0.0
+
 
 func _sold_at_stand(item: Node) -> bool:
 	if not (item is RigidBody3D) or not item.has_method("sale_strands") or not item.has_method("hay_strands"):
 		return false
 	var held := float(item.call("hay_strands"))
 	var ws: Node = mp.world_sync
-	if held <= 0.0 or ws == null or not ws.at_sell_stand(_where(item), _stand_reach(item)):
+	if ws == null or not ws.at_sell_stand(_where(item), _stand_reach(item)):
 		return false
+	var more := _stand_owes() - _stand_due
+	_stand_due += more
+	if held <= 0.0:
+		return more > 0.000001
 	# straws that left at the stand in this step are mp_strands' to claim
 	var straws: int = ws.strands_sync.stand_straws_waiting() if ws.strands_sync != null else 0
 	if float(ws.stand_hay_taken()) - _stand_seen - straws < held - 0.5:
@@ -749,7 +1036,17 @@ func _send_late_boards() -> void:
 
 # Selling a spare bucket at the shop takes one from anywhere in the yard, so where our copy was says
 # nothing. Asked back from the host it could be sold again and again.
+var yard_sale := false   # our player sells everything in the yard at this moment (mp_yard)
+
+# held or pushed by another player, or lying in what that one pushes
+func in_hands(it: Node) -> bool:
+	var id := int(it.get_meta("mp_id", 0))
+	return bool(_held.get(id, false)) or (_rides.has(id) and bool(_held.get(_rides[id][0], false)))
+
+
 func _sold_by_me(item: Node) -> bool:
+	if yard_sale:
+		return true
 	var menu: Variant = _open_shop()
 	if menu == null:
 		return false
@@ -765,6 +1062,43 @@ func _open_shop() -> Variant:
 	return menu
 
 
+# SELL takes the nearest one nobody holds, FETCH brings them all, and a copy somebody else carries looks like that: for
+# as long as the button works it is not in the game's list.
+var _carried_off: Array = []
+
+func _hook_sell() -> void:
+	var menu: Variant = _open_shop()
+	if menu == null:
+		return
+	var buttons: Array = []
+	for list in ["_sell_buttons", "_fetch_buttons"]:
+		if menu.get(list) is Dictionary:
+			buttons.append_array(menu.get(list).values())
+	for b in buttons:
+		if not is_instance_valid(b) or b.pressed.is_connected(_hide_carried):
+			continue
+		var theirs: Array = b.pressed.get_connections().map(func(c: Dictionary) -> Callable: return c["callable"])
+		for c in theirs:
+			b.pressed.disconnect(c)
+		b.pressed.connect(_hide_carried)
+		for c in theirs:
+			b.pressed.connect(c)
+		b.pressed.connect(_show_carried)
+
+
+func _hide_carried() -> void:
+	_carried_off = props.items.filter(func(it: Variant) -> bool: return is_instance_valid(it) and in_hands(it))
+	for it in _carried_off:
+		props.items.erase(it)
+
+
+func _show_carried() -> void:
+	for it in _carried_off:
+		if is_instance_valid(it):
+			props.items.append(it)
+	_carried_off = []
+
+
 # The shop can also bring your things to your feet from anywhere in the yard, copies as well, on this
 # PC only. So a copy that jumps while our shop is open and nobody told us to move it is ours now, and
 # the next move tick tells everybody where it is.
@@ -775,7 +1109,8 @@ func _watch_fetch() -> void:
 		_fetch_seen.clear()
 		return
 	for id in _by_id:
-		if _mine(id) or bool(_held.get(id, false)) or _goal.has(id):
+		if _mine(id) or bool(_held.get(id, false)) or _goal.has(id) or _track.has(id):
+			_fetch_seen.erase(id)   # moved by somebody, not fetched by our shop
 			continue
 		var it: Variant = _by_id[id]
 		if not is_instance_valid(it) or not it.is_inside_tree():
@@ -809,6 +1144,10 @@ func _on_carry_changed(item: Variant) -> void:
 	if item.is_held():
 		_iev(id, "picked", item)
 	if _mine(id):
+		# what lies in our own barrow is the host's by now
+		if item.is_held() and _held_box != id and item.has_method("takes_blocks") and bool(item.call("takes_blocks")):
+			_claim_blocks(item)
+		_held_box = id if item.is_held() else 0
 		return
 	# only a real pick-up: the game says "changed" a moment after a drop too, and that would claim a
 	# wheelbarrow straight back from the dump hatch with its old load
@@ -816,10 +1155,15 @@ func _on_carry_changed(item: Variant) -> void:
 		return
 	_note_fill(id, item)
 	_claim(id, item)
+	_held_box = id
 
+
+var _held_box := 0   # mp id of what our player picked up last, 0 once it is down
 
 # A belt says what it caught just before it takes the item out of
 # the prop list, so note ours on the way past and _on_removed knows why it went.
+var _belts_n := -1
+
 func _watch_belts() -> void:
 	for belt in BeltPath._live:
 		if not is_instance_valid(belt):
@@ -836,7 +1180,7 @@ func _watch_belts() -> void:
 
 
 func _on_belt_caught(rb: Node) -> void:
-	if not is_instance_valid(rb) or not rb.has_meta("mp_id"):
+	if not is_instance_valid(rb) or not rb.has_meta("mp_id") or not mp.active():
 		return
 	var id := int(rb.get_meta("mp_id"))
 	_board_event(id, rb)
@@ -848,6 +1192,12 @@ func _on_belt_caught(rb: Node) -> void:
 		return
 	if _mine(id):
 		_boarded[id] = rb.global_transform
+		# what it holds now, the host may know it as it was a second ago. A pile: without the hay it has just taken in
+		# from the belt, the host's own does that there
+		var st := _state_of(rb)
+		if rb is HayTuft:
+			st["strands"] = int(rb.get_meta("mp_was", st.get("strands", 0)))
+		mp._rx_prop_state.rpc(PackedInt64Array([id]), [st])
 		# by its instance id: the belt often frees the item before the frame ends
 		_hand_rider.call_deferred(rb.get_instance_id())
 
@@ -859,7 +1209,7 @@ func _unbelt(id: int) -> void:
 # Host: comes right after the belt's core boarded the row (run.last_seq is it).
 func _on_caught_at(rb: Node, belt: Node) -> void:
 	if mp.is_host and is_instance_valid(rb) and rb.has_meta("mp_id") and _belts() != null:
-		_belts().note_boarded(int(rb.get_meta("mp_id")), belt)
+		_belts().note_boarded(int(rb.get_meta("mp_id")), belt, rb)
 
 
 # ---------------------------------------------------------------- the item log
@@ -894,6 +1244,9 @@ func _gone(id: int, it: Variant, why: String) -> void:
 const DEAD_MS := 10000
 const DEAD_MAX := 4000
 var _dead := {}   # mp id -> msec it went
+var _tufts: Variant = HayTuft   # by name, not every build has the list
+
+
 
 
 func _dead_note(id: int) -> void:
@@ -1010,7 +1363,7 @@ func _belt_id(path: Node) -> String:
 # our belt, which only mirrors the host's.
 func _hand_rider(iid: int) -> void:
 	var rb := instance_from_id(iid) as Node
-	if rb == null or not rb.is_inside_tree():
+	if rb == null or not rb.is_inside_tree() or not mp.active():
 		return  # gone already: _on_removed handed it over
 	var id := int(rb.get_meta("mp_id", 0))
 	if not _mine(id) or not _is_rider(rb):
@@ -1034,6 +1387,7 @@ func on_board(sender: int, id: int, xf: Transform3D) -> void:
 		return
 	# it just left their hands, whatever the last state said
 	_held.erase(id)
+	_rides.erase(id)
 	if not host_take(it):
 		return
 	_place(it, xf)
@@ -1046,30 +1400,132 @@ func on_board(sender: int, id: int, xf: Transform3D) -> void:
 # lies in reach in front of us while we dig, the way picking up an item does.
 const CLAIM_REACH := 2.4   # the spade's gather reach
 
+# The game burns no heap that is somebody else's. So the one our lighter points at and those in our fire are ours first.
+func _claim_to_burn(pl: Object, tool: int) -> void:
+	var lighter: Variant = pl.get("lighter")
+	if not is_instance_valid(lighter) or not lighter.has_method("current_fire"):
+		return
+	var fire: Variant = lighter.current_fire()
+	var burns: bool = is_instance_valid(fire) and bool(fire.is_burning())
+	var lit: bool = tool == _tool("LIGHTER") and lighter.has_method("state_name") and lighter.state_name() in ["STRIKING", "LIT"]
+	var now := Time.get_ticks_msec()
+	for id in _to_burn.keys():
+		var it: Variant = _by_id.get(id)
+		if not is_instance_valid(it) or not _mine(id):
+			_to_burn.erase(id)
+		elif not burns and now - _to_burn[id] > TO_BURN_MS:   # it did not catch
+			_to_burn.erase(id)
+			if not mp.is_host and it is RigidBody3D and not it.is_held():
+				_give_to_host(id, it)
+	if not burns and not lit:
+		return
+	var eye: Vector3 = pl.eye_position()
+	var look: Vector3 = pl.look_direction()
+	for id in _by_id.keys():
+		var it: Variant = _by_id[id]
+		if _mine(id) or bool(_held.get(id, false)) or not is_instance_valid(it) or not it.is_inside_tree() \
+		or not _is_a(it, "HayWad") or _is_rider(it):
+			continue
+		var to: Vector3 = it.global_position - eye
+		if (burns and it.global_position.distance_to(fire.centre) < float(fire.radius()) + 0.3) \
+		or (lit and to.length() < Cfg.LIGHTER_REACH + 0.5 and to.normalized().dot(look) > 0.93):
+			_claim(id, it)
+			_to_burn[id] = now
+
+
+const TO_BURN_MS := 2000
+var _to_burn := {}   # mp id -> msec we took it for our lighter
+
+
+# Guest: whatever of ours lies still goes to the host: heaps that make themselves out of our straw, what we tipped out of a
+# barrow or swept, what fell off a belt we took down. What was carried goes as it is let go, see _hand_drops. The host's
+# arms, drones and rakes pass over what is somebody else's.
+const REST_MS := 2500
+const HAND_OVER_MAX := 6     # at once
+var _rest_at := {}           # mp id -> [where, since msec]
+var _rest_look := 0
+
+func _hand_over_heaps() -> void:
+	var now := Time.get_ticks_msec()
+	if mp.is_host or now - _rest_look < 500:
+		return
+	_rest_look = now
+	var n := 0
+	var ss: Node = mp.world_sync.strands_sync
+	var blades: Array = ss._blade_loads(_player()) if ss != null and _player() != null else []
+	for id in _by_id.keys():
+		var it: Variant = _by_id[id]
+		# (scrap still on the hay glints, sinks and is counted where it was dug out)
+		if not _mine(id) or not is_instance_valid(it) or not it.is_inside_tree() or not it is RigidBody3D or it.get("on_hay") == true \
+		or it.is_held() or (it.has_method("is_pinned") and it.is_pinned()) or it.get("docked_in") != null or _in_forcetron(it) \
+		or blades.any(func(load: Dictionary) -> bool: return load.has(it.get_instance_id())) \
+		or _carrying.has(id) or _flying.has(id) or _to_burn.has(id) or _is_rider(it) or it.has_meta(PropManager.META_CLAIM):
+			_rest_at.erase(id)
+			continue
+		var was: Variant = _rest_at.get(id)
+		if was == null or was[0].distance_to(it.global_position) > 0.03:
+			_rest_at[id] = [it.global_position, now]
+		elif now - was[1] > REST_MS and n < HAND_OVER_MAX:
+			_rest_at.erase(id)
+			n += 1
+			_give_to_host(id, it)
+	for id in _rest_at.keys():
+		if not _by_id.has(id):
+			_rest_at.erase(id)
+
+
 func _claim_in_reach() -> void:
 	var pl: Variant = _player()
 	if pl == null:
 		return
 	var tool := int(pl.get("current_tool"))
-	if tool != _tool("SHOVEL") and tool != _tool("PITCHFORK") and tool != _tool("BROOM"):
+	_claim_to_burn(pl, tool)
+	var vac: Variant = pl.get("yard_vac") if tool == _tool("YARD_VAC") else null
+	if tool != _tool("SHOVEL") and tool != _tool("PITCHFORK") and tool != _tool("BROOM") and tool != _tool("TOY") \
+	and not (is_instance_valid(vac) and vac.has_method("mouth_position")):
 		return
 	if not Input.is_action_pressed("primary"):
 		return
 	var eye: Vector3 = pl.eye_position()
 	var look: Vector3 = pl.look_direction()
+	var in_barrows: Variant = null
 	for id in _by_id.keys():
 		if _mine(id) or bool(_held.get(id, false)):
 			continue
 		var it: Variant = _by_id[id]
-		if not is_instance_valid(it) or not _is_a(it, "HayWad") or not it.is_inside_tree():
+		if not is_instance_valid(it) or not it.is_inside_tree() or in_hands(it):
+			continue
+		# a broom pushes whatever has hay in it
+		var load: bool = tool == _tool("BROOM") and it.has_method("hay_strands") and not _is_a(it, "HayContainer") and int(it.hay_strands()) > 0
+		if not load and not _is_a(it, "HayWad"):
 			continue
 		# taking one that rides somebody's belt would freeze it on the host's belt
 		if _is_rider(it):
 			continue
 		var to: Vector3 = it.global_position - eye
-		if to.length() > CLAIM_REACH or to.normalized().dot(look) < 0.6:
+		if vac != null:
+			var bite: Vector3 = vac.get("_bite") if bool(vac.get("_has_bite")) else vac.mouth_position()
+			if it.global_position.distance_to(bite) > float(Tech.vac_pull_radius()) + 0.5:
+				continue
+		elif to.length() > CLAIM_REACH or to.normalized().dot(look) < 0.6:
 			continue
+		if load:
+			if in_barrows == null:
+				in_barrows = _all_in_barrows()
+			if in_barrows.has(id):
+				continue
 		_claim(id, it)
+
+
+# What stands in a barrow, pushed or parked: it goes with that one only.
+func _all_in_barrows() -> Dictionary:
+	var out := {}
+	for id in _by_id:
+		var it: Variant = _by_id[id]
+		if is_instance_valid(it) and it.is_inside_tree() and it.has_method("takes_blocks") and bool(it.call("takes_blocks")):
+			for e in _in_tray(it, it.global_transform):
+				out[e[0]] = true
+	return out
 
 
 # A container changes hands with its fill as we last heard it, which can be up to
@@ -1080,21 +1536,56 @@ var _fill_at := {}  # mp id -> what a container held as we took it
 func _note_told(it: Node) -> void:
 	if _is_a(it, "HayContainer"):
 		it.set_meta("mp_told", int(it.get("stored")))
+	elif it is HayTuft:
+		it.set_meta("mp_told", it.strands)
 
 
 func _note_fill(id: int, it: Node) -> void:
 	if _is_a(it, "HayContainer"):
 		_fill_at[id] = int(it.get_meta("mp_told", it.get("stored")))
+	elif it is HayTuft:
+		_fill_at[id] = int(it.get_meta("mp_told", it.strands))
+		_pile_at[id] = _where(it)
 
 
-func on_fill(id: int, stored: int) -> void:
+var _pile_at := {}   # mp id -> where a pile lay as we took it
+
+
+# The straws that joined it on their side since they last told us.
+func _on_pile_fill(id: int, strands: int) -> void:
+	var missed: int = strands - int(_fill_at.get(id, strands))
+	var at: Vector3 = _pile_at.get(id, Vector3.INF)
+	_fill_at.erase(id)
+	_pile_at.erase(id)
+	var it: Variant = _by_id.get(id)
+	if missed == 0 or at == Vector3.INF:
+		return
+	if is_instance_valid(it) and _mine(id):
+		if it.strands + missed > 0:
+			var st: Dictionary = it.to_state()
+			st["strands"] = it.strands + missed
+			it.from_state(st)
+	elif missed > 0:   # a machine has had it already
+		spill_hay(at, missed)
+
+
+func on_fill(id: int, stored: int, scrap: Array) -> void:
+	if _pile_at.has(id):
+		_on_pile_fill(id, stored)
+		return
 	var it: Variant = _by_id.get(id)
 	if not is_instance_valid(it) or not _mine(id) or not _fill_at.has(id):
 		return
 	var missed: int = stored - int(_fill_at[id])
 	_fill_at.erase(id)
-	if missed != 0:
-		it.from_state({"stored": maxi(0, int(it.get("stored")) + missed)})
+	var ours: Variant = it.get("scrap")
+	var more: bool = ours is Array and scrap.size() > ours.size()   # it swallowed some just before the change of hands
+	if missed != 0 or more:
+		var st: Dictionary = it.to_state()
+		st["stored"] = maxi(0, int(it.get("stored")) + missed)
+		if more:
+			st["scrap"] = scrap
+		it.from_state(st)
 
 
 # The vac counts hay into a container by itself, also into a copy that is not ours, and the
@@ -1103,7 +1594,7 @@ const HAY_MAX := 5000
 
 func _hand_hay(id: int) -> void:
 	var it: Variant = _by_id.get(id)
-	if not is_instance_valid(it) or _mine(id) or not it.has_meta("mp_told") or not mp.linked():
+	if not is_instance_valid(it) or _mine(id) or not it.has_meta("mp_told") or it is HayTuft or not mp.linked():
 		return
 	var more := int(it.get("stored")) - int(it.get_meta("mp_told"))
 	var owner := int(_owner.get(id, 1))
@@ -1277,6 +1768,11 @@ func _state_of(item: Node) -> Dictionary:
 	# the game's from_state only reads its own keys
 	if item.is_held():
 		st["held"] = true
+	# in a barrow our player pushes: [the barrow, the place in it]
+	var box: Object = instance_from_id(int(item.get_meta(PropManager.META_CLAIM))) if item.has_meta(PropManager.META_CLAIM) else null
+	if box is Node and box.has_meta("mp_id") and box.has_method("is_held") and box.is_held() and box.get("_blocks") is Dictionary \
+	and box._blocks.has(item.get_instance_id()):
+		st["ride"] = [int(box.get_meta("mp_id")), box._blocks[item.get_instance_id()][1]]
 	return st
 
 
@@ -1293,17 +1789,22 @@ func _process(delta: float) -> void:
 
 func _process_inner(delta: float) -> void:
 	_smooth(delta)
+	_hold_rides()
 	_settle_sinking(delta)
 	_rp_wait_tick(delta)
 	_held_t += delta
 	if _held_t >= HELD_TICK:
 		_held_t = 0.0
+		_note_barrows()
+		_hook_sell()
 		_hide_held_tools()
+		_hide_from_truck()
 		_hand_barrows()
 	if not mp.active() or not mp.linked():
 		return
 	if not mp.is_host:
 		_stand_seen = float(mp.world_sync.stand_hay_taken())
+		_stand_due = _stand_owes()
 	if not _ready_map:
 		return
 	_send_late_boards()
@@ -1313,12 +1814,19 @@ func _process_inner(delta: float) -> void:
 			_keep_t = 0.0
 			_keep_near_players()
 	_belt_t += delta
+	if BeltPath._live.size() != _belts_n:
+		_belts_n = BeltPath._live.size()
+		_belt_t = 1.0   # what lies on a new belt is seen from the first moment
 	if _belt_t >= 0.5:
 		_belt_t = 0.0
 		_watch_belts()
 	if not mp.is_host:
 		_lift_floor_cap()
 		_watch_aim()
+		_watch_rows()
+		for t in _tufts.all if "all" in _tufts else []:
+			if is_instance_valid(t) and t.has_meta("mp_id"):
+				t.set_meta("mp_was", t.strands)
 	_feed_t += delta
 	if _feed_t >= FEED_TICK:
 		_feed_t = 0.0
@@ -1328,6 +1836,7 @@ func _process_inner(delta: float) -> void:
 		_move_t = 0.0
 		_move_tick()
 		_claim_in_reach()
+		_hand_over_heaps()
 		_catch_tick()
 	_fly_t += delta
 	if _fly_t >= FLY_TICK:
@@ -1478,6 +1987,25 @@ func _hide_held_tools() -> void:
 			it.visible = true
 
 
+# Host: the parked truck takes what lies still at its tail, and a copy somebody carries past looks like that to the game.
+func _hide_from_truck() -> void:
+	var truck: Variant = world.get("truck")
+	var parked: bool = mp.is_host and is_instance_valid(truck) and int(truck.get("state")) != DeliveryTruck.State.AWAY
+	for id in _by_id:
+		if not parked and not _off_truck.has(id):
+			continue
+		var it: Variant = _by_id[id]
+		if not is_instance_valid(it) or TOOL_ITEMS.has(String(it.item_id)) or PUSHED_ITEMS.has(String(it.item_id)):
+			continue
+		var hide: bool = parked and not _mine(id) and in_hands(it)
+		if hide and not _off_truck.has(id):
+			_off_truck[id] = it.collision_layer
+			it.collision_layer = 0
+		elif not hide and _off_truck.has(id):
+			it.collision_layer = int(_off_truck[id])
+			_off_truck.erase(id)
+
+
 # A wheelbarrow somebody is pushing is drawn by their farmer, between its
 # hands, instead of where their first-person view has it. When they let go it
 # eases back to where the owner says it is.
@@ -1507,8 +2035,31 @@ func _hand_barrows() -> void:
 		if not _goal.has(id) and it.is_inside_tree():
 			_track.erase(id)
 			_goal[id] = it.global_transform
+		if it.is_inside_tree() and _is_a(it, "HayContainer") and bool(it.call("takes_blocks")):
+			for e in _in_tray(it, _barrow_at.get(id, it.global_transform)):
+				if not _rides.has(e[0]) and _owner.get(e[0]) == _owner.get(id):
+					_rides[e[0]] = [id, e[2], Time.get_ticks_msec()]
 		_pushed[id] = want[id]
 		want[id].push_item(it)
+
+
+# What lies in a barrow somebody pushes: mp id -> [the barrow's, place in it, 0 or the msec we only took it for that].
+# Shown in the barrow the farmer holds, not where it really is.
+const RIDE_GUESS_MS := 1500
+var _rides := {}
+
+func _hold_rides() -> void:
+	var now := Time.get_ticks_msec()
+	for id in _rides.keys():
+		var e: Array = _rides[id]
+		if e[2] != 0 and now - e[2] > RIDE_GUESS_MS:
+			_rides.erase(id)
+			continue
+		var barrow: Variant = _by_id.get(e[0])
+		var it: Variant = _by_id.get(id)
+		if _pushed.has(e[0]) and is_instance_valid(barrow) and barrow.is_inside_tree() and is_instance_valid(it) and it.is_inside_tree() \
+		and not _held.get(id, false):
+			_place(it, barrow.global_transform * e[1])
 
 
 # Items a peer owns and says they're carrying (see _state_of).
@@ -1634,6 +2185,78 @@ func _land_flights() -> void:
 			_give_to_host(id, rb)
 
 
+func owns_at(at: Vector3) -> bool:
+	var me := _me()
+	for id in _owner:
+		if _owner[id] == me:
+			var it: Variant = _by_id.get(id)
+			if is_instance_valid(it) and it.is_inside_tree() and it.global_position.distance_to(at) < 0.3:
+				return true
+	return false
+
+
+# Bales and bricks in a barrow: the game holds them in its _blocks, {instance id: [item, place in the barrow]}, and moves
+# them itself. Whoever takes the barrow takes them along.
+var _barrow_at := {}   # mp id -> where a barrow that is not ours last stood: when we hear of the pick-up it is in our hands
+
+func _note_barrows() -> void:
+	for id in _barrow_at.keys():
+		if not _by_id.has(id):
+			_barrow_at.erase(id)
+	for id in _by_id:
+		var it: Variant = _by_id[id]
+		if is_instance_valid(it) and it.is_inside_tree() and _is_a(it, "HayContainer") and bool(it.call("takes_blocks")) and not it.is_held() \
+		and not _held.get(id, false) and not _pushed.has(id):
+			_barrow_at[id] = it.global_transform
+
+
+# The bales and bricks that stand in it: [[mp id, item, place in the barrow], ...]
+func _in_tray(barrow: Node3D, stood: Transform3D) -> Array:
+	var out: Array = []
+	var tray: Variant = barrow.get("_hold_box")
+	if not tray is AABB or not barrow.get("_blocks") is Dictionary:
+		return out
+	var back := stood.affine_inverse()
+	# they stand on the tray's floor and on each other, and an item's own spot is at its foot
+	var room := AABB(tray.position - Vector3(0.15, 0.6, 0.15), tray.size + Vector3(0.3, 1.6, 0.3))
+	for id in _by_id:
+		var it: Variant = _by_id[id]
+		if it == barrow or not is_instance_valid(it) or bool(_held.get(id, false)) or not it.is_inside_tree() \
+		or it.is_held() or not bool(barrow.call("_is_block", it)) or not room.has_point(back * it.global_position):
+			continue
+		out.append([id, it, back * it.global_transform])
+	return out
+
+
+func _claim_blocks(barrow: Node3D) -> void:
+	var stood: Transform3D = _barrow_at.get(int(barrow.get_meta("mp_id", 0)), barrow.global_transform)
+	if not barrow.get("_hold_box") is AABB or not barrow.get("_blocks") is Dictionary:
+		return
+	for e in _in_tray(barrow, stood):
+		var it: Node = e[1]
+		if not _mine(e[0]):
+			_claim(e[0], it)
+		it.freeze = true
+		it.set_meta(PropManager.META_CLAIM, barrow.get_instance_id())
+		barrow.add_collision_exception_with(it)
+		it.add_collision_exception_with(barrow)
+		barrow.get("_blocks")[it.get_instance_id()] = [it, e[2]]
+	barrow.set("_blocks_at", stood)
+
+
+# Our barrow went to somebody else: what is theirs by now stays as it is, the rest is let go.
+func _leave_blocks(barrow: Node) -> void:
+	var blocks: Dictionary = barrow.get("_blocks")
+	for iid in blocks.keys():
+		var it: Variant = blocks[iid][0]
+		if is_instance_valid(it) and it.has_meta("mp_copy"):
+			blocks.erase(iid)
+			barrow.call("_unhold", it)
+			it.set_meta(PropManager.META_CLAIM, get_instance_id())
+			it.freeze = true
+	barrow.call("_let_blocks_go", false)
+
+
 func _container_near(n: Node3D) -> bool:
 	var at := n.global_position
 	for cid in _by_id:
@@ -1644,7 +2267,16 @@ func _container_near(n: Node3D) -> bool:
 	return false
 
 
+const GAVE_MS := 2000
+var _gave := {}   # guest: mp id -> msec we handed it to the host
+
 func _give_to_host(id: int, rb: RigidBody3D) -> void:
+	if rb.get("_blocks") is Dictionary:
+		for iid in rb.get("_blocks").keys():
+			var it: Variant = rb.get("_blocks")[iid][0]
+			if is_instance_valid(it) and _mine(int(it.get_meta("mp_id", 0))):
+				_give_to_host(int(it.get_meta("mp_id")), it)
+	_gave[id] = Time.get_ticks_msec()
 	# just let go of: not to be taken straight back
 	_taken_at[id] = Time.get_ticks_msec()
 	_poured.erase(id)
@@ -1669,6 +2301,9 @@ func on_drop(sender: int, id: int, xf: Transform3D, vel: Vector3, spin: Vector3)
 	if not is_instance_valid(it) or int(_owner.get(id, 0)) != sender:
 		return
 	_held.erase(id)
+	_rides.erase(id)
+	if _barrow_at.has(id):
+		_barrow_at[id] = xf   # what is in it is worked out from here
 	if not host_take(it):
 		return
 	_place(it, xf)
@@ -1897,6 +2532,8 @@ func _census_tick() -> void:
 func on_add(sender: int, id: int, item_id: String, xf: Transform3D, state: Dictionary) -> void:
 	var have: Variant = _by_id.get(id)
 	if is_instance_valid(have):
+		if _mine(id):
+			return   # taken since we asked for it
 		_track.erase(id)
 		_goal[id] = xf
 		return
@@ -2107,7 +2744,7 @@ func _settle_sinking(delta: float) -> void:
 
 func on_rest(sender: int, ids: PackedInt64Array, xfs: Array) -> void:
 	for i in ids.size():
-		if not _movable(sender, ids[i], true):
+		if not _movable(sender, ids[i], false):   # a late one must not undo a claim
 			continue
 		_goal[ids[i]] = xfs[i]
 		# the moves before it are still being played back: it ends them
@@ -2283,6 +2920,11 @@ func _note_held(id: int, st: Dictionary) -> void:
 		_held[id] = true
 	else:
 		_held.erase(id)
+	var ride: Variant = st.get("ride")
+	if ride is Array and ride.size() == 2 and ride[0] is int and ride[1] is Transform3D:
+		_rides[id] = [ride[0], ride[1], 0]
+	elif _rides.has(id) and _rides[id][2] == 0:   # tipped out
+		_rides.erase(id)
 
 
 # We gave this one to the host's belt a moment ago. A move or state already on its way must not make
@@ -2307,7 +2949,18 @@ func on_claim(sender: int, id: int) -> void:
 		_forget(id)
 		_dead_note(id)   # their add may follow
 		return
+	# a hatch is emptying it: nobody pulls it out
+	if alive and mp.is_host and sender != _me() and it.get("docked_in") != null:
+		mp._rx_prop_claim.rpc(id)
+		return
 	var was_mine := _mine(id)
+	# the host's word for what we handed over, while we have picked it up again: our own claim is on its way. Only the
+	# first one: what comes after it is news.
+	if sender == 1:
+		var gave := int(_gave.get(id, -100000))
+		_gave.erase(id)
+		if was_mine and Time.get_ticks_msec() - gave < GAVE_MS:
+			return
 	# Two players took it in the same moment: the lower id keeps it, the other lets go.
 	if alive and was_mine and sender != _me() and it.is_held():
 		if _me() < sender:
@@ -2320,8 +2973,10 @@ func on_claim(sender: int, id: int) -> void:
 		_taken_at[id] = Time.get_ticks_msec()
 	if not alive:
 		return
+	if was_mine and sender != _me() and it is HayTuft:
+		mp._rx_prop_fill.rpc_id(sender, id, it.strands, [])
 	if was_mine and sender != _me() and _is_a(it, "HayContainer"):
-		mp._rx_prop_fill.rpc_id(sender, id, int(it.get("stored")))
+		mp._rx_prop_fill.rpc_id(sender, id, int(it.get("stored")), it.get("scrap").duplicate() if it.get("scrap") is Array else [])
 	if mp.is_host and sender != _me():
 		# Two claims can cross on the way, and then each side thinks the other owns it. The order
 		# the host saw them in counts for everybody.
@@ -2385,6 +3040,8 @@ func on_want(sender: int, ids: PackedInt64Array) -> void:
 # have but take for somebody else's. That is not gone, we only disagree about the owner, and the host's
 # word settles it.
 func on_census(sender: int, ids: PackedInt64Array, have: PackedInt64Array) -> void:
+	if not _ready_map:
+		return   # the whole list is still on its way
 	var theirs := {}
 	for id in ids:
 		theirs[id] = true
@@ -2421,6 +3078,9 @@ func on_census(sender: int, ids: PackedInt64Array, have: PackedInt64Array) -> vo
 # Host side: hand a client the whole yard, in batches so no single packet gets
 # out of hand. Sent right after the client reports it is in the world.
 func send_all(pid: int) -> void:
+	for id in _dead.keys():   # its game counts on from the highest number that is left
+		if int(id) >> 31 == pid:
+			_dead.erase(id)
 	var ids := PackedInt64Array()
 	var owners := PackedInt32Array()
 	var entries: Array = []
@@ -2435,6 +3095,8 @@ func send_all(pid: int) -> void:
 		# someone else carrying it right now
 		if _held.has(id):
 			st["held"] = true
+		if _rides.has(id) and _rides[id][2] == 0:   # in somebody's wheelbarrow
+			st["ride"] = [_rides[id][0], _rides[id][1]]
 		entries.append({
 			"id": String(it.item_id),
 			"xform": it.global_transform,
@@ -2450,12 +3112,34 @@ func send_all(pid: int) -> void:
 	mp._rx_prop_reset_end.rpc_id(pid)
 
 
+# What our player bought since we came in, before the host's list was here: it is kept over the list and said afterwards.
+# Not what was made out of the yard's own things: the list brings those back.
+const EARLY_M := 6.0
+var _early: Array = []
+
+func _early_ones() -> Array:
+	var pl: Variant = _player()
+	if pl == null:
+		return []
+	return _early.filter(func(it: Variant) -> bool:
+		return is_instance_valid(it) and not it.is_queued_for_deletion() and it.is_inside_tree() and not it.has_meta("mp_id") \
+			and props.items.has(it) and ItemDb.price(String(it.item_id)) > 0.0 \
+			and (it.is_held() or it.global_position.distance_to(pl.global_position) < EARLY_M))
+
+
 func on_reset(first: bool, ids: PackedInt64Array, owners: PackedInt32Array, entries: Array) -> void:
 	if first:
 		mp.factory_join()
 		_late_boards.clear()
 		_busy = true
+		_early = _early_ones()
+		var kept: Array = _early.map(func(it: Node) -> Array: return [String(it.item_id), it.global_transform, it.to_state()])
 		props.clear()
+		_early.clear()
+		for e in kept:
+			var it: Variant = _props_spawn(e[0], e[1], e[2])
+			if it != null:
+				_early.append(it)
 		_busy = false
 		for d in _item_tables():
 			d.clear()
@@ -2479,6 +3163,10 @@ func on_reset(first: bool, ids: PackedInt64Array, owners: PackedInt32Array, entr
 
 func on_reset_end() -> void:
 	_ready_map = true
+	for it in _early:
+		if is_instance_valid(it) and props.items.has(it):
+			_on_added(it)
+	_early.clear()
 
 
 # A peer left: the host keeps their things and takes over sending them.
@@ -2499,8 +3187,16 @@ func peer_gone(pid: int) -> void:
 # It cannot pull a frozen body, and everything somebody else owns is one here. So what it aims at
 # while pulling becomes ours first, and once it lets go it goes back to the host like anything
 # dropped.
-const FORCE_REACH := 9.0    # metres along the beam
 const FORCE_CONE := 0.8     # how close to the middle of the view
+
+var _force_m := 0.0
+
+# Metres along the beam.
+func _force_reach() -> float:
+	if _force_m == 0.0:
+		_force_m = float((Cfg.get_script() as Script).get_script_constant_map().get("FORCETRON_RANGE", 9.0))
+	return _force_m
+
 
 func _forcetron() -> Variant:
 	var pl: Variant = _player()
@@ -2550,12 +3246,13 @@ func _claim_for_forcetron() -> void:
 		if _mine(id) or bool(_held.get(id, false)):
 			continue
 		var it: Variant = _by_id[id]
-		if not is_instance_valid(it) or not it.is_inside_tree() or it.is_held():
+		if not is_instance_valid(it) or not it.is_inside_tree() or it.is_held() or in_hands(it):
 			continue
-		if _is_rider(it) or it.get("docked_in") != null:
+		if _is_rider(it) or it.get("docked_in") != null \
+		or (tool.has_method("pulls_kind") and not bool(tool.call("pulls_kind", String(it.item_id)))):
 			continue
 		var to: Vector3 = it.global_position - eye
-		if to.length() > FORCE_REACH or to.normalized().dot(look) < FORCE_CONE:
+		if to.length() > _force_reach() or to.normalized().dot(look) < FORCE_CONE:
 			continue
 		_claim(id, it)
 		_force_claimed[id] = now

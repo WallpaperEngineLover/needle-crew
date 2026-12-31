@@ -15,8 +15,11 @@ var _t := 0.0
 var _full_t := 0.0
 var _last := {}
 var _stopped := false
+var _index_seen := -1  # guest: the contract in the host's last word
+var _rig_due := -1     # guest: the contract to set the truck up for once it is away
 var _rigged := -1      # guest: the contract our truck is set up for
 var _load_checked: Variant = null  # guest: what we last put the truck's load right for
+var _signed_here := {}  # guest: contracts finished here, from the debug menu
 
 
 func start(mp_node: Node, world_node: Node) -> void:
@@ -56,6 +59,10 @@ func _process_inner(delta: float) -> void:
 		if dd != null and dd.is_processing():
 			dd.set_process(false)
 			_stopped = true
+		var tr := _truck() if _rig_due >= 0 else null
+		if tr != null and int(tr.get("state")) == DeliveryTruck.State.AWAY:
+			_rig_truck(_rig_due)
+			_rig_due = -1
 		return
 	if mp.players.size() < 2:
 		return
@@ -74,7 +81,11 @@ func _process_inner(delta: float) -> void:
 
 func _state() -> Dictionary:
 	var tr := _truck()
+	var dd := _director()
 	return {
+		# what the board's line goes by: seconds until the truck sets off, and the pause after the last piece
+		"call": ceilf(dd.get("_call_in")) if dd != null and "_call_in" in dd else -1.0,
+		"off": ceilf(dd.get("_sign_off")) if dd != null and "_sign_off" in dd else 0.0,
 		"index": GameState.contract_index,
 		"delivered": GameState.contract_delivered,
 		# a contract that wants several things counts each one here
@@ -90,7 +101,9 @@ func on_state(s: Dictionary) -> void:
 		return
 	var index := int(s.get("index", GameState.contract_index))
 	var delivered := int(s.get("delivered", 0))
-	var was_index: int = GameState.contract_index
+	# not GameState's: the host's state (mp_world) may have brought the new one already
+	var was_index: int = _index_seen if _index_seen >= 0 else GameState.contract_index
+	_index_seen = index
 	var was_delivered: int = GameState.contract_delivered
 	var parts: Dictionary = s.get("parts", {})
 	var was_parts: Dictionary = GameState.contract_parts.duplicate()
@@ -100,6 +113,8 @@ func on_state(s: Dictionary) -> void:
 	if index > was_index:
 		if dd != null and dd.get("panel") != null:
 			dd.panel.mark_complete(DeliveryBook.title_of(was_index))
+		if dd != null and dd.has_method("_say_fun") and not _signed_here.has(_book.id_at(was_index)):
+			dd._say_fun(was_index)
 		Audio.play("sell_register", -2.0)
 		Audio.play_delayed("coins", 0.18, -3.0)
 		was_delivered = 0
@@ -118,6 +133,7 @@ func on_state(s: Dictionary) -> void:
 		var sid := str(id)
 		if not done.has(sid) and DeliveryBook.index_of(sid) >= 0:
 			done[sid] = true
+			_signed_here[sid] = true
 			mp.to_host(&"_rx_contract_sign", [sid])
 	# which contracts, not how many: one finished on each side keeps the count equal
 	var theirs: Array = done.keys()
@@ -130,19 +146,30 @@ func on_state(s: Dictionary) -> void:
 		GameState.contracts_done = done
 		GameState.contracts_changed.emit()
 	if tr != null:
-		_rig_truck(index)
+		# as the game does it: a truck at the door drives off with its load first
+		if _rigged < 0 or int(tr.get("state")) == DeliveryTruck.State.AWAY:
+			_rig_truck(index)
+		else:
+			_rig_due = index if index != _rigged else -1
 		_follow_truck(tr, int(s.get("truck", -1)))
 		# what went into the host's truck, stacked in ours
-		if index == was_index:
+		if index == was_index and _rig_due < 0:
 			_stack_new(tr, index, delivered - was_delivered, parts, was_parts)
-		_check_load(tr, parts, delivered, index)
+		if _rig_due < 0:
+			_check_load(tr, parts, delivered, index)
 	if dd != null:
+		if "_call_in" in dd and "_sign_off" in dd:
+			dd.set("_call_in", float(s.get("call", -1.0)))
+			dd.set("_sign_off", float(s.get("off", 0.0)))
 		dd._restate()
 
 
 # DeliveryBook.wanted_items() is not in every build, and naming it in code keeps this whole
 # file from loading there: called by name, or else the contract's one "want".
 var _has_wanted: Variant = null   # null = not looked up yet
+# the same for these
+var _book: Variant = DeliveryBook
+var _belts: Variant = BeltPath
 
 func _wanted_items(index: int) -> Array:
 	var db: Variant = DeliveryBook
@@ -207,8 +234,32 @@ func _stack_new(tr: Node, index: int, more: int, parts: Dictionary, was_parts: D
 
 # Host: a guest signed a contract on the board.
 func on_sign(id: String) -> void:
-	if mp.is_host and DeliveryBook.index_of(id) >= 0 and not GameState.contract_signed(id):
-		GameState.sign_contract(id)
+	if not mp.is_host or DeliveryBook.index_of(id) < 0 or GameState.contract_signed(id):
+		return
+	GameState.sign_contract(id)
+	if DeliveryBook.index_of(id) != GameState.contract_index:
+		return
+	# The open one: the rest of what the game does when it closes an order. The guest's own money is on its way.
+	GameState.contract_index = _book.first_open(GameState.contracts_done)
+	GameState.contract_delivered = 0
+	GameState.contract_parts = {}
+	GameState.contract_truck_here = false
+	if "pushed_kinds" in _belts:
+		_belts.pushed_kinds = 0
+	var dd := _director()
+	if dd != null:
+		for pair in [["_sign_off", 0.0], ["_call_in", -1.0], ["_aboard", 0], ["_belt_look_in", 0.0], ["_lap_at", 0], ["_lap_mask", 0]]:
+			if pair[0] in dd:
+				dd.set(pair[0], pair[1])
+		if dd.get("panel") != null:
+			dd.panel.mark_complete(DeliveryBook.title_of(DeliveryBook.index_of(id)))
+		if dd.has_method("_say_fun"):
+			dd._say_fun(DeliveryBook.index_of(id))
+	var tr := _truck()
+	if tr != null and int(tr.get("state")) != DeliveryTruck.State.AWAY:
+		tr.depart()
+	if dd != null:
+		dd._restate()
 
 
 # The truck drives itself once told to come or go, so only the moves are sent.

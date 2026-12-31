@@ -47,6 +47,8 @@ func _on_downloaded(result: int, code: int, _headers: PackedStringArray, _body: 
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
 		_failed("download failed: result %d, http %d" % [result, code])
 		return
+	while mp.active():   # the running game still reads files of this version
+		await get_tree().create_timer(1.0).timeout
 	var problem := install(NEW_ZIP, _tag, _digest)
 	DirAccess.remove_absolute(NEW_ZIP)
 	if problem != "":
@@ -99,8 +101,12 @@ func install(zip_path: String, tag: String, digest: String) -> String:
 			zip.close()
 			_remove_tree(fresh)
 			return "this folder cannot be written"
-		out.store_buffer(zip.read_file(inner))
+		var whole := out.store_buffer(zip.read_file(inner)) and out.get_error() == OK
 		out.close()
+		if not whole:
+			zip.close()
+			_remove_tree(fresh)
+			return "the new files could not be written, is the disk full?"
 	zip.close()
 	# the swap: the old one goes to the backup, and comes back if the new one will not go in
 	var backups := game + "/mods_backup"

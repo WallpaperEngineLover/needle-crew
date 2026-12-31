@@ -184,11 +184,13 @@ func _process_inner(now: int) -> void:
 	_show = sh if is_instance_valid(sh) and bool(sh.get("active")) else null
 	_set_state("probation" if probation else "active", "")
 	_runs_started += 1
+	var whole := true   # false: an error in there ended it early
 	if drawer == "pool":
-		_frame_pool()
+		whole = _frame_pool()
 	elif drawer == "batch":
-		_frame_batch()
-	_runs_done += 1
+		whole = _frame_batch()
+	if whole:
+		_runs_done += 1
 
 
 # The core's state of a belt's free group at its last step, and how far the thing in front of the
@@ -262,10 +264,10 @@ func _poll(ptick: int) -> void:
 
 # Pool: our offset for each belt whose free group is held at its room this frame, then the state
 # texture once. The pool's own array is left as it is: its next frame starts from its own numbers.
-func _frame_pool() -> void:
+func _frame_pool() -> bool:
 	var pool: Variant = _pool_now()
 	if not is_instance_valid(pool):
-		return
+		return true
 	var frac := _frac()
 	var ptick: int = mp.belt_tick()
 	var buf: PackedFloat32Array = pool._state
@@ -308,6 +310,7 @@ func _frame_pool() -> void:
 	if any or _was_over:
 		_upload(pool, buf)
 	_was_over = any
+	return true
 
 
 func _upload(pool: Variant, buf: PackedFloat32Array) -> void:
@@ -320,7 +323,7 @@ func _upload(pool: Variant, buf: PackedFloat32Array) -> void:
 
 # Batch drawer (TAA on, headless copies): a straight belt's free group is one node moved along the
 # belt; bent belts write every row and keep the game's drawing.
-func _frame_batch() -> void:
+func _frame_batch() -> bool:
 	var frac := _frac()
 	var ptick: int = mp.belt_tick()
 	var tw := Time.get_ticks_usec()
@@ -352,6 +355,7 @@ func _frame_batch() -> void:
 		_batch_put(e, mine)
 		if e.over:
 			overrides += 1
+	return true
 
 
 # A belt mp_belt_show takes out of the game's drawer or gives back: its drawer record and its pool slot
